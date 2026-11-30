@@ -183,6 +183,11 @@ config:
     # Optional Satchel test-network wallet origin, e.g. "https://wallet.5day4cast.com".
     # Refused on mainnet.
     satchelUrl: ""
+    # Optional songs for the lobby's music button, streamed from an https:// address such as
+    # "https://my-bucket.s3.us-east-1.amazonaws.com/songs".
+    music:
+      url: ""
+      songs: []
   coordinator:
     name: "local-coordinator"
     relativeLockTimeBlockDelta: 144

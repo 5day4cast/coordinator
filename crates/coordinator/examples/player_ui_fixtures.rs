@@ -90,6 +90,7 @@ fn main() -> Result<(), Box<dyn Error>> {
             .map(|(id, city)| (id.to_owned(), city.to_owned()))
             .into(),
         weather: Some((stations.clone(), pins.clone())),
+        songs: vec!["https://songs.example/Song.mp3".to_owned()],
     };
     let pins_for_board = pins.clone();
     let forecasts = Forecasts::Ready { stations, pins };
@@ -400,8 +401,8 @@ fn pin(id: &str, label: &str, name: &str, lat: f64, lon: f64) -> StationPin {
         station_id: id.into(),
         label: label.into(),
         name: name.into(),
-        svg_x,
         state: name.rsplit(", ").next().unwrap_or_default().into(),
+        svg_x,
         svg_y,
     }
 }

@@ -13,9 +13,33 @@
   background: var(--wx-b);
 }
 
+.weatherstar-controls {
+  display: flex;
+  justify-content: flex-end;
+  max-width: 854px;
+  margin: -1rem auto 1.5rem;
+}
+
+.weatherstar-controls .weatherstar-music::after {
+  content: "Off" / "";
+  margin-left: 0.5em;
+  color: var(--dim);
+}
+
+html.site .weatherstar-controls .weatherstar-music[aria-pressed="true"] {
+  border-color: var(--gold);
+  color: var(--gold);
+}
+
+.weatherstar-controls .weatherstar-music[aria-pressed="true"]::after {
+  content: "On" / "";
+  color: var(--gold);
+}
+
 /* Desktop only. */
 @media (max-width: 768px) {
-  .weatherstar {
+  .weatherstar,
+  .weatherstar-controls {
     display: none;
   }
 }

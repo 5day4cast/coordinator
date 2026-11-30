@@ -422,7 +422,11 @@ async fn lobby(state: &AppState, featured: Option<String>) -> Lobby {
         .keys()
         .filter_map(|id| Some((id.clone(), city_name(&station_name(&stations, id)?))))
         .collect();
-    Lobby { cities, weather }
+    Lobby {
+        cities,
+        weather,
+        songs: state.songs.clone(),
+    }
 }
 
 /// Only the signed-in player's submitted entry counts. Never stored by a shared cache.

@@ -36,6 +36,64 @@ function sortCompetitionLists() {
   }
 }
 
+// The lobby's music, off until its button turns it on. Each visit shuffles the songs, and the
+// music pauses with the lobby when a navigation swaps it out.
+let music = null;
+let musicTrack = 0;
+// Songs in a row that did not load.
+let musicFailures = 0;
+
+function shuffle(list) {
+  for (let i = list.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [list[i], list[j]] = [list[j], list[i]];
+  }
+  return list;
+}
+
+function setupMusic() {
+  const play = (audio, button) => {
+    music ??= shuffle(JSON.parse(audio.dataset.songs));
+    audio.src ||= music[musicTrack];
+    audio.volume = 0.5;
+    button.setAttribute("aria-pressed", "true");
+    // By the time a song that did not load says so here, the next may be playing.
+    audio.play().catch(() => button.setAttribute("aria-pressed", String(!audio.paused)));
+  };
+  const button = (audio) => audio.parentElement.querySelector("button.weatherstar-music");
+  const playNext = (audio) => {
+    musicTrack = (musicTrack + 1) % music.length;
+    audio.removeAttribute("src");
+    play(audio, button(audio));
+  };
+  document.addEventListener("click", (event) => {
+    const clicked = event.target.closest?.("button.weatherstar-music");
+    if (!clicked) return;
+    const audio = clicked.parentElement.querySelector("audio.weatherstar-music");
+    if (!audio.paused) {
+      audio.pause();
+      clicked.setAttribute("aria-pressed", "false");
+    } else play(audio, clicked);
+  });
+  // Media events don't bubble, so this listens as they pass down.
+  document.addEventListener("ended", (event) => {
+    if (event.target.matches?.("audio.weatherstar-music")) playNext(event.target);
+  }, true);
+  document.addEventListener("playing", (event) => {
+    if (event.target.matches?.("audio.weatherstar-music")) musicFailures = 0;
+  }, true);
+  // A song that is missing or unreachable is skipped, until none of them load.
+  document.addEventListener("error", (event) => {
+    const audio = event.target;
+    if (!audio.matches?.("audio.weatherstar-music")) return;
+    if (++musicFailures < music.length) return playNext(audio);
+    musicFailures = 0;
+    audio.pause();
+    audio.removeAttribute("src");
+    button(audio).setAttribute("aria-pressed", "false");
+  }, true);
+}
+
 function setupCompetitions() {
   // Keep private counts in memory for this visit. Public list polling reuses them,
   // so a Nostr extension is not asked to sign every automatic refresh.

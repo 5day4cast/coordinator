@@ -342,6 +342,8 @@ pub struct AppState {
     pub ark_explorer_url: String,
     /// Origin of the Satchel test-network wallet pages offer, when one is configured.
     pub satchel_url: Option<String>,
+    /// Addresses of the lobby's songs; none unless configured.
+    pub songs: Vec<String>,
     pub network: String,
     pub bitcoin: Arc<dyn Bitcoin>,
     pub coordinator: Arc<Coordinator>,
@@ -976,6 +978,7 @@ pub async fn build_app(
         );
     }
     let satchel_url = config.ui_settings.satchel_origin();
+    let songs = config.ui_settings.song_urls();
     crate::api::telemetry::set_enabled(config.telemetry.enabled);
     let app_state = AppState {
         admin_monitoring,
@@ -991,6 +994,7 @@ pub async fn build_app(
             .unwrap_or_default(),
         ark_explorer_url: config.ark_settings.explorer_url.clone().unwrap_or_default(),
         satchel_url,
+        songs,
         oracle_url: config.coordinator_settings.oracle_url,
         keymeld_public_url: config
             .keymeld_settings
@@ -1276,6 +1280,7 @@ pub fn app(app_state: Arc<AppState>, api: &APISettings) -> Result<Router, anyhow
 
     // The wallet also fetches the assigned enclave's attestation from Keymeld. Pages look up
     // the player's Satchel address and post the Satchel sign-in form, when it is configured.
+    // The lobby's songs play from their own site.
     let satchel = app_state.satchel_url.as_deref().unwrap_or_default();
     let public_headers = Arc::new(PublicHeaders::new(
         &[
@@ -1285,6 +1290,11 @@ pub fn app(app_state: Arc<AppState>, api: &APISettings) -> Result<Router, anyhow
             satchel,
         ],
         &[satchel],
+        &app_state
+            .songs
+            .iter()
+            .map(String::as_str)
+            .collect::<Vec<_>>(),
     ));
 
     let http_context = app_state.http_context.clone();

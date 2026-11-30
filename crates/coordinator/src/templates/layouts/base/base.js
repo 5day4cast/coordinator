@@ -5,6 +5,7 @@ function initApp() {
   setupModalCloseHandlers();
   setupPage();
   setupCompetitions();
+  setupMusic();
   setupEntryForm();
   setupPayoutModal();
   setupSatchel();

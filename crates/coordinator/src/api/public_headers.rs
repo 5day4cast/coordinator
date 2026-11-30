@@ -36,9 +36,9 @@ impl PublicHeaders {
     /// `connect` lists the other sites the page's scripts call: the API
     /// (normally this site), oracle and public Keymeld attestation gateway.
     /// `forms` lists the other sites its forms may post to: the Satchel wallet's
-    /// sign-in, when configured.
-    pub fn new(connect: &[&str], forms: &[&str]) -> Self {
-        let policy = content_security_policy(connect, forms);
+    /// sign-in, when configured. `media` lists the addresses its songs play from.
+    pub fn new(connect: &[&str], forms: &[&str], media: &[&str]) -> Self {
+        let policy = content_security_policy(connect, forms, media);
         Self {
             content_security_policy: HeaderValue::from_str(&policy)
                 .expect("origins parsed from URLs are valid header text"),
@@ -77,8 +77,9 @@ fn origin(url: &str) -> Option<String> {
 ///   (components/modals/signup_pow.js); workers fall under `script-src`;
 /// - styles and fonts: this site's only (Bulma and the fonts are vendored); no inline styles;
 /// - connections: this site, the API, oracle and configured Keymeld gateway;
-/// - forms: this site, and the sites in `forms`.
-pub fn content_security_policy(connect: &[&str], forms: &[&str]) -> String {
+/// - forms: this site, and the sites in `forms`;
+/// - audio and video: this site, and the sites in `media`.
+pub fn content_security_policy(connect: &[&str], forms: &[&str], media: &[&str]) -> String {
     let sources = |urls: &[&str]| {
         let mut sources = vec!["'self'".to_owned()];
         for origin in urls.iter().filter_map(|url| origin(url)) {
@@ -94,8 +95,9 @@ pub fn content_security_policy(connect: &[&str], forms: &[&str]) -> String {
         "style-src 'self'".to_owned(),
         "font-src 'self'".to_owned(),
         "img-src 'self' data:".to_owned(),
-        // The satellite loop behind the page, from this site (api/satellite.rs).
-        "media-src 'self'".to_owned(),
+        // The satellite loop behind the page, from this site (api/satellite.rs), and the lobby's
+        // songs.
+        format!("media-src {}", sources(media)),
         // The lobby frames WeatherStar, from this site.
         "frame-src 'self'".to_owned(),
         format!("connect-src {}", sources(connect)),
@@ -179,7 +181,7 @@ mod tests {
 
     #[test]
     fn only_the_recovery_page_may_reach_any_relay_or_esplora() {
-        let headers = PublicHeaders::new(&["https://5day4cast.com"], &[]);
+        let headers = PublicHeaders::new(&["https://5day4cast.com"], &[], &[]);
         let recover = headers.recover_policy.to_str().unwrap();
         assert!(recover.contains("connect-src 'self' https: wss:;"));
         assert!(recover.contains("script-src 'self' 'wasm-unsafe-eval';"));
@@ -200,6 +202,7 @@ mod tests {
                 "not a url",
             ],
             &[""],
+            &[],
         );
         assert!(policy.contains("default-src 'none'"));
         assert!(policy.contains("script-src 'self' 'wasm-unsafe-eval';"));
@@ -224,18 +227,29 @@ mod tests {
         }
     }
 
+    #[test]
+    fn songs_may_play_from_their_site_and_nothing_else_may_use_it() {
+        let songs = [
+            "https://songs.example/5day/A.mp3",
+            "https://songs.example/5day/B%20C.mp3",
+        ];
+        let policy = content_security_policy(&["https://5day4cast.com"], &[], &songs);
+        assert!(policy.contains("media-src 'self' https://songs.example;"));
+        assert_eq!(policy.matches("songs.example").count(), 1);
+    }
+
     /// Pages post the Satchel sign-in form and look up the player's Satchel address, so its
     /// origin is allowed for both, and only when it is configured.
     #[test]
     fn the_satchel_wallet_is_allowed_only_when_configured() {
         let satchel = "https://wallet.5day4cast.com";
-        let policy = content_security_policy(&["https://5day4cast.com", satchel], &[satchel]);
+        let policy = content_security_policy(&["https://5day4cast.com", satchel], &[satchel], &[]);
         assert!(policy.contains(&format!(
             "connect-src 'self' https://5day4cast.com {satchel};"
         )));
         assert!(policy.contains(&format!("form-action 'self' {satchel};")));
 
-        let without = content_security_policy(&["https://5day4cast.com", ""], &[""]);
+        let without = content_security_policy(&["https://5day4cast.com", ""], &[""], &[]);
         assert!(without.contains("connect-src 'self' https://5day4cast.com;"));
         assert!(without.contains("form-action 'self';"));
         assert!(!without.contains("wallet"));

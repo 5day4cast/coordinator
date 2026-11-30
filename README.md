@@ -217,6 +217,25 @@ satchel_url = "https://wallet.5day4cast.com"
 
 For Helm, set `config.ui.satchelUrl`.
 
+### Lobby music
+
+Off by default. Set `ui_settings.music` to where the songs are, such as a public
+S3 bucket, and their file names, and the lobby shows a **Music** button under its
+WeatherStar, off until a player turns it on. Each visit plays the songs in a new
+random order, and one that does not load is skipped. Players' browsers stream
+them from that address, which the pages' Content-Security-Policy allows for audio
+and video only when it is set. Songs added or removed need a restart.
+
+```toml
+[ui_settings.music]
+# An https:// address with no credentials or query. For S3, use the bucket's regional
+# address: the global one redirects, which the Content-Security-Policy blocks.
+url = "https://my-bucket.s3.us-east-1.amazonaws.com/songs"
+songs = ["First Song.mp3", "Second Song.mp3"]
+```
+
+For Helm, set `config.ui.music.url` and `config.ui.music.songs`.
+
 ### Sign-up proof of work
 
 Off by default. When enabled, every new account (username and password, or a
