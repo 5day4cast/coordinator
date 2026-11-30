@@ -351,12 +351,12 @@
   }
 }
 
-/* The weather map: the country at night, a glow around each city in its temperature's colour.
-   Pins stay gold; the hover is crimson. */
+/* The weather map, as a 90s TV forecast board: the land raised off the sea, the contest's
+   states lit, and white square pins whose hover is crimson. The map scales its type as it zooms
+   (shared_map.rs), so every em here keeps its size on screen. */
 .station-map {
   --station-map-land: #3a5cc4;
   --station-map-lit: #6489f0;
-  background: linear-gradient(180deg, #0a1c6a, #2148b8);
   margin: 0 0 1.25rem;
   overflow: hidden;
   border: 1px solid var(--wx-edge);
@@ -368,6 +368,7 @@
   display: block;
   width: 100%;
   height: auto;
+  background: linear-gradient(180deg, #0a1c6a, #2148b8);
 }
 
 .forecast-map .fm-shadow {
@@ -568,14 +569,74 @@
   color: inherit;
 }
 
+/* The city's Satellite and Forecast buttons, in the orange of the strip under a map
+   (.station-map-key). The open one takes the map's blue. */
+.station-strip {
+  clear: both;
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: minmax(0, 1fr);
+  border-block: 2px solid #000;
+  background: linear-gradient(180deg, #ffb347, #e06a00);
+}
+
 .station-loop-toggle {
-  align-self: center;
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  gap: 0.5rem;
+  min-height: 46px;
+  padding: 0 0.5rem;
+  border: 0;
+  background: none;
+  font-family: var(--font-display);
+  font-size: 1rem;
+  font-weight: 700;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: #fff;
+  text-shadow: 1px 1px 0 #000, -1px 1px 0 #000, 1px -1px 0 #000, -1px -1px 0 #000;
+  cursor: pointer;
+}
+
+.station-loop-toggle + .station-loop-toggle {
+  border-left: 2px solid #000;
+}
+
+.station-loop-toggle svg {
+  flex: none;
+  width: 22px;
+  height: 22px;
+  overflow: visible;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.8;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  filter: drop-shadow(1px 1px 0 #000);
+}
+
+.station-loop-toggle:hover {
+  background: rgb(255 255 255 / 0.14);
+}
+
+.station-loop-toggle[aria-expanded="true"] {
+  background: linear-gradient(180deg, #0a1c6a, #2148b8);
+}
+
+.station-loop-toggle:focus-visible {
+  outline: 2px solid #000;
+  outline-offset: -5px;
+}
+
+.station-loop-toggle[aria-expanded="true"]:focus-visible {
+  outline-color: #fff;
 }
 
 .station-loop {
   clear: both;
   margin: 0;
-  padding: 0 1rem 0.75rem;
+  padding: 0.75rem 1rem;
 }
 
 /* Bulma's reset shows every figure, hidden or not. */

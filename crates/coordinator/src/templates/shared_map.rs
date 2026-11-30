@@ -48,18 +48,15 @@ fn mercator_lat(lat: f64) -> f64 {
         .ln()
 }
 
+// Bounding box for continental US
+const NORTH: f64 = 49.3931;
+const SOUTH: f64 = 24.545874;
+const EAST: f64 = -66.95;
+const WEST: f64 = -124.75;
+
 /// Convert lat/lon to SVG coordinates for the USA map
 /// The SVG is 599.96x327.28 pixels
 pub fn lat_lon_to_svg(lat: f64, lon: f64) -> Option<(f64, f64)> {
-    const SVG_WIDTH: f64 = 599.96;
-    const SVG_HEIGHT: f64 = 327.28;
-
-    // Bounding box for continental US
-    const NORTH: f64 = 49.3931;
-    const SOUTH: f64 = 24.545874;
-    const EAST: f64 = -66.95;
-    const WEST: f64 = -124.75;
-
     // Continental US bounds check
     if !(SOUTH..=NORTH).contains(&lat) || !(WEST..=EAST).contains(&lon) {
         return None;
@@ -74,10 +71,18 @@ pub fn lat_lon_to_svg(lat: f64, lon: f64) -> Option<(f64, f64)> {
     let lat_normalized = (mercator_top - mercator_input) / (mercator_top - mercator_bottom);
     let lon_normalized = (lon - WEST) / (EAST - WEST);
 
-    let x = lon_normalized * SVG_WIDTH;
-    let y = lat_normalized * SVG_HEIGHT;
+    let x = lon_normalized * MAP_WIDTH;
+    let y = lat_normalized * MAP_HEIGHT;
 
-    Some((x.clamp(0.0, SVG_WIDTH), y.clamp(0.0, SVG_HEIGHT)))
+    Some((x.clamp(0.0, MAP_WIDTH), y.clamp(0.0, MAP_HEIGHT)))
+}
+
+/// The latitude and longitude of a place on the map, which may be past its edges.
+pub fn svg_to_lat_lon(x: f64, y: f64) -> (f64, f64) {
+    let (top, bottom) = (mercator_lat(NORTH), mercator_lat(SOUTH));
+    let mercator = top - y / MAP_HEIGHT * (top - bottom);
+    let lat = (4.0 * mercator.exp().atan() - std::f64::consts::PI).to_degrees() / 2.0;
+    (lat, WEST + x / MAP_WIDTH * (EAST - WEST))
 }
 
 /// A station to pin on the entry form's map.
@@ -189,11 +194,11 @@ pub fn station_map(marks: &[MapMark], kind: &str, linked: bool) -> Markup {
 
 /// The part of the map shown: the stations with room for their glows and names, or the
 /// country's width when they are spread across it.
-struct View {
-    x: f64,
-    y: f64,
-    width: f64,
-    height: f64,
+pub(super) struct View {
+    pub x: f64,
+    pub y: f64,
+    pub width: f64,
+    pub height: f64,
 }
 
 impl View {
@@ -240,10 +245,10 @@ impl View {
 
 /// Where a pin's name and values go: beside it, at the side and height that overlap the other
 /// pins and labels least. `y` is the middle of the two lines.
-struct Label {
-    x: f64,
-    y: f64,
-    anchor: &'static str,
+pub(super) struct Label {
+    pub x: f64,
+    pub y: f64,
+    pub anchor: &'static str,
 }
 
 /// A rectangle on the map: left, top, right, bottom.
@@ -274,7 +279,7 @@ fn label_size(mark: &MapMark, k: f64) -> (f64, f64) {
     (width + 0.3 * name, height + 0.1 * name)
 }
 
-fn place_labels(marks: &[MapMark], view: &View, k: f64) -> Vec<Label> {
+pub(super) fn place_labels(marks: &[MapMark], view: &View, k: f64) -> Vec<Label> {
     let (gap, edge) = (12.0 * k, 4.0 * k);
     let mut taken: Vec<Area> = marks
         .iter()
@@ -325,7 +330,7 @@ fn place_labels(marks: &[MapMark], view: &View, k: f64) -> Vec<Label> {
 
 /// `Chicago` for `Chicago/O'Hare International, IL`: the map is too small for states and
 /// airports, which the picks below name.
-fn map_city(name: &str) -> String {
+pub(super) fn map_city(name: &str) -> String {
     let city = crate::templates::format::city_name(name);
     city.split(", ").next().unwrap_or(&city).to_owned()
 }

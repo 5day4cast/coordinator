@@ -16,14 +16,14 @@ use crate::{
         get_aggregate_nonces, get_balance, get_competition, get_competitions,
         get_contract_parameters, get_entries, get_estimated_fee_rates, get_next_address,
         get_outputs, get_paid_tickets, get_ticket_refund, get_ticket_status, get_unpaid_tickets,
-        health, leaderboard_fragment, leaderboard_rows_fragment, login, login_username, not_found,
-        operator_approve_owed_winner_sweep, operator_competition, operator_competitions,
-        operator_delete_competition, operator_owed_winners, operator_payout_holds,
-        operator_release_payout_hold, operator_settle_owed_winner, operator_write_off_refunds,
-        payouts_fragment, public_page_handler, register, register_ticket, register_username,
-        request_competition_ticket, send_to_address, set_display_name, set_lightning_address,
-        signup_pow_challenge, submit_final_signatures, submit_public_nonces, submit_ticket_payout,
-        ticket_status_fragment,
+        health, hourly_forecast_fragment, leaderboard_fragment, leaderboard_rows_fragment, login,
+        login_username, not_found, operator_approve_owed_winner_sweep, operator_competition,
+        operator_competitions, operator_delete_competition, operator_owed_winners,
+        operator_payout_holds, operator_release_payout_hold, operator_settle_owed_winner,
+        operator_write_off_refunds, payouts_fragment, public_page_handler, register,
+        register_ticket, register_username, request_competition_ticket, send_to_address,
+        set_display_name, set_lightning_address, signup_pow_challenge, submit_final_signatures,
+        submit_public_nonces, submit_ticket_payout, ticket_status_fragment,
     },
     config::Settings,
     domain::{
@@ -351,6 +351,8 @@ pub struct AppState {
     /// (`api/satellite.rs`).
     pub satellite:
         Arc<crate::infra::refresh_cache::RefreshCache<&'static str, crate::api::satellite::Loop>>,
+    /// NOAA's hourly forecasts around each station, by its id.
+    pub hourly: Arc<crate::infra::refresh_cache::RefreshCache<String, crate::infra::ndfd::Hours>>,
     pub users_info: Arc<UserInfo>,
     /// Leaderboards and the oracle weather pages show, served from a background cache.
     pub leaderboards: Arc<Leaderboards>,
@@ -998,6 +1000,7 @@ pub async fn build_app(
         coordinator,
         operator_inventory: Arc::new(crate::infra::refresh_cache::RefreshCache::new()),
         satellite: Arc::new(crate::infra::refresh_cache::RefreshCache::new()),
+        hourly: Arc::new(crate::infra::refresh_cache::RefreshCache::new()),
         users_info,
         leaderboards,
         lnurl,
@@ -1102,6 +1105,10 @@ pub fn app(app_state: Arc<AppState>, api: &APISettings) -> Result<Router, anyhow
         .route(
             "/competitions/{competition_id}/entry-forecasts",
             get(entry_forecasts_fragment),
+        )
+        .route(
+            "/competitions/{competition_id}/stations/{station_id}/hourly",
+            get(hourly_forecast_fragment),
         )
         .route(
             "/competitions/{competition_id}/entry-form/payout",

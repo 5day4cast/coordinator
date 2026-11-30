@@ -32,6 +32,18 @@ pub const MAX_ASKS: u8 = 15;
 /// and scores"). `asked`: how many times the placeholder has already asked by
 /// itself (the `again` in its URL; 0 for the first render and for Retry).
 pub fn placeholder(id: &str, url: &str, what: &str, pending: Pending, asked: u8) -> Markup {
+    placeholder_from("the oracle", id, url, what, pending, asked)
+}
+
+/// [`placeholder`] for what comes from `source`, as it reads mid-sentence.
+pub fn placeholder_from(
+    source: &str,
+    id: &str,
+    url: &str,
+    what: &str,
+    pending: Pending,
+    asked: u8,
+) -> Markup {
     let ask = pending == Pending::Loading && asked < MAX_ASKS;
     let separator = if url.contains('?') { '&' } else { '?' };
     let next = format!("{url}{separator}again={}", asked + 1);
@@ -42,10 +54,10 @@ pub fn placeholder(id: &str, url: &str, what: &str, pending: Pending, asked: u8)
                 @match pending {
                     Pending::Loading => {
                         @if ask { span class="spinner" aria-hidden="true" {} " " }
-                        "Still loading " (what) " from the oracle…"
+                        "Still loading " (what) " from " (source) "…"
                     }
                     Pending::Unavailable => {
-                        "The oracle's " (what) " are unavailable right now; this site asks again within 30 seconds."
+                        (capitalized(source)) "'s " (what) " are unavailable right now; this site asks again within 30 seconds."
                     }
                     Pending::Failed => { "Something went wrong loading the " (what) "." }
                 }
@@ -56,6 +68,11 @@ pub fn placeholder(id: &str, url: &str, what: &str, pending: Pending, asked: u8)
             }
         }
     }
+}
+
+fn capitalized(text: &str) -> String {
+    let (first, rest) = text.split_at(text.chars().next().map_or(0, char::len_utf8));
+    first.to_uppercase() + rest
 }
 
 /// A button that loads `url` into `#id` again.

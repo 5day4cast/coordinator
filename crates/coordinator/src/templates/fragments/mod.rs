@@ -1,5 +1,6 @@
 pub mod entry_form;
 pub mod fee_estimates;
+pub mod hourly_forecast;
 pub mod leaderboard;
 pub mod loading;
 pub mod notice;
