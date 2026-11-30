@@ -507,10 +507,6 @@ fn conditions(board: &LeaderboardView) -> Markup {
     let temperature = |metric: Metric, value: f64| {
         html! { span class=(metric.color()) { (format!("{:.0}°", value.round())) } }
     };
-    // The map's captions are SVG text, so their colours go on tspans.
-    let on_map = |metric: Metric, value: f64| {
-        html! { tspan class=(metric.color()) { (format!("{:.0}°", value.round())) } }
-    };
     let marks: Vec<MapMark> = board
         .pins
         .iter()
@@ -519,23 +515,17 @@ fn conditions(board: &LeaderboardView) -> Markup {
                 .readings
                 .iter()
                 .find(|station| station.station_id == pin.station_id);
-            let (high, low) = (
-                station.and_then(|station| station.high),
-                station.and_then(|station| station.low),
-            );
-            MapMark {
-                pin,
-                caption: match (high, low) {
-                    (Some(high), Some(low)) => Some(html! {
-                        (on_map(Metric::TempHigh, high)) " / " (on_map(Metric::TempLow, low))
-                    }),
-                    (Some(high), None) => Some(on_map(Metric::TempHigh, high)),
-                    (None, Some(low)) => Some(on_map(Metric::TempLow, low)),
-                    (None, None) => None,
-                },
-            }
+            MapMark::new(pin, |metric| match metric {
+                Metric::TempHigh => station.and_then(|station| station.high),
+                Metric::TempLow => station.and_then(|station| station.low),
+                Metric::WindSpeed => None,
+            })
         })
         .collect();
+    let kind = match board.phase {
+        Phase::Upcoming | Phase::Live | Phase::AwaitingResult => "So far",
+        _ => "Final",
+    };
     html! {
         section class="conditions" {
             div class="wx-bar" {
@@ -543,7 +533,7 @@ fn conditions(board: &LeaderboardView) -> Markup {
                 @if any { span class="wx-note" { "Stations report hourly" } }
             }
             div class="conditions-body" {
-            @if !marks.is_empty() { (station_map(&marks, false)) }
+            @if !marks.is_empty() { (station_map(&marks, kind, false)) }
             @if any {
                 div class="conditions-grid" {
                     @for station in &board.readings {

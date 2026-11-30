@@ -1269,7 +1269,7 @@ fn featured_card(competition: &CompetitionView, lobby: &Lobby, now: OffsetDateTi
                     }
                 }
                 @if let Some((stations, pins)) = lobby.weather.as_ref().filter(|(_, pins)| !pins.is_empty()) {
-                    div class="featured-map" { (station_map(&map_marks(stations, pins), false)) }
+                    div class="featured-map" { (station_map(&map_marks(stations, pins), "Forecast", false)) }
                 }
             }
         }

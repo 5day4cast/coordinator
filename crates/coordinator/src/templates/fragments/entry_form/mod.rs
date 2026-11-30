@@ -443,7 +443,7 @@ pub fn forecast_choices(competition_id: &str, forecasts: &Forecasts, asked: u8) 
     match forecasts {
         Forecasts::Ready { stations, pins } => html! {
             div id="entryForecasts" {
-                @if !pins.is_empty() { (station_map(&map_marks(stations, pins), true)) }
+                @if !pins.is_empty() { (station_map(&map_marks(stations, pins), "Forecast", true)) }
                 // Says so when Pay is clicked with nothing picked (`entry_form.js`), right above
                 // the first pick, which then takes focus.
                 p id="picksMessage" class="notification is-danger hidden" role="alert" {}
@@ -460,11 +460,11 @@ pub fn forecast_choices(competition_id: &str, forecasts: &Forecasts, asked: u8) 
     }
 }
 
-/// Each pin with its station's forecast as its caption, low then high: `15° / 37°`.
+/// Each pin with its station's forecast, low then high: `15° / 37°`.
 pub fn map_marks<'a>(stations: &[StationForecast], pins: &'a [StationPin]) -> Vec<MapMark<'a>> {
     pins.iter()
         .map(|pin| {
-            let forecast = |metric: Metric| {
+            MapMark::new(pin, |metric| {
                 stations
                     .iter()
                     .find(|station| station.station_id == pin.station_id)
@@ -475,24 +475,7 @@ pub fn map_marks<'a>(stations: &[StationForecast], pins: &'a [StationPin]) -> Ve
                             .find(|(of, ..)| *of == metric)
                             .and_then(|(_, value, _)| *value)
                     })
-            };
-            let (high, low, wind) = (
-                forecast(Metric::TempHigh),
-                forecast(Metric::TempLow),
-                forecast(Metric::WindSpeed),
-            );
-            let value = |metric: Metric, value: f64| {
-                html! { tspan class=(metric.color()) { (metric.short_value(value)) } }
-            };
-            let caption = match (high, low) {
-                (Some(high), Some(low)) => Some(html! {
-                    (value(Metric::TempLow, low)) " / " (value(Metric::TempHigh, high))
-                }),
-                (Some(high), None) => Some(value(Metric::TempHigh, high)),
-                (None, Some(low)) => Some(value(Metric::TempLow, low)),
-                (None, None) => wind.map(|wind| value(Metric::WindSpeed, wind)),
-            };
-            MapMark { pin, caption }
+            })
         })
         .collect()
 }
@@ -1397,14 +1380,14 @@ mod tests {
             station_id: "KPWM".into(),
             label: "PWM".into(),
             name: "Portland".into(),
+            state: "ME".into(),
             svg_x: 0.0,
             svg_y: 0.0,
         }];
         let marks = map_marks(&[station()], &pins);
-        let caption = marks[0].caption.clone().unwrap().into_string();
-        assert!(
-            caption.find("41°").unwrap() < caption.find("69°").unwrap(),
-            "{caption}"
+        assert_eq!(
+            marks[0].values,
+            [(Metric::TempLow, 41.0), (Metric::TempHigh, 69.0)]
         );
     }
 
@@ -1667,21 +1650,20 @@ mod tests {
 
     const CSS: &str = include_str!("entry_form.css");
 
-    /// Map pins are neither blue nor grey, stand apart from the hover colour, and show on the
-    /// map's land (3:1, WCAG's bar for graphics).
+    /// Map pins are white, stand apart from the hover colour, and show on the map's land and its
+    /// lit states (3:1, WCAG's bar for graphics).
     #[test]
-    fn the_map_pins_are_not_blue_or_grey() {
-        use crate::templates::css_check::{contrast, hsl, rgba, rule, value};
+    fn the_map_pins_show_on_the_land() {
+        use crate::templates::css_check::{contrast, rgba, rule, value};
         let hover = value(rule(CSS, ".station-pins a:focus .station-pin"), "fill");
         let fill = value(rule(CSS, ".station-pin"), "fill");
-        let (hue, saturation, _, _) = hsl(fill);
-        assert!(!(170.0..=260.0).contains(&hue), "{fill} is blue");
-        assert!(saturation >= 0.5, "{fill} is grey");
-        let apart = (hue - hsl(hover).0).abs();
-        assert!(apart.min(360.0 - apart) >= 30.0, "{fill} is like {hover}");
-        let land = value(rule(CSS, ".station-map"), "--station-map-land");
-        let ratio = contrast(rgba(fill).0, rgba(land).0);
-        assert!(ratio >= 3.0, "{fill} on {land} is {ratio:.2}:1");
+        let apart = contrast(rgba(fill).0, rgba(hover).0);
+        assert!(apart >= 3.0, "{fill} is like {hover}");
+        for land in ["--station-map-land", "--station-map-lit"] {
+            let land = value(rule(CSS, ".station-map"), land);
+            let ratio = contrast(rgba(fill).0, rgba(land).0);
+            assert!(ratio >= 3.0, "{fill} on {land} is {ratio:.2}:1");
+        }
     }
 
     /// On a phone the facts wrap, so a "?" can sit anywhere on the line; its bubble hangs from
@@ -1728,14 +1710,16 @@ mod tests {
             station_id: "KORD".into(),
             label: "ORD".into(),
             name: "Chicago/O'Hare International, IL".into(),
+            state: "IL".into(),
             svg_x: 382.5,
             svg_y: 110.0,
         };
         let map = station_map(
             &[MapMark {
                 pin: &pin,
-                caption: None,
+                values: vec![],
             }],
+            "Forecast",
             true,
         )
         .into_string();

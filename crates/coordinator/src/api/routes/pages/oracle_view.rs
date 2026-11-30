@@ -71,6 +71,7 @@ pub fn station_pins(locations: &[String], stations: &StationsById) -> Vec<Statio
                 name: station_name(stations, station_id)
                     .map(|name| city_name(&name))
                     .unwrap_or_else(|| station_id.clone()),
+                state: station.state.trim().to_owned(),
                 svg_x,
                 svg_y,
             })

@@ -354,7 +354,9 @@
 /* The weather map: the country at night, a glow around each city in its temperature's colour.
    Pins stay gold; the hover is crimson. */
 .station-map {
-  --station-map-land: #1d3470;
+  --station-map-land: #3a5cc4;
+  --station-map-lit: #6489f0;
+  background: linear-gradient(180deg, #0a1c6a, #2148b8);
   margin: 0 0 1.25rem;
   overflow: hidden;
   border: 1px solid var(--wx-edge);
@@ -368,50 +370,64 @@
   height: auto;
 }
 
-.forecast-map .fm-sea {
-  fill: #0a1638;
-}
-
-.forecast-map .fm-grid line {
-  stroke: #182a5c;
-  stroke-width: 0.4;
+.forecast-map .fm-shadow {
+  fill: #020824;
+  opacity: 0.75;
 }
 
 .forecast-map .fm-land {
   fill: var(--station-map-land);
-  stroke: #5675d6;
-  stroke-width: 0.5;
+  stroke: #c4d2ff;
+  stroke-width: 0.04em;
+  stroke-linejoin: round;
 }
 
-.forecast-map .fm-glows {
-  mix-blend-mode: screen;
+.forecast-map .fm-state {
+  fill: var(--station-map-lit);
+  stroke: #fff;
+  stroke-width: 0.065em;
+  stroke-linejoin: round;
 }
 
-.fm-glow {
-  color: var(--gold);
+.station-map-key {
+  padding: 0.35rem 0.75rem;
+  border-top: 2px solid #000;
+  background: linear-gradient(180deg, #ffb347, #e06a00);
+  font-family: var(--font-display);
+  font-size: 0.85rem;
+  font-weight: 700;
+  line-height: 1.2;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: #fff;
+  text-shadow: 1px 1px 0 #000, -1px 1px 0 #000, 1px -1px 0 #000, -1px -1px 0 #000;
 }
 
-.fm-glow stop {
-  stop-color: currentColor;
+.station-map-key span {
+  text-shadow: none;
 }
 
-.station-pin-caption tspan {
-  fill: currentColor;
+.station-map-key .metric-low {
+  color: #0a1c6a;
 }
 
-.station-pin-ring {
-  fill: none;
-  stroke: var(--gold);
-  stroke-width: 2;
+.station-map-key .metric-high {
+  color: #6a0000;
+}
+
+.station-map-key .metric-wind {
+  color: #3d0a66;
+}
+
+.station-pin-marker {
   transform-box: fill-box;
   transform-origin: center;
 }
 
 .station-pin {
-  fill: hsl(43, 100%, 62%);
-  stroke: #fff;
-  stroke-width: 2;
-  vector-effect: non-scaling-stroke;
+  fill: #ffffff;
+  stroke: #000;
+  stroke-width: 0.07em;
 }
 
 .station-pins a:hover .station-pin,
@@ -419,50 +435,52 @@
   fill: hsl(348, 80%, 60%);
 }
 
-/* Sized by the map, which scales its type as it zooms (shared_map.rs). */
 .station-pin-label {
   font-family: var(--font-display);
   font-weight: 700;
-  letter-spacing: 0.02em;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
   fill: #fff;
   paint-order: stroke;
-  stroke: #0a1638;
-  stroke-width: 4px;
+  stroke: #000;
+  stroke-width: 0.2em;
+  stroke-linejoin: round;
 }
 
 .station-pin-caption {
   font-family: var(--font-pixel);
-  font-size: 1.3em;
-  fill: var(--dim);
+  font-size: 1.65em;
+  fill: #fff;
   paint-order: stroke;
-  stroke: #0a1638;
-  stroke-width: 4px;
+  stroke: #000;
+  stroke-width: 0.11em;
+  stroke-linejoin: round;
+}
+
+.station-pin-caption tspan {
+  fill: currentColor;
+}
+
+.station-pin-caption .station-pin-slash {
+  font-size: 0.6em;
+  fill: #fff;
+}
+
+.station-pin-text.is-shadow {
+  transform: translate(0.12em, 0.12em);
+}
+
+.station-pin-text.is-shadow :is(text, tspan) {
+  fill: #000;
 }
 
 @media screen and (max-width: 600px) {
-  .station-pin-label {
+  .station-pin-text {
     font-size: 1.4em;
   }
 
-  .station-pin-caption {
-    font-size: 1.8em;
-  }
-}
-
-@media (prefers-reduced-motion: no-preference) {
-  .station-pin-ring {
-    animation: pin-pulse 2.4s ease-out infinite;
-  }
-
-  @keyframes pin-pulse {
-    0% {
-      transform: scale(0.6);
-      opacity: 0.9;
-    }
-    100% {
-      transform: scale(2.2);
-      opacity: 0;
-    }
+  .station-pin-marker {
+    transform: scale(1.5);
   }
 }
 

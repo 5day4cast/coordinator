@@ -401,6 +401,7 @@ fn pin(id: &str, label: &str, name: &str, lat: f64, lon: f64) -> StationPin {
         label: label.into(),
         name: name.into(),
         svg_x,
+        state: name.rsplit(", ").next().unwrap_or_default().into(),
         svg_y,
     }
 }

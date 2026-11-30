@@ -1,4 +1,8 @@
+use std::collections::BTreeSet;
+
 use maud::{html, Markup};
+
+use crate::{domain::leaderboard::Metric, templates::format::MetricText};
 
 /// Geographic region based on longitude
 pub fn get_region(longitude: f64) -> u8 {
@@ -83,61 +87,79 @@ pub struct StationPin {
     /// Short label drawn beside the pin, such as the airport code `PWM`.
     pub label: String,
     pub name: String,
+    /// The state lit on the map, such as `ME`.
+    pub state: String,
     pub svg_x: f64,
     pub svg_y: f64,
 }
 
-/// A pin and what the map says beside it.
+/// A pin and the values the map shows beside it.
 #[derive(Debug, Clone)]
 pub struct MapMark<'a> {
     pub pin: &'a StationPin,
-    /// Under the city's name, in pixel numerals: the forecast high and low, or the readings
-    /// so far, each in its category's colour (`tspan`s).
-    pub caption: Option<Markup>,
+    /// Under the city's name, in pixel numerals, each in its category's colour.
+    pub values: Vec<(Metric, f64)>,
+}
+
+impl<'a> MapMark<'a> {
+    /// The low, then the high; the wind only where there is neither.
+    pub fn new(pin: &'a StationPin, value: impl Fn(Metric) -> Option<f64>) -> Self {
+        let of = |metric| value(metric).map(|value| (metric, value));
+        let mut values: Vec<_> = [Metric::TempLow, Metric::TempHigh]
+            .into_iter()
+            .filter_map(of)
+            .collect();
+        if values.is_empty() {
+            values.extend(of(Metric::WindSpeed));
+        }
+        MapMark { pin, values }
+    }
 }
 
 const MAP_WIDTH: f64 = 599.96;
 const MAP_HEIGHT: f64 = 327.28;
 /// The shown part's proportions: wider than the country, so the map stays short on a page.
 const VIEW_ASPECT: f64 = 2.4;
+/// The least between a pin and the edge of the part shown.
+const PIN_MARGIN: f64 = 15.0;
+/// The map's type size, in map units where the whole country shows.
+const TYPE_SIZE: f64 = 17.0;
 
-/// The weather map: the stations' part of the country at night, a glow around each station,
-/// and each city named with its caption. On the entry form (`linked`)
-/// each pin links to that station's picks further down; no script is involved.
-pub fn station_map(marks: &[MapMark], linked: bool) -> Markup {
+/// The weather map, as a 90s TV forecast board: the stations' part of the country raised off
+/// the sea, their states lit, and each city named with its values. The strip under it says what
+/// the values are (`kind`: `Forecast`). On the entry form (`linked`) each pin links to that
+/// station's picks further down; no script is involved.
+pub fn station_map(marks: &[MapMark], kind: &str, linked: bool) -> Markup {
     let view = View::around(marks);
-    // Pins, glows and type keep their size on screen however far the map zooms in.
+    // Pins and type keep their size on screen however far the map zooms in.
     let k = view.width / MAP_WIDTH;
     let labels = place_labels(marks, &view, k);
+    let asset = crate::templates::assets::USA_MAP_SVG.url;
+    let country = format!("{asset}#Layer_1");
+    let states: BTreeSet<&str> = marks
+        .iter()
+        .map(|mark| mark.pin.state.as_str())
+        .filter(|state| !state.is_empty())
+        .collect();
+    let shown: Vec<Metric> = [Metric::TempLow, Metric::TempHigh, Metric::WindSpeed]
+        .into_iter()
+        .filter(|metric| {
+            marks
+                .iter()
+                .any(|mark| mark.values.iter().any(|(of, _)| of == metric))
+        })
+        .collect();
     html! {
         figure class="station-map" {
             svg class="forecast-map"
                 viewBox=(format!("{:.1} {:.1} {:.1} {:.1}", view.x, view.y, view.width, view.height))
-                font-size=(format!("{:.2}", 17.0 * k))
+                font-size=(format!("{:.2}", TYPE_SIZE * k))
                 role="group"
                 aria-label=(if linked { "The contest's cities: choose one to jump to its picks" } else { "The contest's cities" }) {
-                defs {
-                    radialGradient id="fm-glow" class="fm-glow" {
-                        stop offset="0" stop-opacity="0.75" {}
-                        stop offset="0.4" stop-opacity="0.35" {}
-                        stop offset="1" stop-opacity="0" {}
-                    }
-                }
-                rect class="fm-sea" width=(MAP_WIDTH) height=(MAP_HEIGHT) {}
-                g class="fm-grid" aria-hidden="true" {
-                    @for x in (1..24).map(|step| f64::from(step) * 25.0) {
-                        line x1=(x) y1="0" x2=(x) y2=(MAP_HEIGHT) {}
-                    }
-                    @for y in (1..14).map(|step| f64::from(step) * 25.0) {
-                        line x1="0" y1=(y) x2=(MAP_WIDTH) y2=(y) {}
-                    }
-                }
-                use class="fm-land" href=(format!("{}#Layer_1", crate::templates::assets::USA_MAP_SVG.url)) {}
-                g class="fm-glows" aria-hidden="true" {
-                    @for mark in marks {
-                        circle cx=(format!("{:.1}", mark.pin.svg_x)) cy=(format!("{:.1}", mark.pin.svg_y))
-                               r=(format!("{:.1}", 80.0 * k)) fill="url(#fm-glow)" {}
-                    }
+                use class="fm-shadow" href=(country) x="0.13em" y="0.165em" {}
+                use class="fm-land" href=(country) {}
+                @for state in states {
+                    use class="fm-state" href=(format!("{asset}#US-{state}")) {}
                 }
                 g class="station-pins" {
                     @for (mark, label) in marks.iter().zip(&labels) {
@@ -149,6 +171,15 @@ pub fn station_map(marks: &[MapMark], linked: bool) -> Markup {
                         } @else {
                             g { (pin(mark, label, k)) }
                         }
+                    }
+                }
+            }
+            @if !shown.is_empty() {
+                figcaption class="station-map-key" {
+                    (kind) " "
+                    @for (i, metric) in shown.iter().enumerate() {
+                        @if i > 0 { " / " }
+                        span class=(metric.color()) { (metric.label()) }
                     }
                 }
             }
@@ -186,53 +217,106 @@ impl View {
         let (x0, x1, y0, y1) = (left - 90.0, right + 150.0, top - 60.0, bottom + 70.0);
         let width = (x1 - x0)
             .max((y1 - y0) * VIEW_ASPECT)
-            .clamp(280.0, MAP_WIDTH);
-        let height = width / VIEW_ASPECT;
+            .clamp(280.0, MAP_WIDTH + 2.0 * PIN_MARGIN);
+        // Taller for cities further apart north to south than the country's width allows.
+        let height = (y1 - y0).clamp(width / VIEW_ASPECT, MAP_HEIGHT + 2.0 * PIN_MARGIN);
+        // Past the coasts is sea, the Atlantic's side with room for names; every pin shows.
         View {
-            x: ((x0 + x1 - width) / 2.0).clamp(0.0, MAP_WIDTH - width),
-            y: ((y0 + y1 - height) / 2.0).clamp(0.0, MAP_HEIGHT - height),
+            x: ((x0 + x1 - width) / 2.0)
+                .min(MAP_WIDTH + 90.0 - width)
+                .max(-30.0)
+                .min(left - PIN_MARGIN)
+                .max(right + PIN_MARGIN - width),
+            y: ((y0 + y1 - height) / 2.0)
+                .min(MAP_HEIGHT + 20.0 - height)
+                .max(-20.0)
+                .min(top - PIN_MARGIN)
+                .max(bottom + PIN_MARGIN - height),
             width,
             height,
         }
     }
 }
 
-/// Where a pin's name and caption go: beside it, moved up or down clear of the ones before.
+/// Where a pin's name and values go: beside it, at the side and height that overlap the other
+/// pins and labels least. `y` is the middle of the two lines.
 struct Label {
     x: f64,
     y: f64,
     anchor: &'static str,
 }
 
+/// A rectangle on the map: left, top, right, bottom.
+type Area = (f64, f64, f64, f64);
+
+fn overlap(a: Area, b: Area) -> f64 {
+    let width = (a.2.min(b.2) - a.0.max(b.0)).max(0.0);
+    let height = (a.3.min(b.3) - a.1.max(b.1)).max(0.0);
+    width * height
+}
+
+/// The room a label takes at the phone's larger type (entry_form.css), outline included. The
+/// type is centred on its place, so the smaller type on a wide screen fits inside.
+fn label_size(mark: &MapMark, k: f64) -> (f64, f64) {
+    let name = 1.4 * TYPE_SIZE * k;
+    let value = 1.65 * name;
+    let chars = |text: &str| text.chars().count() as f64;
+    let digits = mark
+        .values
+        .iter()
+        .map(|(metric, value)| chars(&metric.short_value(*value)))
+        .sum::<f64>();
+    // Between two values, three characters at 0.6 the size (entry_form.css).
+    let slashes = 1.8 * mark.values.len().saturating_sub(1) as f64;
+    let width =
+        (0.53 * name * chars(&map_city(&mark.pin.name))).max(0.4 * value * (digits + slashes));
+    let height = if mark.values.is_empty() { 1.0 } else { 2.5 } * name;
+    (width + 0.3 * name, height + 0.1 * name)
+}
+
 fn place_labels(marks: &[MapMark], view: &View, k: f64) -> Vec<Label> {
-    let mut taken: Vec<(f64, f64, f64, f64)> = Vec::new();
+    let (gap, edge) = (12.0 * k, 4.0 * k);
+    let mut taken: Vec<Area> = marks
+        .iter()
+        .map(|mark| (mark.pin.svg_x, mark.pin.svg_y))
+        .map(|(x, y)| (x - gap, y - gap, x + gap, y + gap))
+        .collect();
     marks
         .iter()
         .map(|mark| {
             let (x, y) = (mark.pin.svg_x, mark.pin.svg_y);
-            // Wide enough for the phone's larger type (entry_form.css).
-            let width = 13.0 * k * map_city(&mark.pin.name).chars().count().max(6) as f64;
-            let height = if mark.caption.is_some() { 50.0 } else { 26.0 } * k;
-            let left = x + 14.0 * k + width > view.x + view.width;
-            let (start, end) = if left {
-                (x - 14.0 * k - width, x - 14.0 * k)
-            } else {
-                (x + 14.0 * k, x + 14.0 * k + width)
+            let (width, height) = label_size(mark, k);
+            let area = |left: bool, offset: f64| {
+                let start = if left { x - gap - width } else { x + gap };
+                // Not `clamp`, which panics on a label too long for the map.
+                let start = start
+                    .min(view.x + view.width - edge - width)
+                    .max(view.x + edge);
+                let top = (y + (offset - 0.5) * height)
+                    .min(view.y + view.height - edge - height)
+                    .max(view.y + edge);
+                (start, top, start + width, top + height)
             };
-            let (lowest, highest) = (view.y + 4.0 * k, view.y + view.height - height - 4.0 * k);
-            let top = [-10.0, 22.0, -42.0, 54.0, -74.0]
-                .into_iter()
-                .map(|offset| (y + offset * k).clamp(lowest, highest.max(lowest)))
-                .find(|top| {
-                    !taken.iter().any(|&(x0, y0, x1, y1)| {
-                        start < x1 && end > x0 && *top < y1 && top + height > y0
-                    })
+            let covered =
+                |area: Area| -> f64 { taken.iter().map(|&other| overlap(area, other)).sum() };
+            // The first of the least covered: beside the pin, then further up and down.
+            let (left, area) = (0..=10)
+                .map(|step| f64::from(step) * 0.25)
+                .flat_map(|offset| {
+                    [
+                        (false, offset),
+                        (true, offset),
+                        (false, -offset),
+                        (true, -offset),
+                    ]
                 })
-                .unwrap_or(y - 10.0 * k);
-            taken.push((start, top, end, top + height));
+                .map(|(left, offset)| (left, area(left, offset)))
+                .min_by(|(_, a), (_, b)| covered(*a).total_cmp(&covered(*b)))
+                .unwrap_or((false, area(false, 0.0)));
+            taken.push(area);
             Label {
-                x: if left { end } else { start },
-                y: top + 18.0 * k,
+                x: if left { area.2 } else { area.0 },
+                y: (area.1 + area.3) / 2.0,
                 anchor: if left { "end" } else { "start" },
             }
         })
@@ -248,24 +332,164 @@ fn map_city(name: &str) -> String {
 
 fn pin(mark: &MapMark, label: &Label, k: f64) -> Markup {
     let (x, y) = (mark.pin.svg_x, mark.pin.svg_y);
+    let (size, offset) = (7.2 * k, 1.6 * k);
+    let corner = |at: f64| format!("{:.2}", at - size / 2.0);
+    let name = map_city(&mark.pin.name);
+    let line = |class: &str, dy: &str, text: Markup| {
+        html! {
+            text class=(class) x=(format!("{:.1}", label.x)) y=(format!("{:.1}", label.y))
+                 dy=(dy) text-anchor=(label.anchor) { (text) }
+        }
+    };
+    let lines = html! {
+        (line("station-pin-label", if mark.values.is_empty() { "0.35em" } else { "-0.41em" }, html! { (name) }))
+        @if !mark.values.is_empty() {
+            (line("station-pin-caption", "0.68em", html! {
+                @for (i, (metric, value)) in mark.values.iter().enumerate() {
+                    @if i > 0 { tspan class="station-pin-slash" { " / " } }
+                    tspan class=(metric.color()) { (metric.short_value(*value)) }
+                }
+            }))
+        }
+    };
     html! {
         title { (mark.pin.name) }
         // The pin's tap on a touch screen (entry_form.css).
         rect class="station-pin-hit" x=(format!("{:.1}", x - 0.5)) y=(format!("{:.1}", y - 0.5))
              width="1" height="1" {}
-        circle class="station-pin-ring"
-               cx=(format!("{x:.1}")) cy=(format!("{y:.1}")) r=(format!("{:.1}", 9.0 * k)) {}
-        circle class="station-pin" cx=(format!("{x:.1}")) cy=(format!("{y:.1}")) r=(format!("{:.1}", 5.0 * k)) {}
-        text class="station-pin-label" x=(format!("{:.1}", label.x)) y=(format!("{:.1}", label.y))
-             text-anchor=(label.anchor) {
-            (map_city(&mark.pin.name))
+        g class="station-pin-marker" {
+            rect class="station-pin-shadow" x=(corner(x + offset)) y=(corner(y + offset))
+                 width=(format!("{size:.2}")) height=(format!("{size:.2}")) {}
+            rect class="station-pin" x=(corner(x)) y=(corner(y))
+                 width=(format!("{size:.2}")) height=(format!("{size:.2}")) {}
         }
-        @if let Some(caption) = &mark.caption {
-            text class="station-pin-caption"
-                 x=(format!("{:.1}", label.x)) y=(format!("{:.1}", label.y + 26.0 * k))
-                 text-anchor=(label.anchor) {
-                (caption)
+        // Drawn twice for its hard shadow: Safari has no CSS filters inside an SVG.
+        g class="station-pin-text is-shadow" aria-hidden="true" { (lines) }
+        g class="station-pin-text" { (lines) }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn station(name: &str, state: &str, lat: f64, lon: f64) -> StationPin {
+        let (svg_x, svg_y) = lat_lon_to_svg(lat, lon).unwrap();
+        StationPin {
+            station_id: name.into(),
+            label: name.into(),
+            name: format!("{name}, {state}"),
+            state: state.into(),
+            svg_x,
+            svg_y,
+        }
+    }
+
+    fn michigan() -> Vec<StationPin> {
+        vec![
+            station("Pellston", "MI", 45.5709, -84.7967),
+            station("Gaylord", "MI", 45.0135, -84.7036),
+            station("Boyne Falls", "MI", 45.168, -84.924),
+        ]
+    }
+
+    fn across_the_country() -> Vec<StationPin> {
+        vec![
+            station("Seattle", "WA", 47.4502, -122.3088),
+            station("Denver", "CO", 39.8561, -104.6737),
+            station("Chicago", "IL", 41.9786, -87.9048),
+            station("Miami", "FL", 25.7959, -80.287),
+        ]
+    }
+
+    fn marks(pins: &[StationPin]) -> Vec<MapMark<'_>> {
+        pins.iter()
+            .map(|pin| {
+                MapMark::new(pin, |metric| {
+                    Some(if metric == Metric::TempHigh {
+                        62.0
+                    } else {
+                        30.0
+                    })
+                })
+            })
+            .collect()
+    }
+
+    /// At the phone's type size no label covers another or a pin, and none leaves the map.
+    #[test]
+    fn labels_stay_apart_and_on_the_map() {
+        for pins in [michigan(), across_the_country()] {
+            let marks = marks(&pins);
+            let view = View::around(&marks);
+            let k = view.width / MAP_WIDTH;
+            let areas: Vec<Area> = place_labels(&marks, &view, k)
+                .iter()
+                .zip(&marks)
+                .map(|(label, mark)| {
+                    let (width, height) = label_size(mark, k);
+                    let start = if label.anchor == "end" {
+                        label.x - width
+                    } else {
+                        label.x
+                    };
+                    (
+                        start,
+                        label.y - height / 2.0,
+                        start + width,
+                        label.y + height / 2.0,
+                    )
+                })
+                .collect();
+            for (i, area) in areas.iter().enumerate() {
+                let name = &pins[i].name;
+                assert!(area.0 >= view.x && area.2 <= view.x + view.width, "{name}");
+                assert!(area.1 >= view.y && area.3 <= view.y + view.height, "{name}");
+                for other in &areas[i + 1..] {
+                    assert!(overlap(*area, *other) < 0.01, "{name} covers a label");
+                }
+                for pin in &pins {
+                    let dot = (pin.svg_x, pin.svg_y, pin.svg_x + 0.1, pin.svg_y + 0.1);
+                    assert_eq!(overlap(*area, dot), 0.0, "{name} covers {}", pin.name);
+                }
             }
         }
+    }
+
+    #[test]
+    fn every_pin_is_on_the_map() {
+        let pins = across_the_country();
+        let view = View::around(&marks(&pins));
+        for pin in &pins {
+            assert!(
+                (view.y..=view.y + view.height).contains(&pin.svg_y),
+                "{}",
+                pin.name
+            );
+        }
+    }
+
+    #[test]
+    fn a_label_too_long_for_the_map_still_renders() {
+        let pins = [station(&"Long ".repeat(40), "MI", 45.0, -84.7)];
+        assert!(station_map(&marks(&pins), "Forecast", false)
+            .into_string()
+            .contains("Long Long"));
+    }
+
+    /// A state is lit once however many of its cities are in the contest, and the strip says
+    /// what the values are in the order the labels give them.
+    #[test]
+    fn the_map_lights_states_and_says_what_its_values_are() {
+        let pins = michigan();
+        let html = station_map(&marks(&pins), "So far", false).into_string();
+        assert_eq!(html.matches("#US-MI").count(), 1);
+        assert!(html.contains(
+            r#"So far <span class="metric-low">Low</span> / <span class="metric-high">High</span>"#
+        ));
+        let bare: Vec<_> = pins.iter().map(|pin| MapMark::new(pin, |_| None)).collect();
+        assert!(!station_map(&bare, "So far", false)
+            .into_string()
+            .contains("station-map-key"));
     }
 }
