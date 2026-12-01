@@ -233,7 +233,11 @@ fn values_by_time(
 }
 
 /// Each stretch of `text` from an `open` to the `close` after it.
-fn between<'a>(text: &'a str, open: &'a str, close: &'a str) -> impl Iterator<Item = &'a str> {
+pub(super) fn between<'a>(
+    text: &'a str,
+    open: &'a str,
+    close: &'a str,
+) -> impl Iterator<Item = &'a str> {
     text.split(open)
         .skip(1)
         .filter_map(move |rest| rest.split_once(close).map(|(found, _)| found))

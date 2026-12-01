@@ -1767,28 +1767,26 @@ pub struct UISettings {
     /// mainnet.
     #[serde(default)]
     pub satchel_url: Option<String>,
-    /// Optional songs for the site's music button, which players' browsers stream from `url`.
+    /// Optional songs for the site's music button, which players' browsers stream from its `url`.
     #[serde(default)]
     pub music: Option<MusicSettings>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MusicSettings {
-    /// Where the songs are, such as `https://bucket.s3.us-east-1.amazonaws.com/songs`.
+    /// A public S3 folder of songs that anyone may list, at the bucket's regional address, such
+    /// as `https://bucket.s3.us-east-1.amazonaws.com/songs`. Spaces stay as they are.
     pub url: String,
-    /// Their file names under `url`, as they are, spaces and all.
-    pub songs: Vec<String>,
 }
 
 impl MusicSettings {
-    /// Each song's address; an error unless `url` is an `https://` one with no credentials,
-    /// query or fragment, and every song has a name.
-    fn urls(&self) -> Result<Vec<String>, anyhow::Error> {
-        let base = &self.url;
-        let parsed = reqwest::Url::parse(base)
-            .map_err(|error| anyhow!("ui_settings.music.url {base:?} is not a URL: {error}"))?;
+    /// Refuse a `url` that is not an `https://` one with no credentials, query or fragment.
+    fn validate(&self) -> Result<(), anyhow::Error> {
+        let url = &self.url;
+        let parsed = reqwest::Url::parse(url)
+            .map_err(|error| anyhow!("ui_settings.music.url {url:?} is not a URL: {error}"))?;
         if parsed.scheme() != "https" {
-            anyhow::bail!("ui_settings.music.url must be https://, not {base:?}");
+            anyhow::bail!("ui_settings.music.url must be https://, not {url:?}");
         }
         if !parsed.username().is_empty()
             || parsed.password().is_some()
@@ -1796,24 +1794,10 @@ impl MusicSettings {
             || parsed.fragment().is_some()
         {
             anyhow::bail!(
-                "ui_settings.music.url must have no credentials, query or fragment: {base:?}"
+                "ui_settings.music.url must have no credentials, query or fragment: {url:?}"
             );
         }
-        self.songs
-            .iter()
-            .map(|song| {
-                if song.trim().is_empty() {
-                    anyhow::bail!("ui_settings.music.songs has a song with no name");
-                }
-                let mut url = parsed.clone();
-                url.path_segments_mut()
-                    .map_err(|()| anyhow!("ui_settings.music.url {base:?} cannot hold songs"))?
-                    .pop_if_empty()
-                    .push(song);
-                // S3 reads a plus in a path as a space.
-                Ok(url.as_str().replace('+', "%2B"))
-            })
-            .collect()
+        Ok(())
     }
 }
 
@@ -1831,10 +1815,10 @@ impl Default for UISettings {
 
 impl UISettings {
     /// Refuse a `satchel_url` that is not a bare `https://` origin, and any on mainnet:
-    /// Satchel pays only test-network invoices. Refuse `music` with no usable song addresses.
+    /// Satchel pays only test-network invoices. Refuse a `music` address that cannot hold songs.
     pub fn validate(&self, network: Network) -> Result<(), anyhow::Error> {
         if let Some(music) = &self.music {
-            music.urls()?;
+            music.validate()?;
         }
         let Some(url) = &self.satchel_url else {
             return Ok(());
@@ -1851,15 +1835,6 @@ impl UISettings {
         self.satchel_url
             .as_deref()
             .and_then(|url| satchel_origin(url).ok())
-    }
-
-    /// The addresses of the lobby's songs; none when none are configured, or they are not valid
-    /// (see [`Self::validate`]).
-    pub fn song_urls(&self) -> Vec<String> {
-        self.music
-            .as_ref()
-            .and_then(|music| music.urls().ok())
-            .unwrap_or_default()
     }
 }
 
@@ -2262,60 +2237,37 @@ mod settle_only_settings_tests {
 mod music_settings_tests {
     use super::*;
 
-    fn with_music(url: &str, songs: &[&str]) -> UISettings {
-        UISettings {
-            music: Some(MusicSettings {
-                url: url.into(),
-                songs: songs.iter().map(|song| song.to_string()).collect(),
-            }),
-            ..Default::default()
-        }
-    }
-
     #[test]
     fn music_is_off_unless_configured() {
-        assert!(UISettings::default().song_urls().is_empty());
+        assert_eq!(UISettings::default().music, None);
         let text = toml::to_string(&Settings::default()).unwrap();
         assert!(!text.contains("music"));
         let configured: Settings = toml::from_str(&format!(
-            "{text}\n[ui_settings.music]\nurl = \"https://songs.example\"\nsongs = [\"A.mp3\"]\n"
+            "{text}\n[ui_settings.music]\nurl = \"https://songs.example/5day Songs\"\n"
         ))
         .unwrap();
         assert_eq!(
-            configured.ui_settings.song_urls(),
-            ["https://songs.example/A.mp3"]
+            configured.ui_settings.music.as_ref().unwrap().url,
+            "https://songs.example/5day Songs"
         );
+        assert!(configured.ui_settings.validate(Network::Bitcoin).is_ok());
     }
 
     #[test]
-    fn songs_are_encoded_under_the_url() {
-        for url in ["https://songs.example/5day", "https://songs.example/5day/"] {
-            let ui = with_music(url, &["Some Band - First Song.mp3", "A+B #1?.mp3"]);
-            assert!(ui.validate(Network::Bitcoin).is_ok());
-            assert_eq!(
-                ui.song_urls(),
-                [
-                    "https://songs.example/5day/Some%20Band%20-%20First%20Song.mp3",
-                    "https://songs.example/5day/A%2BB%20%231%3F.mp3",
-                ]
-            );
-        }
-    }
-
-    #[test]
-    fn music_needs_an_https_url_and_song_names() {
-        for (url, song) in [
-            ("http://songs.example", "A.mp3"),
-            ("songs.example", "A.mp3"),
-            ("https://alice:secret@songs.example", "A.mp3"),
-            ("https://songs.example/?list-type=2", "A.mp3"),
-            ("https://songs.example/#songs", "A.mp3"),
-            ("https://songs.example", " "),
+    fn music_needs_a_bare_https_address() {
+        for url in [
+            "http://songs.example",
+            "songs.example",
+            "https://alice:secret@songs.example",
+            "https://songs.example/?list-type=2",
+            "https://songs.example/#songs",
         ] {
-            let ui = with_music(url, &[song]);
+            let ui = UISettings {
+                music: Some(MusicSettings { url: url.into() }),
+                ..Default::default()
+            };
             let refused = ui.validate(Network::Signet).unwrap_err().to_string();
             assert!(refused.contains("ui_settings.music"), "{refused}");
-            assert!(ui.song_urls().is_empty(), "{url}");
         }
     }
 }

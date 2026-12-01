@@ -342,8 +342,8 @@ pub struct AppState {
     pub ark_explorer_url: String,
     /// Origin of the Satchel test-network wallet pages offer, when one is configured.
     pub satchel_url: Option<String>,
-    /// Addresses of the songs the music button plays; none unless configured.
-    pub songs: Vec<String>,
+    /// The songs the music button plays, when configured.
+    pub music: Option<crate::infra::music::Music>,
     pub network: String,
     pub bitcoin: Arc<dyn Bitcoin>,
     pub coordinator: Arc<Coordinator>,
@@ -978,7 +978,14 @@ pub async fn build_app(
         );
     }
     let satchel_url = config.ui_settings.satchel_origin();
-    let songs = config.ui_settings.song_urls();
+    let music = match &config.ui_settings.music {
+        Some(music) => Some(crate::infra::music::Music::new(Url::parse(&music.url)?)),
+        None => None,
+    };
+    // Starts the first listing, so the first page has the songs.
+    if let Some(music) = &music {
+        music.songs();
+    }
     crate::api::telemetry::set_enabled(config.telemetry.enabled);
     let app_state = AppState {
         admin_monitoring,
@@ -994,7 +1001,7 @@ pub async fn build_app(
             .unwrap_or_default(),
         ark_explorer_url: config.ark_settings.explorer_url.clone().unwrap_or_default(),
         satchel_url,
-        songs,
+        music,
         oracle_url: config.coordinator_settings.oracle_url,
         keymeld_public_url: config
             .keymeld_settings
@@ -1290,11 +1297,11 @@ pub fn app(app_state: Arc<AppState>, api: &APISettings) -> Result<Router, anyhow
             satchel,
         ],
         &[satchel],
-        &app_state
-            .songs
-            .iter()
-            .map(String::as_str)
-            .collect::<Vec<_>>(),
+        &[app_state
+            .music
+            .as_ref()
+            .map(|music| music.folder())
+            .unwrap_or_default()],
     ));
 
     let http_context = app_state.http_context.clone();

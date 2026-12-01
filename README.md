@@ -219,23 +219,47 @@ For Helm, set `config.ui.satchelUrl`.
 
 ### Music
 
-Off by default. Set `ui_settings.music` to where the songs are, such as a public
-S3 bucket, and their file names, and every page's header shows a **Music** button,
-as does the lobby under its WeatherStar. It is off until a player turns it on, and
-then plays on from page to page in that tab. Each visit plays the songs in a new
-random order, and one that does not load is skipped. Players' browsers stream
-them from that address, which the pages' Content-Security-Policy allows for audio
-and video only when it is set. Songs added or removed need a restart.
+Off by default. Set `ui_settings.music` to a public S3 folder of songs and every
+page's header shows a **Music** button, as does the lobby under its WeatherStar. It
+is off until a player turns it on, and then plays on from page to page in that tab.
+Each visit plays the songs in a new random order, and one that does not load is
+skipped. The server lists the folder about every five minutes while pages are read,
+so a song dropped in or taken out needs no restart. Players' browsers stream from
+that address, which the pages' Content-Security-Policy allows for audio and video
+only when it is set.
 
 ```toml
 [ui_settings.music]
-# An https:// address with no credentials or query. For S3, use the bucket's regional
-# address: the global one redirects, which the Content-Security-Policy blocks.
+# An https:// address with no credentials or query. Use the bucket's regional address:
+# the global one redirects, which the Content-Security-Policy blocks.
 url = "https://my-bucket.s3.us-east-1.amazonaws.com/songs"
-songs = ["First Song.mp3", "Second Song.mp3"]
 ```
 
-For Helm, set `config.ui.music.url` and `config.ui.music.songs`.
+Anyone must be able to read the folder's files and list it, and nothing else in the
+bucket:
+
+```json
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Effect": "Allow",
+      "Principal": "*",
+      "Action": "s3:GetObject",
+      "Resource": "arn:aws:s3:::my-bucket/songs/*"
+    },
+    {
+      "Effect": "Allow",
+      "Principal": "*",
+      "Action": "s3:ListBucket",
+      "Resource": "arn:aws:s3:::my-bucket",
+      "Condition": { "StringEquals": { "s3:prefix": "songs/" } }
+    }
+  ]
+}
+```
+
+For Helm, set `config.ui.music.url`.
 
 ### Sign-up proof of work
 

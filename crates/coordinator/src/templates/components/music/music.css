@@ -17,6 +17,11 @@ html.site .button.music-toggle[aria-pressed="true"] {
   color: var(--gold);
 }
 
+/* A page that loaded before the songs were listed has no player. */
+body:not(:has(#music)) .weatherstar-controls {
+  display: none;
+}
+
 /* The header's has room for its note and whether it is on. */
 @media (max-width: 900px) {
   .site-header .music-label {

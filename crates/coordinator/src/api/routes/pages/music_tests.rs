@@ -1,24 +1,41 @@
 //! Pages offer music, and their policy allows its site, only where a deployment configures it.
 
+use std::time::Duration;
+
 use axum::{
     body::{to_bytes, Body},
     http::{header, Request, StatusCode},
+    routing::get,
+    Router,
 };
 use tower::ServiceExt;
 
 use super::leaderboard_tests::Coordinator;
 use crate::config::MusicSettings;
 
+const LISTING: &str =
+    "<ListBucketResult><Contents><Key>5day+Songs/Some+Band+-+First+Song.mp3</Key>\
+    </Contents></ListBucketResult>";
+
 #[tokio::test]
 async fn music_is_offered_and_allowed_only_when_configured() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let bucket = format!("http://{}", listener.local_addr().unwrap());
+    let listing = Router::new().route("/", get(|| async { LISTING }));
+    tokio::spawn(async move { axum::serve(listener, listing).await.unwrap() });
+
     for configured in [false, true] {
         let coordinator = Coordinator::start_with("http://127.0.0.1:9".into(), |settings| {
             settings.ui_settings.music = configured.then(|| MusicSettings {
-                url: "https://songs.example/5day".into(),
-                songs: vec!["Some Band - First Song.mp3".into()],
+                url: format!("{bucket}/5day Songs"),
             });
         })
         .await;
+        if let Some(music) = &coordinator.state.music {
+            while music.songs().is_empty() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        }
         let response = coordinator
             .router
             .clone()
@@ -34,16 +51,19 @@ async fn music_is_offered_and_allowed_only_when_configured() {
         let page = String::from_utf8(body.to_vec()).unwrap();
 
         if configured {
-            assert!(policy.contains("media-src 'self' https://songs.example;"));
-            assert_eq!(policy.matches("songs.example").count(), 1, "{policy}");
-            assert!(page.contains(
-                r#"data-songs="[&quot;https://songs.example/5day/Some%20Band%20-%20First%20Song.mp3&quot;]""#
-            ));
+            assert!(
+                policy.contains(&format!("media-src 'self' {bucket};")),
+                "{policy}"
+            );
+            assert_eq!(policy.matches(&bucket).count(), 1, "{policy}");
+            assert!(page.contains(&format!(
+                r#"data-songs="[&quot;{bucket}/5day%20Songs/Some%20Band%20-%20First%20Song.mp3&quot;]""#
+            )));
             assert_eq!(page.matches("music-toggle").count(), 2);
             assert_eq!(page.matches("<audio").count(), 1);
 
             // Every other page has the header's, and a page swapped into this one no player.
-            let get = |path: &str, htmx: bool| {
+            let open = |path: &str, htmx: bool| {
                 let mut request = Request::get(path);
                 if htmx {
                     request = request
@@ -58,10 +78,10 @@ async fn music_is_offered_and_allowed_only_when_configured() {
                     String::from_utf8(body.to_vec()).unwrap()
                 }
             };
-            let help = get("/help", false).await;
+            let help = open("/help", false).await;
             assert_eq!(help.matches("music-toggle").count(), 1);
             assert_eq!(help.matches("<audio").count(), 1);
-            let lobby = get("/competitions", true).await;
+            let lobby = open("/competitions", true).await;
             assert_eq!(lobby.matches("music-toggle").count(), 1);
             assert!(!lobby.contains("<audio"));
         } else {

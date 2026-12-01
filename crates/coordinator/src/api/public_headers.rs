@@ -36,7 +36,7 @@ impl PublicHeaders {
     /// `connect` lists the other sites the page's scripts call: the API
     /// (normally this site), oracle and public Keymeld attestation gateway.
     /// `forms` lists the other sites its forms may post to: the Satchel wallet's
-    /// sign-in, when configured. `media` lists the addresses its songs play from.
+    /// sign-in, when configured. `media` lists the addresses its songs play from, when configured.
     pub fn new(connect: &[&str], forms: &[&str], media: &[&str]) -> Self {
         let policy = content_security_policy(connect, forms, media);
         Self {

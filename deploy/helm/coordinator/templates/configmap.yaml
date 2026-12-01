@@ -54,7 +54,6 @@ data:
 
     [ui_settings.music]
     url = {{ .Values.config.ui.music.url | quote }}
-    songs = [{{ range $i, $song := .Values.config.ui.music.songs }}{{ if $i }}, {{ end }}{{ $song | quote }}{{ end }}]
     {{- end }}
 
     [coordinator_settings]

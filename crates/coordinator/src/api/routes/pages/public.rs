@@ -117,6 +117,15 @@ fn failed(id: &str, url: &str, what: &str) -> Response {
     response
 }
 
+/// Addresses of the songs the music button plays; none unless configured.
+fn songs(state: &AppState) -> Vec<String> {
+    state
+        .music
+        .as_ref()
+        .map(|music| music.songs())
+        .unwrap_or_default()
+}
+
 /// Content for htmx, or the whole page for a direct visit.
 pub(super) fn page(
     headers: &HeaderMap,
@@ -154,7 +163,7 @@ pub(super) fn page(
             satchel_url: state.satchel_url.as_deref(),
             feedback: state.feedback.enabled,
             mainnet_signup: state.mainnet_signup.enabled,
-            songs: &state.songs,
+            songs: &songs(state),
         };
         base(&config, content).into_string()
     };
@@ -426,7 +435,7 @@ async fn lobby(state: &AppState, featured: Option<String>) -> Lobby {
     Lobby {
         cities,
         weather,
-        music: !state.songs.is_empty(),
+        music: !songs(state).is_empty(),
     }
 }
 
