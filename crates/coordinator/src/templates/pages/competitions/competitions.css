@@ -1,21 +1,9 @@
 /* The lobby: how to play, the contest to act on now, then every contest as a card. Both are
-   seventies station cards: a solid slab beside the station's curved stripes, whose colours say
-   the contest's state. */
+   station cards (newscast.css): a solid slab beside the station's curved stripes. */
 .featured-card,
 .contest-card {
-  --slab: #1b2f7a;
-  --card-ink: #fff4dc;
-  --stripe-a: #f4c531;
-  --stripe-b: #8fb04a;
-  --stripe-c: #2f8068;
   background: var(--slab);
   color: var(--card-ink);
-}
-
-.featured-card.is-live,
-.contest-card.is-live {
-  --stripe-b: #f07d22;
-  --stripe-c: #d4322a;
 }
 
 /* Each stripe is a shadow a band further in, so all three follow the corner's curve: the inside
@@ -33,15 +21,13 @@
 .featured-cities,
 .featured-facts dt,
 .featured-facts dd,
-.featured-card .badge,
 .card-title,
 .card-cities,
 .card-duration,
 .card-figure b,
 .card-figure small,
 .cell-entries > small,
-.cell-action,
-.contest-card .badge {
+.cell-action {
   font-family: var(--font-display);
   font-style: italic;
   font-weight: 700;
@@ -210,7 +196,7 @@
 /* Sats stand out from the rest; the seats, which come last, aren't sats. */
 .featured-facts > div:not(:last-child) dd,
 .card-figure b {
-  color: #ff9d2b;
+  color: var(--sats);
 }
 
 .featured-card .button.is-primary {
@@ -437,19 +423,6 @@
   transition: background-color 0.12s ease;
 }
 
-.contest-card.is-waiting {
-  --stripe-b: #c99a24;
-  --stripe-c: #8a6512;
-}
-
-.contest-card.is-done {
-  --slab: #16255c;
-  --card-ink: #d4dcf5;
-  --stripe-a: #5467ab;
-  --stripe-b: #42549a;
-  --stripe-c: #324389;
-}
-
 .contest-card:hover {
   background: color-mix(in srgb, var(--slab) 88%, white);
   color: var(--card-ink);
@@ -584,30 +557,6 @@
 .contest-card:hover .cell-action {
   text-decoration: underline;
   text-underline-offset: 3px;
-}
-
-.featured-card .badge,
-.contest-card .badge {
-  padding: 0.25rem 0.6rem;
-  border-radius: 0;
-  font-size: 1.2rem;
-  letter-spacing: 0.02em;
-  transform: skewX(-10deg);
-}
-
-.featured-card .badge-live,
-.contest-card .badge-live {
-  background: #d4322a;
-}
-
-.contest-card .badge-waiting {
-  background: #c99a24;
-  box-shadow: none;
-  color: #1a1000;
-}
-
-.contest-card .badge-quiet {
-  background: #324389;
 }
 
 /* On a phone the stub goes under the details, its figures and its link along one line. */

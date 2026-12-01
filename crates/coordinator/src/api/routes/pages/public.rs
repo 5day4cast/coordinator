@@ -426,17 +426,22 @@ async fn lobby(state: &AppState, featured: Option<String>) -> Lobby {
             Forecasts::Pending(_) => None,
         }
     };
-    let (stations, weather) = tokio::join!(state.leaderboards.stations(FIRST_READ_WAIT), featured);
-    let stations = stations_by_id(stations.value().map(Vec::as_slice).unwrap_or_default());
-    let cities = stations
-        .keys()
-        .filter_map(|id| Some((id.clone(), city_name(&station_name(&stations, id)?))))
-        .collect();
+    let (cities, weather) = tokio::join!(cities(state), featured);
     Lobby {
         cities,
         weather,
         music: !songs(state).is_empty(),
     }
+}
+
+/// Each station's city, when the cache has the oracle's stations in time.
+async fn cities(state: &AppState) -> HashMap<String, String> {
+    let stations = state.leaderboards.stations(FIRST_READ_WAIT).await;
+    let stations = stations_by_id(stations.value().map(Vec::as_slice).unwrap_or_default());
+    stations
+        .keys()
+        .filter_map(|id| Some((id.clone(), city_name(&station_name(&stations, id)?))))
+        .collect()
 }
 
 /// Only the signed-in player's submitted entry counts. Never stored by a shared cache.
@@ -483,11 +488,12 @@ pub async fn entries_fragment(
     };
     let now = now();
     let pubkey = pubkey.to_hex();
-    let (ledger, mut competitions, unpaid, unentered) = tokio::join!(
+    let (ledger, mut competitions, unpaid, unentered, cities) = tokio::join!(
         state.coordinator.player_ledger(&pubkey),
         competition_views(&state, now),
         state.coordinator.unpaid_tickets(&pubkey, None),
         state.coordinator.unentered_tickets(&pubkey, None),
+        cities(&state),
     );
     let unpaid = unpaid
         .inspect_err(|error| warn!("failed to load unpaid tickets: {error}"))
@@ -528,10 +534,15 @@ pub async fn entries_fragment(
     let rows: Vec<EntryRow> = ledger[shown.clone()]
         .iter()
         .zip(&returned[shown])
-        .map(|(entry, returned)| EntryRow {
-            entry,
-            competition: views.get(entry.competition_id.as_str()).copied(),
-            returned,
+        .map(|(entry, returned)| {
+            let competition = views.get(entry.competition_id.as_str()).copied();
+            EntryRow {
+                entry,
+                competition,
+                cities: competition
+                    .map_or_else(Vec::new, |competition| competition.cities(&cities)),
+                returned,
+            }
         })
         .collect();
     let explorers = Explorers {

@@ -22,27 +22,27 @@ pub fn payouts_page(
 
                 div class="wallet-cards" {
                     section class="wallet-card" {
-                        h2 class="wallet-card-title" { "Winnings go to" }
+                        h2 class="striped-title" { "Winnings go to" }
                         (lightning_address_panel(lightning_address, satchel))
                     }
                     section class="wallet-card" {
-                        h2 class="wallet-card-title" { "Leaderboard name" }
+                        h2 class="striped-title" { "Leaderboard name" }
                         (display_name_panel(display_name))
                     }
                     @if recovery_file {
                         section class="wallet-card" {
-                            h2 class="wallet-card-title" { "Account safety" }
+                            h2 class="striped-title" { "Account safety" }
                             (recovery_file_link())
                         }
                     }
                 }
 
-                h2 class="title wallet-section-title" { "Payouts" }
+                h2 class="title striped-title" { "Payouts" }
                 @if payouts.is_empty() {
                     (no_payouts())
                 } @else {
                     div class="table-container" {
-                        table class="table is-fullwidth is-striped is-hoverable is-card-mobile" {
+                        table class="table is-fullwidth is-card-mobile board" {
                             thead {
                                 tr {
                                     th { "Contest" }
@@ -54,14 +54,14 @@ pub fn payouts_page(
                             }
                             tbody {
                                 @for payout in payouts {
-                                    tr {
+                                    tr class=(status_class(&payout.status)) {
                                         td data-label="Contest" {
-                                            a href=(format!("/competitions/{}/leaderboard", payout.competition_id))
+                                            a class="board-link" href=(format!("/competitions/{}/leaderboard", payout.competition_id))
                                               hx-get=(format!("/competitions/{}/leaderboard", payout.competition_id))
                                               hx-target="#main-content" hx-push-url="true" { "Leaderboard" }
                                         }
                                         td data-label="Entry" { (copyable_id(&payout.entry_id.to_string())) }
-                                        td data-label="Amount" { (sats(payout.amount_sats)) }
+                                        td data-label="Amount" { b class="sats" { (sats(payout.amount_sats)) } }
                                         td data-label="Status" { (payout.status) }
                                         td data-label="Action" {
                                             div class="payout-actions" {
@@ -100,6 +100,16 @@ pub fn payouts_page(
                 div id="payoutsError" class="notification is-danger hidden" {}
             }
         }
+    }
+}
+
+/// The class a payout's row takes for its status, which sets its stripes: paid, waiting on the
+/// player, or on its way.
+fn status_class(status: &str) -> &'static str {
+    match status {
+        "Awaiting invoice" => "is-due",
+        status if status.starts_with("Paid") => "is-paid",
+        _ => "is-waiting",
     }
 }
 
@@ -263,6 +273,15 @@ mod tests {
         assert!(payouts_page(&[payout], None, None, false, None)
             .into_string()
             .contains("Legacy recovery"));
+    }
+
+    #[test]
+    fn a_payouts_stripes_say_where_it_stands() {
+        assert_eq!(status_class("Awaiting invoice"), "is-due");
+        assert_eq!(status_class("Paid"), "is-paid");
+        assert_eq!(status_class("Paid; completing settlement"), "is-paid");
+        assert_eq!(status_class("Payment in progress"), "is-waiting");
+        assert_eq!(status_class("Retrying automatically"), "is-waiting");
     }
 
     /// With Satchel configured, one line under the address field offers it; without, nothing.

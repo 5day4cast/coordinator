@@ -126,10 +126,6 @@ tr.is-own td {
   color: var(--bulma-text-strong);
 }
 
-.account-page {
-  max-width: 60rem;
-}
-
 .empty-state-box {
   padding: 1.25rem;
   border: 1px dashed var(--bulma-border);

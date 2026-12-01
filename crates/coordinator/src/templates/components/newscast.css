@@ -1,0 +1,270 @@
+/* The seventies station look the lobby and the account pages share: solid slabs, slanted type and
+   three stripes, whose colours say what state a contest or a payout is in. */
+.featured-card,
+.contest-card,
+.account-page {
+  --slab: #1b2f7a;
+  --slab-hover: #2b4097;
+  --card-ink: #fff4dc;
+  --sats: #ff9d2b;
+  --stripe-a: #f4c531;
+  --stripe-b: #f07d22;
+  --stripe-c: #d4322a;
+}
+
+:is(.featured-card, .contest-card, .board tr):is(.is-open, .is-paid) {
+  --stripe-b: #8fb04a;
+  --stripe-c: #2f8068;
+}
+
+:is(.featured-card, .contest-card, .board tr).is-waiting {
+  --stripe-b: #c99a24;
+  --stripe-c: #8a6512;
+}
+
+:is(.featured-card, .contest-card, .board tr).is-done {
+  --slab: #16255c;
+  --card-ink: #d4dcf5;
+  --stripe-a: #5467ab;
+  --stripe-b: #42549a;
+  --stripe-c: #324389;
+}
+
+:is(.featured-card, .contest-card, .board) .badge {
+  padding: 0.25rem 0.6rem;
+  border-radius: 0;
+  font-family: var(--font-display);
+  font-size: 1.2rem;
+  font-style: italic;
+  line-height: 1.1;
+  letter-spacing: 0.02em;
+  transform: skewX(-10deg);
+}
+
+:is(.featured-card, .contest-card, .board) .badge-live {
+  background: #d4322a;
+}
+
+:is(.featured-card, .contest-card, .board) .badge-waiting {
+  background: #c99a24;
+  box-shadow: none;
+  color: #1a1000;
+}
+
+:is(.featured-card, .contest-card, .board) .badge-quiet {
+  background: #324389;
+  color: #eef2ff;
+}
+
+/* The account pages' buttons, which the sign-in prompt shows too. */
+html.site .account-page .button {
+  border: 0;
+  border-radius: 0;
+  font-style: italic;
+  transform: skewX(-10deg);
+}
+
+html.site .account-page .button.is-light {
+  width: auto;
+  background: #fff4dc;
+  color: var(--night);
+}
+
+html.site .account-page .button.is-text {
+  padding-inline: 0;
+  background: none;
+  color: var(--card-ink);
+  text-decoration: underline;
+  text-underline-offset: 4px;
+  transform: none;
+}
+
+html.site .account-page .notification:not(.is-danger) {
+  padding: 1rem 1.2rem 1rem 2.6rem;
+  border-radius: 0;
+  background: var(--slab);
+  box-shadow:
+    inset 7px 0 0 var(--stripe-a),
+    inset 14px 0 0 var(--stripe-b),
+    inset 21px 0 0 var(--stripe-c);
+  color: var(--card-ink);
+}
+
+html.site .account-page .notification:not(.is-danger) strong {
+  font-family: var(--font-display);
+  font-size: 1.4rem;
+  font-style: italic;
+  line-height: 1.1;
+  color: inherit;
+}
+
+html.site .account-page .notification:not(.is-danger) a {
+  color: var(--stripe-a);
+}
+
+html.site .account-page .empty-state-box {
+  border: 0;
+  border-radius: 0;
+  background: var(--slab);
+  color: var(--card-ink);
+}
+
+html.site .account-page .empty-state-box .button {
+  max-width: 100%;
+  height: auto;
+  white-space: normal;
+}
+
+/* Titles with the stripes under them. */
+html.site .account-page .striped-title {
+  justify-self: start;
+  width: fit-content;
+  margin: 0 0 0.6rem;
+  padding-bottom: 17px;
+  background: linear-gradient(
+      var(--stripe-a) 33.4%,
+      var(--stripe-b) 33.4% 66.7%,
+      var(--stripe-c) 66.7%
+    )
+    left bottom / 100% 12px no-repeat;
+  font-size: 1.7rem;
+  font-style: italic;
+  line-height: 1.1;
+  color: var(--card-ink);
+}
+
+/* A board: a table whose rows are slabs, their state's stripes down the left edge. Its phone
+   cards are the shared ones (styles.css). */
+html.site .board.table {
+  background: none;
+  color: var(--card-ink);
+}
+
+.board .sats {
+  font-family: var(--font-display);
+  font-size: 1.4rem;
+  font-style: italic;
+  font-weight: 700;
+  line-height: 1.1;
+  color: var(--sats);
+}
+
+.board .cell-note {
+  color: color-mix(in srgb, var(--card-ink) 85%, var(--slab));
+}
+
+html.site .board .board-link {
+  font-family: var(--font-display);
+  font-size: 1.15rem;
+  font-style: italic;
+  font-weight: 700;
+  line-height: 1.1;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  text-decoration: underline;
+  text-underline-offset: 4px;
+  color: var(--card-ink);
+}
+
+html.site .board :is(.copy-button, .tip, summary) {
+  border: 0;
+  background: var(--slab-hover);
+  color: var(--card-ink);
+}
+
+@media screen and (min-width: 769px) {
+  html.site .board.table {
+    border-collapse: separate;
+    border-spacing: 0 6px;
+  }
+
+  html.site .board.table thead th {
+    padding: 0.2rem 1rem 0.4rem;
+    border: 0;
+    font-family: var(--font-display);
+    font-size: 1.15rem;
+    font-style: italic;
+    color: #fff4dc;
+  }
+
+  html.site .board.table tbody tr:not(#olderEntries) td {
+    padding: 0.8rem 1rem;
+    border: 0;
+    background: var(--slab);
+    color: var(--card-ink);
+    vertical-align: middle;
+  }
+
+  html.site .board.table tbody tr.is-clickable:hover td {
+    background: var(--slab-hover);
+  }
+
+  html.site .board.table tr:not(#olderEntries) > :first-child {
+    padding-left: 2.6rem;
+  }
+
+  html.site .board.table tr:not(#olderEntries) td:first-child {
+    box-shadow:
+      inset 8px 0 0 var(--stripe-a),
+      inset 16px 0 0 var(--stripe-b),
+      inset 24px 0 0 var(--stripe-c);
+  }
+}
+
+/* A tablet's table, with open references too. */
+@media screen and (min-width: 769px) and (max-width: 1023px) {
+  html.site .board.table tr:not(#olderEntries) > :not(:first-child) {
+    padding-inline: 0.4rem;
+  }
+
+  html.site .board.table tr:not(#olderEntries) > :first-child {
+    padding-inline: 2.1rem 0.4rem;
+  }
+
+  html.site .board .button.is-small {
+    padding-inline: 0.5rem;
+  }
+
+  .board .badge {
+    font-size: 1rem;
+  }
+
+  html.site .board .board-link {
+    font-size: 1rem;
+  }
+}
+
+@media screen and (max-width: 768px) {
+  html.site .board.table tbody tr {
+    padding: 0.9rem 1rem 0.8rem 2.3rem;
+    border: 0;
+    border-radius: 0;
+    background: var(--slab);
+    box-shadow:
+      inset 7px 0 0 var(--stripe-a),
+      inset 14px 0 0 var(--stripe-b),
+      inset 21px 0 0 var(--stripe-c);
+    color: var(--card-ink);
+  }
+
+  html.site .board.table td {
+    border: 0;
+    color: inherit;
+  }
+
+  html.site .board.table td::before {
+    font-family: var(--font-display);
+    font-size: 1rem;
+    font-style: italic;
+    font-weight: 700;
+    letter-spacing: 0;
+    text-transform: none;
+    color: inherit;
+  }
+}
+
+@media (pointer: coarse) {
+  html.site .account-page .button {
+    min-height: 44px;
+  }
+}
