@@ -117,3 +117,80 @@
   margin-left: 0.5rem;
   color: var(--bulma-text-weak);
 }
+
+/* Narrow enough that open references need the room. */
+@media screen and (max-width: 860px) {
+  .entries-table .ledger-when {
+    white-space: normal;
+  }
+}
+
+/* On a phone each entry is a card: its status over its contest, what it cost beside what came
+   back, then its links. */
+@media screen and (max-width: 768px) {
+  #entriesDataTable {
+    background: none;
+  }
+
+  #entriesDataTable tr {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 0.6rem 1rem;
+  }
+
+  #entriesDataTable td {
+    display: block;
+    padding: 0;
+    border: 0;
+  }
+
+  #entriesDataTable td::before {
+    display: block;
+    margin: 0;
+  }
+
+  #entriesDataTable td:not([data-label])::before {
+    content: none;
+  }
+
+  #entriesDataTable .entry-contest,
+  #entriesDataTable .entry-status,
+  #entriesDataTable .entry-links {
+    grid-column: 1 / -1;
+  }
+
+  #entriesDataTable .entry-status {
+    order: -1;
+  }
+
+  #entriesDataTable .entry-links {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.5rem 1rem;
+  }
+
+  #entriesDataTable .entry-links .button {
+    width: auto;
+    margin: 0;
+  }
+
+  /* Open, the references take a line of their own. */
+  #entriesDataTable .ledger-details[open] {
+    flex-basis: 100%;
+  }
+
+  /* The fee's bubble stays on a 320 px screen wherever its "?" falls in the line. */
+  #entriesDataTable [data-tip]::after {
+    left: -2rem;
+    max-width: 11rem;
+    transform: none;
+  }
+
+  #entriesDataTable #olderEntries {
+    display: block;
+    padding: 0;
+    border: 0;
+    background: none;
+  }
+}
