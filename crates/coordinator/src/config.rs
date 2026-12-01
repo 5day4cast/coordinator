@@ -1767,7 +1767,7 @@ pub struct UISettings {
     /// mainnet.
     #[serde(default)]
     pub satchel_url: Option<String>,
-    /// Optional songs for the lobby's music button, which players' browsers stream from `url`.
+    /// Optional songs for the site's music button, which players' browsers stream from `url`.
     #[serde(default)]
     pub music: Option<MusicSettings>,
 }

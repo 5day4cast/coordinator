@@ -342,7 +342,7 @@ pub struct AppState {
     pub ark_explorer_url: String,
     /// Origin of the Satchel test-network wallet pages offer, when one is configured.
     pub satchel_url: Option<String>,
-    /// Addresses of the lobby's songs; none unless configured.
+    /// Addresses of the songs the music button plays; none unless configured.
     pub songs: Vec<String>,
     pub network: String,
     pub bitcoin: Arc<dyn Bitcoin>,
@@ -1280,7 +1280,7 @@ pub fn app(app_state: Arc<AppState>, api: &APISettings) -> Result<Router, anyhow
 
     // The wallet also fetches the assigned enclave's attestation from Keymeld. Pages look up
     // the player's Satchel address and post the Satchel sign-in form, when it is configured.
-    // The lobby's songs play from their own site.
+    // The songs play from their own site.
     let satchel = app_state.satchel_url.as_deref().unwrap_or_default();
     let public_headers = Arc::new(PublicHeaders::new(
         &[

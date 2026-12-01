@@ -154,6 +154,7 @@ pub(super) fn page(
             satchel_url: state.satchel_url.as_deref(),
             feedback: state.feedback.enabled,
             mainnet_signup: state.mainnet_signup.enabled,
+            songs: &state.songs,
         };
         base(&config, content).into_string()
     };
@@ -425,7 +426,7 @@ async fn lobby(state: &AppState, featured: Option<String>) -> Lobby {
     Lobby {
         cities,
         weather,
-        songs: state.songs.clone(),
+        music: !state.songs.is_empty(),
     }
 }
 

@@ -217,11 +217,12 @@ satchel_url = "https://wallet.5day4cast.com"
 
 For Helm, set `config.ui.satchelUrl`.
 
-### Lobby music
+### Music
 
 Off by default. Set `ui_settings.music` to where the songs are, such as a public
-S3 bucket, and their file names, and the lobby shows a **Music** button under its
-WeatherStar, off until a player turns it on. Each visit plays the songs in a new
+S3 bucket, and their file names, and every page's header shows a **Music** button,
+as does the lobby under its WeatherStar. It is off until a player turns it on, and
+then plays on from page to page in that tab. Each visit plays the songs in a new
 random order, and one that does not load is skipped. Players' browsers stream
 them from that address, which the pages' Content-Security-Policy allows for audio
 and video only when it is set. Songs added or removed need a restart.

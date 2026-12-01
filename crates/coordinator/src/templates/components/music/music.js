@@ -1,0 +1,101 @@
+// The site's music, off until a button turns it on. One player in the header, which navigations
+// leave alone, plays the songs in an order shuffled for each page load. While it is on, a page
+// that loads afresh in the same tab takes it up where the last one left it.
+const MUSIC_KEY = "fw:music";
+
+function shuffle(list) {
+  for (let i = list.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [list[i], list[j]] = [list[j], list[i]];
+  }
+  return list;
+}
+
+function setupMusic() {
+  const audio = document.getElementById("music");
+  if (!audio) return;
+  const songs = shuffle(JSON.parse(audio.dataset.songs));
+  let track = 0;
+  // Songs in a row that did not load.
+  let failures = 0;
+  let on = false;
+
+  const show = () => {
+    for (const button of document.querySelectorAll(".music-toggle")) {
+      button.setAttribute("aria-pressed", String(on));
+    }
+  };
+  // No session storage (a private window, say): the music stops with the page.
+  const keep = () => {
+    try {
+      sessionStorage.setItem(MUSIC_KEY, JSON.stringify({ song: songs[track], time: audio.currentTime }));
+    } catch {}
+  };
+  const stop = () => {
+    on = false;
+    show();
+    try {
+      sessionStorage.removeItem(MUSIC_KEY);
+    } catch {}
+  };
+  const kept = () => {
+    try {
+      return JSON.parse(sessionStorage.getItem(MUSIC_KEY));
+    } catch {
+      return null;
+    }
+  };
+  const play = () => {
+    audio.src ||= songs[track];
+    audio.volume = 0.5;
+    return audio.play();
+  };
+  const playNext = () => {
+    track = (track + 1) % songs.length;
+    audio.src = songs[track];
+    play().catch(() => {});
+  };
+
+  document.addEventListener("click", (event) => {
+    if (!event.target.closest?.(".music-toggle")) return;
+    if (audio.paused) play().catch(() => {});
+    else audio.pause();
+  });
+  // Keyboards and headsets play and pause it too.
+  audio.addEventListener("play", () => {
+    on = true;
+    show();
+  });
+  // A song that ends or does not load pauses too, but the next may be playing by now.
+  audio.addEventListener("pause", () => {
+    if (audio.paused && !audio.ended) stop();
+  });
+  audio.addEventListener("playing", () => (failures = 0));
+  audio.addEventListener("ended", playNext);
+  // A song that is missing or unreachable is skipped, until none of them load.
+  audio.addEventListener("error", () => {
+    if (on && ++failures < songs.length) return playNext();
+    failures = 0;
+    audio.removeAttribute("src");
+    stop();
+  });
+  // A swapped-in page's buttons start off.
+  document.addEventListener("htmx:after:process", show);
+  window.addEventListener("pagehide", () => {
+    if (on) keep();
+  });
+
+  const last = kept();
+  const at = songs.indexOf(last?.song);
+  if (at < 0) return;
+  [songs[0], songs[at]] = [songs[at], songs[0]];
+  audio.src = songs[0];
+  audio.currentTime = last.time;
+  play().catch((error) => {
+    if (error.name !== "NotAllowedError") return;
+    // Some browsers want a click on each page before it makes a sound.
+    document.addEventListener("click", (event) => {
+      if (!event.target.closest?.(".music-toggle")) play().catch(() => {});
+    }, { once: true, capture: true });
+  });
+}

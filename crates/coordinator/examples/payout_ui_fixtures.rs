@@ -70,6 +70,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         satchel_url: None,
         feedback: false,
         mainnet_signup: true,
+        songs: &[],
     };
     for (name, rows, default_address) in [
         ("payouts", payouts.as_slice(), Some(address)),

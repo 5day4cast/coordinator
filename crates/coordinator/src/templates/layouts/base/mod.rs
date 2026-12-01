@@ -45,6 +45,8 @@ pub struct PageConfig<'a> {
     /// The footer links to the feedback form, when it is on.
     pub feedback: bool,
     pub mainnet_signup: bool,
+    /// Addresses of the songs the music button plays; no button without any.
+    pub songs: &'a [String],
 }
 
 pub fn base(config: &PageConfig, content: Markup) -> Markup {
@@ -80,7 +82,7 @@ pub fn base(config: &PageConfig, content: Markup) -> Markup {
                 // NOAA's satellite loop behind the page; shared/page.js starts it.
                 video class="satellite" data-src=(SATELLITE_PATH) muted loop playsinline
                       disableremoteplayback aria-hidden="true" {}
-                (navbar(config.network, config.satchel_url))
+                (navbar(config.network, config.satchel_url, config.songs))
 
                 section class="section site-main" {
                     // Back swaps in only the page content, fetched again
@@ -143,6 +145,7 @@ mod tests {
             satchel_url,
             feedback: false,
             mainnet_signup: true,
+            songs: &[],
         };
         base(&config, html! { p { "content" } }).into_string()
     }
@@ -205,6 +208,7 @@ mod tests {
             satchel_url: None,
             feedback: true,
             mainnet_signup: true,
+            songs: &[],
         };
         let html = base(&config, html! { p { "content" } }).into_string();
         let footer = &html[html.find(r#"<footer class="site-footer">"#).unwrap()..];

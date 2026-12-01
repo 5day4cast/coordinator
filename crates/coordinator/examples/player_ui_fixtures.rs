@@ -90,7 +90,7 @@ fn main() -> Result<(), Box<dyn Error>> {
             .map(|(id, city)| (id.to_owned(), city.to_owned()))
             .into(),
         weather: Some((stations.clone(), pins.clone())),
-        songs: vec!["https://songs.example/Song.mp3".to_owned()],
+        music: true,
     };
     let pins_for_board = pins.clone();
     let forecasts = Forecasts::Ready { stations, pins };
@@ -327,6 +327,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         satchel_url: None,
         feedback: false,
         mainnet_signup: true,
+        songs: &["https://songs.example/Song.mp3".to_owned()],
     };
     for (name, content) in pages {
         let page = without_scripts(&base(&config, content).into_string());

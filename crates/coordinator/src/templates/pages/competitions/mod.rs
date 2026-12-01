@@ -13,6 +13,7 @@ use crate::domain::{
 };
 use crate::infra::oracle::ScoringRules;
 use crate::templates::{
+    components::music_toggle,
     format::{self, sats, TimeStyle},
     fragments::entry_form::{map_marks, seats, StationForecast},
     shared_map::{station_map, StationPin},
@@ -892,8 +893,8 @@ pub struct Lobby {
     pub cities: HashMap<String, String>,
     /// The featured competition's forecasts and map pins, when they are ready.
     pub weather: Option<(Vec<StationForecast>, Vec<StationPin>)>,
-    /// Addresses of the songs the music button plays; no button without any.
-    pub songs: Vec<String>,
+    /// Whether there are songs for the music button to play.
+    pub music: bool,
 }
 
 impl Lobby {
@@ -936,15 +937,8 @@ pub fn lobby_page(
         // only: shared/page.js loads it where competitions.css shows it.
         @if options.tab == Tab::Overview {
             iframe class="weatherstar" data-src=(WEATHERSTAR_TOUR) title="Regional forecast" tabindex="-1" {}
-            // The lobby's music plays from here, since the frame reloads for every region.
-            @if !lobby.songs.is_empty() {
-                div class="weatherstar-controls" {
-                    button type="button" class="button is-small is-ghost-line weatherstar-music" aria-pressed="false" {
-                        "♪ Music"
-                    }
-                    audio class="weatherstar-music" preload="none"
-                        data-songs=(serde_json::to_string(&lobby.songs).unwrap_or_default()) {}
-                }
+            @if lobby.music {
+                div class="weatherstar-controls" { (music_toggle()) }
             }
         }
         div id="competitions-page"
