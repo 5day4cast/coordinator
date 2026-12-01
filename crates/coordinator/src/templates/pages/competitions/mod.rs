@@ -1228,7 +1228,8 @@ fn featured_card(competition: &CompetitionView, lobby: &Lobby, now: OffsetDateTi
         competition.start
     };
     html! {
-        article class="featured-card" data-featured-id=(competition.id) {
+        article class=(format!("featured-card is-{}", phase_class(competition.phase)))
+                data-featured-id=(competition.id) {
             // The details and Make picks beside the map, so the lists below stay in view.
             div class="featured-body" {
                 div class="featured-main" {
@@ -1458,7 +1459,7 @@ fn contest_card(competition: &CompetitionView, cities: &[&str], now: OffsetDateT
     }
 }
 
-/// The class a card takes for its phase, which sets its accent.
+/// The class a card takes for its phase, which sets its stripes.
 fn phase_class(phase: Phase) -> &'static str {
     match phase {
         Phase::Upcoming => "open",

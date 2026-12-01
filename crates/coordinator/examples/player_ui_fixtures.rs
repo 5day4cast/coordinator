@@ -1,5 +1,5 @@
 //! Export the player pages (home, entry form, a queued competition's entry form, help, live
-//! leaderboard, picks dialog) with synthetic data and the bundled assets, for offline
+//! leaderboard, picks dialog, My entries) with synthetic data and the bundled assets, for offline
 //! screenshots and browser QA.
 //! cargo run -p coordinator --example player_ui_fixtures -- /tmp/player-ui
 //! Serve the directory (python3 -m http.server) and open `<page>.html`. Scripts are left
@@ -8,11 +8,13 @@ use coordinator::{
     api::satellite::sector_loop,
     domain::{
         leaderboard::{Metric, Phase, PickProgress, PickState, Rule},
-        RefundProgress,
+        ContractFunding, EntryPayment, LedgerEntry, LedgerEscrow, LedgerPayout, LedgerTotals,
+        PayoutState, RefundProgress, Returned,
     },
     infra::oracle::{ScoringRules, ValueOptions},
     templates::{
         assets,
+        format::Explorers,
         fragments::{
             entry_form::{
                 entry_form, Forecasts, NetworkFee, PaidNotice, PayoutDestination, StationForecast,
@@ -25,8 +27,11 @@ use coordinator::{
         },
         layouts::base::{base, PageConfig},
         pages::{
-            competitions::{lobby_page, CompetitionView, ListOptions, Lobby, Queue, QueueView},
-            help_page,
+            competitions::{
+                lobby_page, CompetitionView, ListOptions, Lobby, PoolOf, Queue, QueueView,
+            },
+            entries::EntryRow,
+            entries_page, help_page,
         },
         shared_map::{lat_lon_to_svg, StationPin},
     },
@@ -301,11 +306,81 @@ fn main() -> Result<(), Box<dyn Error>> {
         }
     };
 
-    let pages: [(&str, Markup); 6] = [
+    // Every status, and the longest notes the Returned column and the details hold.
+    let mut pool = competition("pool", Phase::Live, now - Duration::hours(2), 6);
+    pool.queue = Queue::Pool(PoolOf {
+        parent_id: "queued".into(),
+        index: Some(2),
+    });
+    let waiting = competition("waiting", Phase::AwaitingResult, now - Duration::days(1), 6);
+    let expired = competition("expired", Phase::Expired, now - Duration::days(9), 6);
+    let cancelled = competition("cancelled", Phase::Cancelled, now - Duration::days(3), 1);
+    let won = LedgerPayout {
+        id: "01a0d0f5-0000-7000-8000-0000000000aa".into(),
+        sats: 120_000,
+        initiated_at: Some(now),
+        state: PayoutState::Settled(Some(now)),
+    };
+    let held = LedgerEscrow {
+        sats: 5_587,
+        opens_at: Some(now + Duration::hours(6)),
+        spent_into_pool: false,
+        written_off: false,
+        refund: None,
+        vtxo: Some(format!("{}:0", "e".repeat(64))),
+    };
+    let ledger: Vec<(LedgerEntry, &CompetitionView)> = vec![
+        (ledger_entry(1, now), &open),
+        (ledger_entry(2, now), &pool),
+        (ledger_entry(3, now), &waiting),
+        (
+            LedgerEntry {
+                payout: Some(won),
+                funding: Some(ContractFunding {
+                    txid: "f".repeat(64),
+                    vout: 0,
+                }),
+                ..ledger_entry(4, now)
+            },
+            &finished,
+        ),
+        (ledger_entry(5, now), &expired),
+        (
+            LedgerEntry {
+                escrow: Some(held),
+                ..ledger_entry(6, now)
+            },
+            &cancelled,
+        ),
+    ];
+    let returned: Vec<Returned> = ledger
+        .iter()
+        .map(|(entry, competition)| entry.returned(Some(competition.phase), now))
+        .collect();
+    let mut totals = LedgerTotals::default();
+    let entry_rows: Vec<EntryRow> = ledger
+        .iter()
+        .zip(&returned)
+        .map(|((entry, competition), returned)| {
+            totals.add(entry, returned);
+            EntryRow {
+                entry,
+                competition: Some(competition),
+                returned,
+            }
+        })
+        .collect();
+    let explorers = Explorers {
+        chain: "https://mempool.example",
+        ark: "https://ark.example",
+    };
+    let entries = entries_page(&entry_rows, &totals, 31, None, explorers, &[], &[]);
+
+    let pages: [(&str, Markup); 7] = [
         (
             "home",
             lobby_page(
-                &[open.clone(), queued.clone(), live.clone(), finished],
+                &[open.clone(), queued.clone(), live.clone(), finished.clone()],
                 &ListOptions::default(),
                 &lobby,
                 now,
@@ -316,6 +391,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         ("help", help_page(false)),
         ("leaderboard", PreEscaped(board_page)),
         ("picks", html! { (PreEscaped(scores)) (dialog) }),
+        ("entries", entries),
     ];
     let config = PageConfig {
         title: "Offline player UI QA",
@@ -379,6 +455,27 @@ fn competition(id: &str, phase: Phase, start: OffsetDateTime, entries: u64) -> C
         refund_shares: None,
         queue: Queue::Single,
         unlisted: false,
+        funding: None,
+    }
+}
+
+fn ledger_entry(index: u8, now: OffsetDateTime) -> LedgerEntry {
+    LedgerEntry {
+        entry_id: format!("01a0d0f5-0000-7000-8000-00000000000{index}"),
+        competition_id: "done".into(),
+        start_time: String::new(),
+        payment_hash: "a".repeat(64),
+        payment: Some(EntryPayment {
+            entry_fee_sats: 5_000,
+            service_fee_sats: 150,
+            network_fee_sats: 437,
+            total_sats: 5_587,
+            paid_at: Some(now - Duration::hours(4)),
+        }),
+        lightning_settled: true,
+        lightning_released_at: None,
+        escrow: None,
+        payout: None,
         funding: None,
     }
 }

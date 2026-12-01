@@ -60,7 +60,7 @@ pub fn entries_page(
             } @else {
                 (ledger_summary(totals))
                 div class="table-container" {
-                    table id="entriesDataTable" class="table is-fullwidth is-hoverable entries-table" {
+                    table id="entriesDataTable" class="table is-fullwidth is-hoverable is-card-mobile entries-table" {
                         thead {
                             tr {
                                 th { "Contest" }
@@ -232,7 +232,7 @@ fn entry_row(row: &EntryRow, explorers: Explorers) -> Markup {
     html! {
         tr class="is-clickable" hx-get=(picks) hx-target="#entryValues" hx-swap="innerHTML"
            "hx-status:500"="swap:innerHTML" {
-            td data-label="Competition" {
+            td class="entry-contest" {
                 @match row.competition {
                     Some(competition) => {
                         (format::window(competition.start, competition.end))
@@ -248,7 +248,7 @@ fn entry_row(row: &EntryRow, explorers: Explorers) -> Markup {
                     None => { (row.entry.start_time) }
                 }
             }
-            td data-label="Status" {
+            td class="entry-status" {
                 @if let Some(competition) = row.competition {
                     (phase_badge(competition))
                 }
