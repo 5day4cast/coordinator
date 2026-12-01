@@ -162,6 +162,7 @@ mod tests {
             station("PANC", "Anchorage/Ted Stevens Intl", "AK"),
             station("KPWM", "Portland Intl", "ME"),
             station("KPDX", "Portland Intl", "OR"),
+            station("KSJN", "St Johns Ind Arpt", "AZ"),
         ];
         let found = |search: &str| {
             let mut found: Vec<_> = stations_named(&stations, search).into_iter().collect();
@@ -172,6 +173,8 @@ mod tests {
         assert_eq!(found("Ted Stevens"), ["PANC"]);
         assert_eq!(found("portland"), ["KPDX", "KPWM"]);
         assert_eq!(found("Portland, ME"), ["KPWM"]);
+        assert_eq!(found("St Johns, AZ"), ["KSJN"]);
+        assert_eq!(found("St Johns Ind"), ["KSJN"]);
         assert_eq!(found("portland international"), ["KPDX", "KPWM"]);
         assert_eq!(found("kpwm"), ["KPWM"]);
         assert!(found("Boston").is_empty());
