@@ -34,158 +34,166 @@
   margin-bottom: 0.35rem;
 }
 
-/* One line per pick: Highest temperature · < 69.4°F · 71°F · result. The result column fits its
-   status, which wraps rather than pushing the row wider than the dialog. */
-.scored-pick {
+/* Marks in the colours of the leaderboard's squares: solid once settled, striped while they can
+   still change. Words on the stripes read at 5.5:1 or more, and night on the solids at 6.2:1. */
+.pick-tile,
+.pick-tag,
+.pick-tally > * {
+  border: 1px solid var(--open);
+  border-radius: 8px;
+}
+
+.picks-detail .is-leaning-right,
+.pick-tag.is-leaning-right {
+  --mark: #72e1b8;
+  border-color: rgb(53 212 154 / 0.6);
+}
+
+.picks-detail .is-leaning-wrong,
+.pick-tag.is-leaning-wrong {
+  --mark: #ff8e9e;
+  border-color: rgb(255 94 116 / 0.6);
+}
+
+.picks-detail .is-right {
+  --mark: var(--win);
+  border-color: var(--win);
+}
+
+.picks-detail .is-wrong {
+  --mark: var(--out);
+  border-color: var(--out);
+}
+
+.pick-tile.is-leaning-right,
+.pick-tag.is-leaning-right {
+  background: repeating-linear-gradient(-45deg, rgb(53 212 154 / 0.24) 0 8px, rgb(53 212 154 / 0.11) 8px 16px);
+}
+
+.pick-tile.is-leaning-wrong,
+.pick-tag.is-leaning-wrong {
+  background: repeating-linear-gradient(-45deg, rgb(255 94 116 / 0.24) 0 8px, rgb(255 94 116 / 0.11) 8px 16px);
+}
+
+.pick-tile.is-right,
+.pick-tag.is-right {
+  background: var(--win);
+  color: var(--night);
+}
+
+.pick-tile.is-wrong,
+.pick-tag.is-wrong {
+  background: var(--out);
+  color: var(--night);
+}
+
+.pick-tally {
   display: grid;
-  grid-template-columns: minmax(6rem, 1fr) minmax(5rem, 1fr) 4.5rem minmax(4.5rem, max-content);
-  gap: 0.5rem;
+  grid-template-columns: repeat(auto-fit, minmax(8rem, 1fr));
+  gap: 0.4rem;
+  margin-bottom: 0.9rem;
+  font-size: 0.75rem;
+}
+
+.pick-tally > * {
+  display: flex;
   align-items: center;
-  padding: 0.35rem 0.5rem;
-  border-radius: 6px;
-  font-size: 0.9rem;
-}
-
-.scored-pick + .scored-pick {
-  margin-top: 0.2rem;
-}
-
-/* What each column is, once above the rows. */
-.picks-header {
-  padding-top: 0;
-  padding-bottom: 0;
-  margin-bottom: 0.5rem;
-  font-size: 0.7rem;
-  font-weight: 600;
-  letter-spacing: 0.04em;
-  text-transform: uppercase;
-  color: var(--bulma-text-weak);
-}
-
-.picks-header .pick-result {
-  color: inherit;
-}
-
-.scored-pick.is-hit {
-  background: hsla(141, 53%, 42%, 0.12);
-}
-
-.scored-pick.is-miss {
-  background: var(--bulma-scheme-main-bis);
-}
-
-.pick-choice {
-  font-weight: 600;
-}
-
-.pick-target {
-  font-weight: 400;
-  color: var(--bulma-text-weak);
+  padding: 0.35rem 0.55rem;
   white-space: nowrap;
 }
 
-.pick-reading {
-  text-align: right;
-  font-weight: 600;
+.pick-tally b {
+  margin-right: 0.5rem;
+  font-family: var(--font-display);
+  font-size: 1.25rem;
+  line-height: 1;
+  color: var(--mark);
 }
 
-.pick-result {
-  text-align: right;
-  font-weight: 600;
+.pick-tally .lock,
+.pick-tally .pick-sign {
+  color: var(--mark);
 }
 
-/* "✓ +10" on its green-tinted row: 5.0:1 in the light theme, 8.6:1 in the dark. */
-.is-hit .pick-result {
-  color: hsl(141, 53%, 30%);
+.pick-sign {
+  margin-right: 0.25rem;
 }
 
-[data-theme="dark"] .is-hit .pick-result {
-  color: hsl(141, 50%, 62%);
+.pick-word .lock,
+.pick-tag .lock {
+  vertical-align: -0.1em;
 }
 
-.is-miss .pick-result {
-  color: var(--bulma-text-weak);
+.pick-tiles {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 0.4rem;
 }
 
-/* While the window is open: the points as if it ended now, over how the
-   pick stands. Settled states (locked in, out) are filled; open ones are outlined. */
-.scored-pick.is-live .pick-result {
-  display: flex;
-  flex-direction: column;
-  align-items: flex-end;
-  gap: 0.15rem;
-}
-
-.pick-points {
-  font-size: 0.85rem;
-}
-
-.scored-pick.is-locked-in {
-  background: hsla(141, 53%, 42%, 0.12);
-}
-
-.scored-pick.is-out {
-  background: var(--bulma-scheme-main-bis);
-}
-
-.pick-state {
-  display: inline-block;
-  padding: 0.05rem 0.45rem;
-  border: 1px solid transparent;
-  border-radius: 999px;
+.pick-tile {
+  padding: 0.5rem 0.6rem;
   font-size: 0.75rem;
   font-weight: 600;
-  line-height: 1.3;
-  text-align: center;
+  line-height: 1.4;
 }
 
-.pick-state.is-locked-in {
-  background: hsla(141, 53%, 42%, 0.18);
-  color: hsl(141, 53%, 30%);
+.pick-tile-head {
+  display: flex;
+  justify-content: space-between;
+  gap: 0.25rem;
+  font-weight: 700;
 }
 
-
-
-.pick-state.is-out,
-.pick-state.is-final {
-  background: var(--bulma-scheme-main-ter);
-  color: var(--bulma-text-weak);
+.pick-reading {
+  font-family: var(--font-display);
+  font-size: 1.75rem;
+  font-weight: 700;
+  line-height: 1.1;
 }
 
-/* The window has closed; the oracle's result is not in yet. */
-.pick-state.is-awaiting {
-  border-color: var(--bulma-border);
-  color: var(--bulma-text-weak);
+.pick-word,
+.pick-tag {
+  font-weight: 700;
 }
 
-[data-theme="dark"] .pick-state.is-locked-in {
-  color: hsl(141, 50%, 62%);
+.pick-tile.is-leaning-right .pick-word,
+.pick-tile.is-leaning-wrong .pick-word,
+.pick-tag.is-leaning-right,
+.pick-tag.is-leaning-wrong {
+  color: var(--mark);
 }
 
+/* A mark on the help page. */
+.pick-tag {
+  display: inline-block;
+  padding: 0.1rem 0.5rem;
+  font-size: 0.75rem;
+  white-space: nowrap;
+}
 
 @media screen and (max-width: 600px) {
-  .picks-detail .scored-pick {
-    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) minmax(0, 0.8fr) minmax(0, 0.8fr);
-    font-size: 0.85rem;
+  .pick-tile {
+    padding: 0.4rem;
+    font-size: 0.67rem;
   }
 
-  .picks-detail .picks-header {
-    font-size: 0.7rem;
+  .pick-reading {
+    font-size: 1.45rem;
   }
 }
 
-@media screen and (max-width: 360px) {
-  .picks-detail .scored-pick {
-    grid-template-columns: minmax(0, 1fr) 4.5rem minmax(3.5rem, max-content);
+@media screen and (max-width: 350px) {
+  .pick-tiles {
+    gap: 0.25rem;
   }
 
-  .picks-detail .pick-metric {
-    grid-column: 1 / -1;
-    font-weight: 600;
+  .pick-tile {
+    padding: 0.35rem 0.25rem;
+    font-size: 0.62rem;
   }
 
-  .picks-detail .picks-header > :first-child {
-    display: none;
+  .pick-sign {
+    margin-right: 0.1rem;
   }
 }
 

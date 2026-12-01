@@ -227,6 +227,18 @@ pub struct PickProgress {
     pub hours_total: f64,
 }
 
+impl PickProgress {
+    /// The most the pick can finish with. Settled picks count what they scored; the rest what a
+    /// right pick scores.
+    pub fn max_points(&self) -> u64 {
+        match self.state {
+            PickState::LockedIn | PickState::Final => self.points,
+            PickState::Out => 0,
+            _ => progress::best_points(&self.pick, self.rule),
+        }
+    }
+}
+
 /// Builds leaderboards, and serves the oracle's weather to pages without making them wait.
 pub struct Leaderboards {
     coordinator: Arc<Coordinator>,

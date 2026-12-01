@@ -64,12 +64,6 @@ pub fn rgba(colour: &str) -> ([f64; 3], f64) {
     ([channel(0.0), channel(8.0), channel(4.0)], a)
 }
 
-/// `colour` painted over the opaque `background`.
-pub fn over(colour: &str, background: [f64; 3]) -> [f64; 3] {
-    let (rgb, alpha) = rgba(colour);
-    [0, 1, 2].map(|i| alpha * rgb[i] + (1.0 - alpha) * background[i])
-}
-
 /// WCAG contrast ratio of two opaque colours.
 pub fn contrast(a: [f64; 3], b: [f64; 3]) -> f64 {
     let luminance = |rgb: [f64; 3]| {

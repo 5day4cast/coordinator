@@ -370,6 +370,13 @@ tr.is-own td {
   }
 }
 
+/* A logged-in player's two buttons fit beside the name. */
+@media (max-width: 350px) {
+  .site-account .buttons .button {
+    padding-inline: 0.5rem;
+  }
+}
+
 .github-icon {
   fill: currentColor;
   vertical-align: -2px;

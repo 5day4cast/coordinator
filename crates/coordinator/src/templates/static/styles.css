@@ -719,8 +719,9 @@ tr.is-clickable:hover {
         padding: 1rem;
     }
 
-    /* Tabs wrap on mobile */
+    /* Tabs wrap on mobile; Bulma's scroll sideways instead while their list can't shrink. */
     .tabs ul {
+        flex-shrink: 1;
         flex-wrap: wrap;
     }
 

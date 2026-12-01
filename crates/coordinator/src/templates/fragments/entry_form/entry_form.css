@@ -316,23 +316,17 @@
   cursor: not-allowed;
 }
 
-/* On a narrow screen the panel follows the picks and stays pinned above the tab bar while
-   they scroll by; only the count, Pay and anything that needs saying show. */
+/* On a narrow screen the panel follows the picks, below them rather than over them; only the
+   count, Pay and anything that needs saying show. */
 @media screen and (max-width: 1023px) {
   .entry-layout {
     grid-template-columns: minmax(0, 1fr);
   }
 
   .entry-panel {
-    top: auto;
-    bottom: 0;
-    z-index: 20;
+    position: static;
     gap: 0.5rem;
-    margin: 0 -0.5rem;
     padding: 0.75rem;
-    border-radius: 12px 12px 0 0;
-    border-bottom: 0;
-    box-shadow: 0 -10px 24px rgb(4 9 26 / 0.6);
   }
 
   .pick-summary,
@@ -342,12 +336,6 @@
 
   .entry-panel-head h2 {
     font-size: 1.15rem;
-  }
-}
-
-@media screen and (max-width: 768px) {
-  .entry-panel {
-    bottom: calc(3.6rem + env(safe-area-inset-bottom, 0px));
   }
 }
 

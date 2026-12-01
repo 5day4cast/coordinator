@@ -241,6 +241,17 @@
   font-weight: 600;
 }
 
+/* On one line down to 320 px. */
+@media screen and (max-width: 400px) {
+  .competition-tabs.tabs ul {
+    gap: 0.35rem;
+  }
+
+  .competition-tabs.tabs a {
+    padding-inline: 0.55rem;
+  }
+}
+
 .competition-tabs.tabs li.is-active a {
   border-color: var(--ink);
   background: var(--ink);

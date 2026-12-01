@@ -188,10 +188,42 @@ html.site .ownership-title {
   color: var(--dim);
 }
 
-.ownership-grid {
+.ownership-cities {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(min(100%, 19rem), 1fr));
-  gap: 0.6rem;
+  gap: 0.75rem;
+}
+
+.ownership-city {
+  overflow: hidden;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--navy);
+}
+
+html.site .ownership-name {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 0.5rem;
+  margin: 0;
+  padding: 0.6rem 0.9rem;
+  border-bottom: 1px solid var(--line);
+  background: var(--panel);
+  font-family: var(--font-display);
+  font-size: 1.2rem;
+  font-weight: 700;
+  line-height: 1.15;
+  letter-spacing: 0.02em;
+}
+
+/* Beside the name on wide screens, where a locked row's own chip can be far from it. */
+.ownership-locked {
+  display: none;
+  font-family: var(--font-body);
+  font-size: 0.72rem;
+  font-weight: 600;
+  letter-spacing: 0;
+  color: var(--dim);
 }
 
 /* The sides' colours, as the key, the strip and the pick buttons show them. */
@@ -227,25 +259,38 @@ html.site .ownership-title {
 .ownership-row {
   display: grid;
   gap: 0.2rem;
-  padding: 0.7rem 0.85rem;
-  border: 1px solid var(--line);
-  border-radius: 10px;
-  background: var(--navy);
+  min-width: 0;
+  padding: 0.6rem 0.9rem;
+}
+
+.ownership-row + .ownership-row {
+  border-top: 1px solid rgb(42 68 130 / 0.7);
+}
+
+/* A city's rows stack on phones and sit side by side with room for them. */
+@media screen and (min-width: 769px) {
+  .ownership-rows {
+    display: grid;
+    grid-auto-columns: minmax(0, 1fr);
+    grid-auto-flow: column;
+  }
+
+  .ownership-row + .ownership-row {
+    border-top: 0;
+    border-left: 1px solid rgb(42 68 130 / 0.7);
+  }
+
+  .ownership-locked {
+    display: inline;
+  }
 }
 
 .ownership-what {
   display: flex;
   justify-content: space-between;
-  align-items: baseline;
+  align-items: center;
   gap: 0.6rem;
   font-weight: 600;
-}
-
-.ownership-what > span:first-child {
-  display: inline-flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 0.5rem;
 }
 
 /* The strip: a third for each side, the reading's side bright. The marks are SVG, laid out
@@ -341,9 +386,7 @@ html.site .ownership-title {
 
 /* A reading that can't leave its side: silver, with the sides it can't reach faded out. */
 .ownership-row.is-locked {
-  border-color: #d6deef;
-  background: linear-gradient(180deg, rgb(214 222 239 / 0.1), transparent), var(--navy);
-  box-shadow: inset 0 0 0 1px #d6deef;
+  background: linear-gradient(180deg, rgb(214 222 239 / 0.12), transparent);
 }
 
 .ownership-row.is-locked .ownership-zones span:not(.is-on) {
@@ -674,5 +717,17 @@ html.site .leaderboard-table tr.is-own td {
     right: 0;
     max-width: 13rem;
     transform: none;
+  }
+}
+
+/* Small phones: the columns fit without scrolling sideways, down to 320 px. */
+@media screen and (max-width: 400px) {
+  html.site .leaderboard-table td,
+  html.site .leaderboard-table th {
+    padding-inline: 0.25rem;
+  }
+
+  .player-name {
+    max-width: 30vw;
   }
 }

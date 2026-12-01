@@ -74,17 +74,17 @@
   display: block;
 }
 
-/* Near a right edge (a pick's status), the bubble grows leftwards. */
+/* Near a right edge (a row's last pick), the bubble grows leftwards. */
 .tip-end::after,
-.pick-state[data-tip]::after {
+.pick-tile:nth-child(3n)::after {
   left: auto;
   right: 0;
   transform: none;
 }
 
-/* Near a left edge (a term that starts a line, the help page's legend), it grows rightwards. */
+/* Near a left edge (a term that starts a line, a row's first pick), it grows rightwards. */
 .tip-start::after,
-.help-statuses .pick-state[data-tip]::after {
+.pick-tile:nth-child(3n + 1)::after {
   left: 0;
   right: auto;
   transform: none;
