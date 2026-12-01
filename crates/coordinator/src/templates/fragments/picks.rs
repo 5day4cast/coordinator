@@ -8,10 +8,11 @@
 use maud::{html, Markup};
 use time::OffsetDateTime;
 
-use crate::domain::leaderboard::{Phase, PickProgress, PickState};
+use crate::domain::leaderboard::{Metric, Phase, PickProgress, PickState};
 use crate::templates::{
     components::{tip_end, tip_start},
     format::{self, city_name, MetricText},
+    fragments::leaderboard::{bound, lock, PickMark},
 };
 
 /// How often an open window's picks and leaderboard refresh.
@@ -38,41 +39,53 @@ enum Viewer {
     Other,
 }
 
-/// The badge for how a pick stands, and what that means on hover. Only settled picks get one:
-/// while the window is open and a pick can still flip, the reading so far and its points say
-/// how it stands. "Final" is the oracle's attested result only; a closed window without it is
-/// still awaiting that result.
-fn badge(state: PickState) -> Option<(&'static str, &'static str, &'static str)> {
-    Some(match state {
-        PickState::Pending | PickState::OnTrack | PickState::OffTrack => return None,
-        PickState::LockedIn => (
-            "pick-state is-locked-in",
-            "Locked in",
-            "Right, and the rest of the window can't change that",
-        ),
-        PickState::Out => (
-            "pick-state is-out",
-            "Out",
-            "Wrong, and the rest of the window can't change that",
-        ),
-        PickState::AwaitingResult => (
-            "pick-state is-awaiting",
-            "Awaiting oracle",
-            "The window has closed; the oracle's own reading decides",
-        ),
-        PickState::Final => (
-            "pick-state is-final",
-            "Final",
-            "The oracle's attested result",
-        ),
-    })
+/// Whether the window or the oracle can still change how the picks of a competition in `phase`
+/// stand.
+fn unsettled(phase: Phase) -> bool {
+    matches!(phase, Phase::Live | Phase::AwaitingResult)
 }
 
-pub(crate) fn state_badge(state: PickState) -> Markup {
+/// How a pick stands; open until it has both a forecast and a reading.
+fn mark(pick: &PickProgress) -> PickMark {
+    if pick.forecast.is_some() && pick.observed.is_some() {
+        PickMark::of(pick.state, pick.points)
+    } else {
+        PickMark::Open
+    }
+}
+
+/// A mark in words, with the same signs as its square on the leaderboard: a lock on a pick that
+/// is settled before the result, and a hit or a miss once there is nothing left to change.
+pub(crate) fn mark_text(mark: PickMark, phase: Phase) -> Markup {
+    let open = unsettled(phase);
+    let word = match mark {
+        PickMark::Right | PickMark::LeaningRight if !open => "Hit",
+        PickMark::Wrong | PickMark::LeaningWrong if !open => "Miss",
+        _ => mark.label(),
+    };
     html! {
-        @if let Some((class, text, title)) = badge(state) {
-            span class=(class) tabindex="0" data-tip=(title) { (text) }
+        @match mark {
+            PickMark::Right | PickMark::Wrong if open => { (lock()) }
+            PickMark::Right | PickMark::LeaningRight => { span class="pick-sign" aria-hidden="true" { "✓" } }
+            PickMark::Wrong | PickMark::LeaningWrong => { span class="pick-sign" aria-hidden="true" { "✕" } }
+            PickMark::Open => {}
         }
+        (word)
+    }
+}
+
+/// What a pick's state means, on hover or a tap.
+fn state_tip(state: PickState) -> Option<&'static str> {
+    match state {
+        PickState::Pending => None,
+        PickState::LockedIn => Some("Right, and the rest of the window can't change that"),
+        PickState::OnTrack => Some("Right if the window ended now, but it can still change"),
+        PickState::OffTrack => Some("Wrong if the window ended now, but it can still come right"),
+        PickState::Out => Some("Wrong, and the rest of the window can't change that"),
+        PickState::AwaitingResult => {
+            Some("The window has closed; the oracle's own reading decides")
+        }
+        PickState::Final => Some("The oracle's attested result"),
     }
 }
 
@@ -123,6 +136,7 @@ fn detail(
     let live = phase == Phase::Live;
     let any_observed = picks.iter().any(|view| view.pick.observed.is_some());
     let total: u64 = picks.iter().map(|view| view.pick.points).sum();
+    let max: u64 = picks.iter().map(|view| view.pick.max_points()).sum();
     let mut stations: Vec<&str> = Vec::new();
     for view in picks {
         if !stations.contains(&view.pick.station_id.as_str()) {
@@ -145,7 +159,7 @@ fn detail(
                     div class="entry-detail-score" {
                         (total) " pts"
                         @match phase {
-                            Phase::Live => { span class="fact-note" { "so far" } }
+                            Phase::Live => { span class="fact-note" { "so far · " (max) " max" } }
                             Phase::AwaitingResult => { span class="fact-note" { "pending" } }
                             Phase::Scored => { span class="fact-note" { "final" } }
                             _ => {}
@@ -200,7 +214,7 @@ fn detail(
                     }
                 }
             }
-            @if !picks.is_empty() { (picks_header(phase)) }
+            @if any_observed { (tally(picks, phase)) }
             @for station in &stations {
                 @let station_picks: Vec<&PickView> = picks.iter().filter(|view| view.pick.station_id == *station).collect();
                 section class="picks-station" {
@@ -214,8 +228,8 @@ fn detail(
                             (station)
                         }
                     }
-                    @for view in station_picks {
-                        @if live { (live_pick_row(view.pick)) } @else { (pick_row(view.pick, phase != Phase::Expired)) }
+                    div class="pick-tiles" {
+                        @for view in station_picks { (pick_tile(view.pick, phase)) }
                     }
                 }
             }
@@ -223,21 +237,25 @@ fn detail(
     }
 }
 
-/// What each column of the pick rows is, once above them: the reading picked on, the pick and
-/// what it needs, the reading and the points. Before the window there is neither of the last two.
-fn picks_header(phase: Phase) -> Markup {
-    let observed = match phase {
-        Phase::Upcoming => None,
-        Phase::Live => Some("So far"),
-        _ => Some("Observed"),
-    };
+/// How many picks stand each way. While the window is open every mark is there, as the key to
+/// the tiles below; after it, only those the entry has.
+fn tally(picks: &[PickView], phase: Phase) -> Markup {
+    let counts = [
+        PickMark::Right,
+        PickMark::LeaningRight,
+        PickMark::LeaningWrong,
+        PickMark::Wrong,
+    ]
+    .map(|each| {
+        let count = picks.iter().filter(|view| mark(view.pick) == each).count();
+        (each, count)
+    });
     html! {
-        div class="scored-pick picks-header" aria-hidden="true" {
-            span { "Reading" }
-            span { "Pick" }
-            @if let Some(observed) = observed {
-                span class="pick-reading" { (observed) }
-                span class="pick-result" { "Points" }
+        div class="pick-tally" {
+            @for (mark, count) in counts {
+                @if phase == Phase::Live || count > 0 {
+                    p class=(mark.class()) { b { (count) } " " (mark_text(mark, phase)) }
+                }
             }
         }
     }
@@ -256,62 +274,36 @@ fn coverage(picks: &[PickView]) -> Option<(u32, u32)> {
         .min()
 }
 
-/// The reading and the selected threshold or inclusive range.
-fn pick_cells(pick: &PickProgress) -> Markup {
+/// A pick: the reading, what the pick needs and how it stands, in the colours of its square on
+/// the leaderboard. Before the window opens it is just the pick.
+fn pick_tile(pick: &PickProgress, phase: Phase) -> Markup {
+    let mark = mark(pick);
+    let tip = state_tip(pick.state)
+        .filter(|_| mark != PickMark::Open && (unsettled(phase) || phase == Phase::Scored));
     html! {
-        span class="pick-metric" { (pick.metric.label()) }
-        span class="pick-choice" {
-            span class="pick-target" {
+        div class={ "pick-tile " (mark.class()) } tabindex=[tip.map(|_| "0")] data-tip=[tip] {
+            p class="pick-tile-head" {
+                span { (pick.metric.label()) }
+                @if mark != PickMark::Open {
+                    span class="pick-points" { @if pick.hit { "+" (pick.points) } @else { "0" } }
+                }
+            }
+            @if let Some(observed) = pick.observed { p class="pick-reading" { (reading(pick.metric, observed)) } }
+            p class="pick-target" {
                 (format::pick_target(pick.metric, pick.forecast, pick.rule, &pick.pick))
             }
-        }
-        span class="pick-reading" {
-            @if let Some(observed) = pick.observed { (pick.metric.value(observed)) }
-        }
-    }
-}
-
-/// A pick outside the open window: before it, just the pick; after it, the reading and
-/// whether it scored. `badge` is false once the contract has expired: its picks' state still
-/// says they await the oracle, and nothing is awaited any more.
-fn pick_row(pick: &PickProgress, badge: bool) -> Markup {
-    let scored = pick.forecast.is_some() && pick.observed.is_some();
-    let class = match (scored, pick.hit) {
-        (true, true) => "scored-pick is-hit",
-        (true, false) => "scored-pick is-miss",
-        (false, _) => "scored-pick",
-    };
-    html! {
-        div class=(class) {
-            (pick_cells(pick))
-            span class="pick-result" {
-                @if scored {
-                    @if pick.hit { "✓ +" (pick.points) } @else { "✗ 0" }
-                    @if badge { (state_badge(pick.state)) }
-                }
+            @if mark != PickMark::Open || (pick.observed.is_none() && unsettled(phase)) {
+                p class="pick-word" { (mark_text(mark, phase)) }
             }
         }
     }
 }
 
-/// A pick while the window is open: the reading so far, the points it earns if the window
-/// ended now, and how it stands.
-fn live_pick_row(pick: &PickProgress) -> Markup {
-    let row_class = match pick.state {
-        PickState::LockedIn => "scored-pick is-live is-locked-in",
-        PickState::Out => "scored-pick is-live is-out",
-        _ => "scored-pick is-live",
-    };
-    html! {
-        div class=(row_class) {
-            (pick_cells(pick))
-            span class="pick-result" {
-                @if pick.observed.is_some() {
-                    span class="pick-points" { @if pick.hit { "+" (pick.points) } @else { "0" } }
-                    (state_badge(pick.state))
-                }
-            }
-        }
+/// `71°`, or `11.4 kt`: wind keeps its tenths, which can decide a pick.
+fn reading(metric: Metric, observed: f64) -> String {
+    match metric {
+        Metric::WindSpeed => bound(metric, observed),
+        _ => metric.short_value(observed),
     }
 }
 
@@ -387,13 +379,18 @@ mod tests {
         assert!(html.contains(
             r#"title="Weather station: New York/JFK International, NY (KJFK)">New York, NY</h3>"#
         ));
-        assert!(html.contains(r#"<span class="pick-target">Under 69°F</span>"#));
-        assert!(html.contains(r#"<span class="pick-reading">55°F</span>"#));
+        assert!(html.contains(r#"<p class="pick-target">Under 69°F</p>"#));
+        assert!(html.contains(r#"<p class="pick-reading">55°</p>"#));
         assert!(html.contains("Over 18 knots"));
-        assert!(html.contains("✓ +10"));
-        assert!(html.contains("✗ 0"));
+        assert!(html.contains(r#"<span class="pick-points">+10</span>"#));
+        assert!(html.contains(r#"<span class="pick-points">0</span>"#));
         assert!(html.contains("10 pts"));
-        assert!(html.contains("Final"));
+        // Solid like a settled pick's square, without the lock: nothing is left to change.
+        assert!(html.contains(r#"class="pick-tile is-right""#));
+        assert!(html.contains(r#"class="pick-tile is-wrong""#));
+        assert_eq!(html.matches("</span>Hit").count(), 2, "tally and tile");
+        assert_eq!(html.matches("</span>Miss").count(), 2, "tally and tile");
+        assert!(!html.contains("so far") && !html.contains(r#"class="lock""#));
         assert!(!html.contains("mph"));
         assert!(
             !html.contains("hx-trigger"),
@@ -413,14 +410,14 @@ mod tests {
         )];
         let html =
             picks_detail("e1", &views(&picks), Phase::AwaitingResult, None, NOW).into_string();
-        assert!(html.contains(r#"<span class="pick-reading">71°F</span>"#));
-        assert!(html.contains("✓ +10"));
+        assert!(html.contains(r#"<p class="pick-reading">71°</p>"#));
+        assert!(html.contains(r#"<span class="pick-points">+10</span>"#));
+        assert!(html.contains("Right so far") && !html.contains(">Hit"));
         assert!(html.contains("Window closed"));
         assert!(
             html.contains("oracle&#39;s own reading decides")
                 || html.contains("oracle's own reading decides")
         );
-        assert!(!html.contains(">Final<"));
         assert!(!html.contains("hx-trigger"));
     }
 
@@ -438,72 +435,12 @@ mod tests {
         let html = picks_detail("e1", &views(&picks), Phase::Expired, None, NOW).into_string();
         assert!(html.contains("so the pot is shared back among the entries."));
         assert!(!html.contains("was refunded"));
-        assert!(!html.contains("Awaiting oracle"));
-        assert!(html.contains(r#"<span class="pick-reading">71°F</span>"#));
-    }
-
-    /// The status fits its column: short, with the reason in its tip.
-    #[test]
-    fn the_awaiting_status_is_short_and_explains_itself_on_tap() {
-        let picks = [pick(
-            Metric::TempHigh,
-            ValueOptions::Over,
-            83.0,
-            Some(83.0),
-            PickState::AwaitingResult,
-        )];
-        let html =
-            picks_detail("e1", &views(&picks), Phase::AwaitingResult, None, NOW).into_string();
-        assert!(html.contains(r#"<span class="pick-state is-awaiting" tabindex="0" data-tip="The window has closed; the oracle"#));
-        assert!(html.contains(">Awaiting oracle</span>"));
         assert!(
-            !html.contains("Awaiting the oracle&#39;s result")
-                && !html.contains("Awaiting the oracle's result")
+            !html.contains("so far")
+                && !html.contains("oracle&#39;s own")
+                && !html.contains("oracle's own")
         );
-        // The picks dialog's "Window closed" tip still grows rightwards from the line's start.
-        assert!(html.contains(r#"Window closed<span class="tip tip-start""#));
-    }
-
-    /// Which value is the pick and which the reading: named once, above every station's rows.
-    #[test]
-    fn one_header_names_the_columns() {
-        let picks = [
-            pick(
-                Metric::TempHigh,
-                ValueOptions::Over,
-                83.0,
-                Some(83.0),
-                PickState::Final,
-            ),
-            PickProgress {
-                station_id: "KMIA".into(),
-                ..pick(
-                    Metric::TempLow,
-                    ValueOptions::Under,
-                    75.4,
-                    Some(72.0),
-                    PickState::Final,
-                )
-            },
-        ];
-        let header = r#"<div class="scored-pick picks-header" aria-hidden="true"><span>Reading</span><span>Pick</span><span class="pick-reading">Observed</span><span class="pick-result">Points</span></div>"#;
-        let html = picks_detail("e1", &views(&picks), Phase::Scored, None, NOW).into_string();
-        assert_eq!(html.matches(header).count(), 1, "{html}");
-        assert!(
-            html.find(header) < html.find("picks-station"),
-            "above the rows"
-        );
-        assert_eq!(html.matches("picks-station-name").count(), 2);
-
-        let live = picks_detail("e1", &views(&picks), Phase::Live, None, NOW).into_string();
-        assert!(live.contains(r#"<span class="pick-reading">So far</span>"#));
-        // Before the window there is only the pick to name.
-        let own = own_picks_detail("e1", &views(&picks), NOW).into_string();
-        assert!(own.contains("<span>Reading</span><span>Pick</span></div>"));
-        assert!(!own.contains(">Observed<") && !own.contains(">Points<"));
-        // No picks, no header.
-        let none = picks_detail("e1", &[], Phase::Scored, None, NOW).into_string();
-        assert!(!none.contains("picks-header"));
+        assert!(html.contains(r#"<p class="pick-reading">71°</p>"#));
     }
 
     #[test]
@@ -538,12 +475,21 @@ mod tests {
         )];
         let own = own_picks_detail("e", &views(&picks), NOW).into_string();
         assert!(own.contains("Your picks"));
-        assert!(own.contains(r#"<span class="pick-target">Over 69°F</span>"#));
+        assert!(own.contains(r#"<p class="pick-target">Over 69°F</p>"#));
         assert!(
             !own.contains("No readings"),
             "nothing is due before the window"
         );
         assert!(!own.contains("hx-"));
+        for later in [
+            "pick-reading",
+            "pick-points",
+            "pick-word",
+            "pick-tally",
+            "data-tip",
+        ] {
+            assert!(!own.contains(later), "{later}");
+        }
         let withheld = withheld_picks_detail("e", NOW).into_string();
         assert!(withheld.contains("Picks become public when entries close."));
         assert!(!withheld.contains("hx-"));
@@ -583,20 +529,26 @@ mod tests {
         ];
         let updated = Some(NOW - time::Duration::minutes(12));
         let html = picks_detail("e1", &views(&picks), Phase::Live, updated, NOW).into_string();
-        // One line per pick: the metric, the pick and what it needs, the reading so far.
+        // One tile per pick: the metric and its points, the reading so far, what the pick needs.
         assert!(html.contains(
-            r#"<span class="pick-metric">High</span><span class="pick-choice"><span class="pick-target">Over 69°F</span></span><span class="pick-reading">71°F</span>"#
+            r#"<span>High</span><span class="pick-points">+10</span></p><p class="pick-reading">71°</p><p class="pick-target">Over 69°F</p>"#
         ), "{html}");
-        assert!(html.contains(r#"<span class="pick-reading">14 knots</span>"#));
+        assert!(html.contains(r#"<p class="pick-reading">14 kt</p>"#));
         assert!(!html.contains("Forecast") && !html.contains("lately"));
         // Coverage is said once for the dialog, not per pick.
         assert_eq!(html.matches("reports in for 9 of 24 h").count(), 1);
-        // Settled picks say so; a pick that can still flip shows only its reading and points.
-        for badge in [">Locked in<", ">Out<"] {
-            assert!(html.contains(badge), "{badge}");
-        }
-        for gone in ["On track", "Off track", "is-on-track", "is-off-track"] {
-            assert!(!html.contains(gone), "{gone}");
+        // Every pick says how it stands, in its tally and its tile; only settled ones are locked.
+        for (class, word) in [
+            ("is-right", "</svg>Locked in"),
+            ("is-leaning-right", "</span>Right so far"),
+            ("is-leaning-wrong", "</span>Wrong so far"),
+            ("is-wrong", "</svg>Out"),
+        ] {
+            assert!(
+                html.contains(&format!(r#"class="pick-tile {class}""#)),
+                "{class}"
+            );
+            assert_eq!(html.matches(word).count(), 2, "{word}");
         }
         assert!(
             html.contains(r#"data-tip="Wrong, and the rest of the window can&#39;t change that""#)
@@ -609,6 +561,8 @@ mod tests {
         );
         // Locked in (10) and a right Par so far (20), as if the window ended now, pick by pick.
         assert!(html.contains("30 pts"));
+        // Locked in (10), and two open Pars worth 20 each; the pick that's out adds nothing.
+        assert!(html.contains("so far · 50 max"));
         assert!(html.contains(r#"<span class="pick-points">+10</span>"#));
         assert!(html.contains(r#"<span class="pick-points">+20</span>"#));
         assert_eq!(
@@ -625,7 +579,7 @@ mod tests {
     }
 
     #[test]
-    fn a_pick_without_a_reading_yet_has_no_badge() {
+    fn a_pick_without_a_reading_yet_says_so() {
         let picks = [pick(
             Metric::TempLow,
             ValueOptions::Par,
@@ -635,7 +589,8 @@ mod tests {
         )];
         let html = picks_detail("e1", &views(&picks), Phase::Live, None, NOW).into_string();
         assert_eq!(html.matches("No readings yet.").count(), 1);
-        assert!(!html.contains("Waiting for readings"));
+        assert!(html.contains(r#"<p class="pick-word">No reading yet</p>"#));
+        assert!(!html.contains("pick-points") && !html.contains("pick-tally"));
     }
 
     /// A competition cancelled mid-window stops refreshing.
@@ -659,25 +614,28 @@ mod tests {
         }
     }
 
-    /// "✓ +10" sits on a green-tinted row in the dialog; it reads at WCAG AA in both themes.
+    /// A tile's words read at WCAG AA: on the stripes' brighter half, and on the solid colours.
     #[test]
-    fn a_hit_s_points_read_at_4_5_to_1_in_both_themes() {
-        use crate::templates::css_check::{contrast, over, rgba, rule, value};
+    fn a_tile_s_words_read_at_4_5_to_1() {
+        use crate::templates::css_check::{contrast, rgba, rule, value};
         const PICKS: &str = include_str!("picks.css");
         const SITE: &str = include_str!("../static/styles.css");
-        let tint = value(rule(PICKS, ".scored-pick.is-hit"), "background");
-        for (theme, text) in [
-            ("light", ".is-hit .pick-result"),
-            ("dark", r#"[data-theme="dark"] .is-hit .pick-result"#),
-        ] {
-            let dialog = value(
-                rule(SITE, &format!(r#"[data-theme="{theme}"]"#)),
-                "--app-modal-bg",
+        let site = |name: &str| rgba(value(rule(SITE, "html.site"), name)).0;
+        for (class, solid) in [("right", "--win"), ("wrong", "--out")] {
+            let (fill, box_) = (site(solid), site("--navy"));
+            let stripe = [0, 1, 2].map(|i| 0.24 * fill[i] + 0.76 * box_[i]);
+            let word = value(
+                rule(PICKS, &format!(".picks-detail .is-leaning-{class}")),
+                "--mark",
             );
-            let row = over(tint, rgba(dialog).0);
-            let colour = value(rule(PICKS, text), "color");
-            let ratio = contrast(rgba(colour).0, row);
-            assert!(ratio >= 4.5, "{theme}: {colour} is {ratio:.2}:1");
+            for (text, background) in [
+                (rgba(word).0, stripe),
+                (site("--ink"), stripe),
+                (site("--night"), fill),
+            ] {
+                let ratio = contrast(text, background);
+                assert!(ratio >= 4.5, "{class}: {ratio:.2}:1");
+            }
         }
     }
 }

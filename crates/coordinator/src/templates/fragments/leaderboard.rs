@@ -74,7 +74,7 @@ impl PickMark {
         }
     }
 
-    fn class(self) -> &'static str {
+    pub(crate) fn class(self) -> &'static str {
         match self {
             PickMark::Right => "is-right",
             PickMark::LeaningRight => "is-leaning-right",
@@ -84,7 +84,7 @@ impl PickMark {
         }
     }
 
-    fn label(self) -> &'static str {
+    pub(crate) fn label(self) -> &'static str {
         match self {
             PickMark::Right => "Locked in",
             PickMark::LeaningRight => "Right so far",
@@ -147,8 +147,8 @@ pub struct LeaderboardView {
     pub readings: Vec<StationReadings>,
     /// The stations on the map.
     pub pins: Vec<StationPin>,
-    /// How the entries split on each row, in the competition's order; none before the window
-    /// opens, while picks are private.
+    /// How the entries split on each row, in the competition's order, so a station's rows are
+    /// together; none before the window opens, while picks are private.
     pub ownership: Vec<Ownership>,
 }
 
@@ -575,21 +575,39 @@ fn ownership(rows: &[Ownership]) -> Markup {
             h2 class="ownership-title" { "Pick ownership" }
             p class="ownership-note" {
                 "The marker is the reading so far, and the bright part is the side it's on. A locked "
-                "card can't change sides. " (people()) " is the share of entries on each side."
+                "reading can't change sides. " (people()) " is the share of entries on each side."
             }
             p class="ownership-key" {
                 @for (pick, class) in &SIDES { span class=(class) { i {} (format::pick_word(pick, rule)) } }
             }
-            div class="ownership-grid" {
-                @for row in rows { (ownership_card(row)) }
+            div class="ownership-cities" {
+                @for city in rows.chunk_by(|a, b| a.station_id == b.station_id) { (ownership_city(city)) }
             }
         }
     }
 }
 
-/// One row's card. The strip's marks are SVG, whose percentage positions are attributes, as the
+/// A city's card, with its rows.
+fn ownership_city(rows: &[Ownership]) -> Markup {
+    let locked = rows.iter().filter(|row| row.locked).count();
+    html! {
+        article class="ownership-city" {
+            @if let Some(row) = rows.first() {
+                h3 class="ownership-name" {
+                    (row.city.as_deref().unwrap_or(&row.station_id))
+                    @if locked > 0 { span class="ownership-locked" { (locked) " of " (rows.len()) " locked in" } }
+                }
+            }
+            div class="ownership-rows" {
+                @for row in rows { (ownership_row(row)) }
+            }
+        }
+    }
+}
+
+/// One row of a city's card. The strip's marks are SVG, whose percentage positions are attributes, as the
 /// CSP allows no inline styles.
-fn ownership_card(row: &Ownership) -> Markup {
+fn ownership_row(row: &Ownership) -> Markup {
     let entries: usize = row.counts.iter().sum();
     let bounds = row
         .forecast
@@ -629,11 +647,8 @@ fn ownership_card(row: &Ownership) -> Markup {
     html! {
         div class=(if row.locked { "ownership-row is-locked" } else { "ownership-row" }) {
             p class="ownership-what" {
-                span {
-                    (row.city.as_deref().unwrap_or(&row.station_id))
-                    @if row.locked { span class="locked-chip" { (lock()) "Locked in" } }
-                }
                 span class=(row.metric.color()) { (row.metric.label()) }
+                @if row.locked { span class="locked-chip" { (lock()) "Locked in" } }
             }
             div class="ownership-line" role="img" aria-label=(label) {
                 div class="ownership-zones" {
@@ -727,7 +742,7 @@ fn people() -> Markup {
     }
 }
 
-fn lock() -> Markup {
+pub(crate) fn lock() -> Markup {
     html! {
         svg class="lock" viewBox="0 0 12 14" aria-hidden="true" {
             path d="M3.2 6V4.2a2.8 2.8 0 0 1 5.6 0V6" fill="none" stroke="currentColor" stroke-width="1.6" {}
@@ -1201,7 +1216,7 @@ mod tests {
     }
 
     /// Once picks are public, each row's split shows as shares under a strip of the sides, its
-    /// bounds and the reading so far marked; a reading that can't leave its side locks the card.
+    /// bounds and the reading so far marked; a reading that can't leave its side is locked.
     #[test]
     fn pick_ownership_shows_each_sides_share_under_the_reading_so_far() {
         let row = Ownership {
@@ -1240,12 +1255,32 @@ mod tests {
             observed: Some(79.0),
             right: Some(2),
             locked: true,
-            ..row
+            ..row.clone()
         }])
         .into_string();
         assert!(locked.contains(r#"class="ownership-row is-locked""#));
         assert!(locked.contains("</svg>Locked in</span>"));
         assert!(locked.contains(r#"aria-label="Highest so far 79°, Over, locked in""#));
+        assert!(locked.contains("1 of 1 locked in"));
+
+        // A city's rows share one card, which names it once.
+        let cities = ownership(&[
+            row.clone(),
+            Ownership {
+                metric: Metric::TempLow,
+                ..row.clone()
+            },
+            Ownership {
+                station_id: "KJFK".into(),
+                city: None,
+                ..row
+            },
+        ])
+        .into_string();
+        assert_eq!(cities.matches("ownership-city").count(), 2);
+        assert_eq!(cities.matches("Chicago, IL").count(), 1);
+        assert_eq!(cities.matches(r#"class="ownership-row""#).count(), 3);
+        assert!(cities.contains(r#"<h3 class="ownership-name">KJFK</h3>"#));
     }
 
     #[test]

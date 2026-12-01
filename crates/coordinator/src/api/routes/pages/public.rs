@@ -29,8 +29,8 @@ use crate::{
     api::extractors::NostrAuth,
     domain::{
         leaderboard::{
-            progress::{best_points, pick_state},
-            Leaderboard, Metric, Phase, PickState, FIRST_READ_WAIT,
+            progress::pick_state, Leaderboard, Metric, Phase, PickProgress, PickState,
+            FIRST_READ_WAIT,
         },
         Competition, Error, LedgerTotals, RefundProgress, Returned, UnenteredTickets, UnpaidTicket,
     },
@@ -1217,7 +1217,7 @@ fn leaderboard_view(
             })
             .collect(),
         pins: station_pins(locations, stations),
-        ownership: ownership(board, stations),
+        ownership: ownership(board, locations, stations),
         rows: board
             .rows
             .iter()
@@ -1255,17 +1255,8 @@ fn leaderboard_view(
                             ),
                         })
                         .collect(),
-                    // Settled picks count what they scored; the rest what a right pick scores.
                     max: (live && !row.picks.is_empty()).then(|| {
-                        let max: u64 = row
-                            .picks
-                            .iter()
-                            .map(|pick| match pick.state {
-                                PickState::LockedIn | PickState::Final => pick.points,
-                                PickState::Out => 0,
-                                _ => best_points(&pick.pick, pick.rule),
-                            })
-                            .sum();
+                        let max: u64 = row.picks.iter().map(PickProgress::max_points).sum();
                         i32::try_from(max).unwrap_or(i32::MAX)
                     }),
                 }
@@ -1281,9 +1272,9 @@ fn leaderboard_view(
     }
 }
 
-/// How the entries split on each row of picks, in the order the picks come, with the side the
+/// How the entries split on each row of picks, in the competition's order, with the side the
 /// reading so far is on, locked while the window is open if the reading can't leave it.
-fn ownership(board: &Leaderboard, stations: &StationsById) -> Vec<Ownership> {
+fn ownership(board: &Leaderboard, locations: &[String], stations: &StationsById) -> Vec<Ownership> {
     let mut rows: Vec<Ownership> = Vec::new();
     for pick in board.rows.iter().flat_map(|row| &row.picks) {
         let side = match pick.pick {
@@ -1318,6 +1309,11 @@ fn ownership(board: &Leaderboard, stations: &StationsById) -> Vec<Ownership> {
             .position(|state| matches!(state, PickState::LockedIn | PickState::OnTrack));
         row.locked = board.phase == Phase::Live && states.contains(&PickState::LockedIn);
     }
+    // Entries can skip picks, so the order they come in can split a station's rows.
+    rows.sort_by_key(|row| {
+        let station = locations.iter().position(|id| *id == row.station_id);
+        (station, row.metric)
+    });
     rows
 }
 
@@ -1451,6 +1447,7 @@ pub async fn own_entry_detail_fragment(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::domain::leaderboard::{LeaderboardRow, Player, Standing};
 
     #[test]
     fn owner_tags_are_stable_and_short() {
@@ -1458,6 +1455,63 @@ mod tests {
         assert_eq!(tag.len(), 16);
         assert_eq!(tag, owner_tag("npub1example"));
         assert_ne!(tag, owner_tag("npub1other"));
+    }
+
+    /// Entries that skip picks name the rows out of order; each station's still come together,
+    /// in the competition's order.
+    #[test]
+    fn a_stations_ownership_rows_come_together() {
+        let entry = |picks: &[(&str, Metric)]| LeaderboardRow {
+            entry_id: Uuid::nil(),
+            player: Player {
+                name: String::new(),
+                pubkey: String::new(),
+            },
+            standing: Standing { rank: 1, score: 0 },
+            picks: picks
+                .iter()
+                .map(|(station_id, metric)| PickProgress {
+                    station_id: (*station_id).into(),
+                    metric: *metric,
+                    pick: ValueOptions::Over,
+                    rule: None,
+                    forecast: None,
+                    observed: None,
+                    state: PickState::Pending,
+                    points: 0,
+                    hit: false,
+                    hours_covered: 0.0,
+                    hours_total: 24.0,
+                })
+                .collect(),
+        };
+        let board = Leaderboard {
+            phase: Phase::Live,
+            provisional: true,
+            rows: vec![
+                entry(&[("KJFK", Metric::WindSpeed), ("KORD", Metric::TempLow)]),
+                entry(&[("KORD", Metric::TempHigh), ("KJFK", Metric::TempHigh)]),
+            ],
+            weather_fetched_at: None,
+            refreshing: false,
+            observed_until: None,
+            settlement_blocked: false,
+        };
+        let locations = ["KORD".to_owned(), "KJFK".to_owned()];
+        let rows = ownership(&board, &locations, &StationsById::new());
+        let order: Vec<_> = rows
+            .iter()
+            .map(|row| (row.station_id.as_str(), row.metric))
+            .collect();
+        assert_eq!(
+            order,
+            [
+                ("KORD", Metric::TempHigh),
+                ("KORD", Metric::TempLow),
+                ("KJFK", Metric::TempHigh),
+                ("KJFK", Metric::WindSpeed),
+            ]
+        );
     }
 
     #[test]

@@ -4,9 +4,9 @@
 
 use maud::{html, Markup};
 
-use crate::domain::leaderboard::{progress::LINE_POINTS, Metric, PickState, Rule};
+use crate::domain::leaderboard::{progress::LINE_POINTS, Metric, Phase, Rule};
 use crate::domain::PayoutTermsQuote;
-use crate::templates::fragments::{entry_form::pick_row, picks::state_badge};
+use crate::templates::fragments::{entry_form::pick_row, leaderboard::PickMark, picks::mark_text};
 use crate::templates::{format, pages::competitions::CompetitionView};
 
 /// A numbered marker tying a spot in the walkthrough to its note.
@@ -142,14 +142,18 @@ pub fn help_page_with_terms(
                     "so some picks settle before the window ends:"
                 }
                 dl class="help-statuses" {
-                    @for (state, meaning) in [
-                        (PickState::LockedIn, "Right, and nothing left in the window can change it."),
-                        (PickState::Out, "Wrong, and nothing left in the window can change it."),
-                        (PickState::AwaitingResult, "The window has closed; the oracle's own reading decides."),
-                        (PickState::Final, "The oracle's signed result."),
+                    @for (mark, meaning) in [
+                        (PickMark::Right, "Right, and nothing left in the window can change it."),
+                        (PickMark::LeaningRight, "Right if the window ended now, but it can still change."),
+                        (PickMark::LeaningWrong, "Wrong if the window ended now, but it can still come right."),
+                        (PickMark::Wrong, "Wrong, and nothing left in the window can change it."),
                     ] {
-                        div { dt { (state_badge(state)) } dd { (meaning) } }
+                        div { dt { span class={ "pick-tag " (mark.class()) } { (mark_text(mark, Phase::Live)) } } dd { (meaning) } }
                     }
+                }
+                p {
+                    "Once the window closes, the oracle's own reading decides. When it signs the result, "
+                    "each pick is a hit or a miss."
                 }
             }
 
