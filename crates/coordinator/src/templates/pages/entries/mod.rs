@@ -12,16 +12,21 @@ use crate::templates::{
     components::tip,
     format::{self, sats, thousands, tx_url, Explorers, TimeStyle},
     fragments::picks::detail_url,
-    pages::competitions::{phase_badge, CompetitionView, Queue},
+    pages::competitions::{phase_badge, phase_class, CompetitionView, Queue},
 };
 
 /// Rows shown at first, and added by each "Show older entries".
 pub const PAGE_SIZE: usize = 25;
 
+/// Cities a row names before it says how many more there are.
+const CITIES_SHOWN: usize = 3;
+
 /// An entry with its competition, when the competition could be loaded, and what came back.
 pub struct EntryRow<'a> {
     pub entry: &'a LedgerEntry,
     pub competition: Option<&'a CompetitionView>,
+    /// The competition's cities, those the oracle has named.
+    pub cities: Vec<&'a str>,
     pub returned: &'a Returned,
 }
 
@@ -60,7 +65,7 @@ pub fn entries_page(
             } @else {
                 (ledger_summary(totals))
                 div class="table-container" {
-                    table id="entriesDataTable" class="table is-fullwidth is-hoverable is-card-mobile entries-table" {
+                    table id="entriesDataTable" class="table is-fullwidth is-card-mobile board entries-table" {
                         thead {
                             tr {
                                 th { "Contest" }
@@ -169,15 +174,16 @@ pub fn ledger_summary(totals: &LedgerTotals) -> Markup {
     };
     html! {
         div id="ledgerSummary" class="ledger-summary" {
-            p class="ledger-line" {
-                span { "Paid " strong { (sats(totals.paid_sats)) } " across " (plural(totals.entries as u64, "entry", "entries")) }
-                " · "
-                span {
-                    "Received " strong { (sats(totals.received_sats())) }
-                    " (won " (sats(totals.won_sats)) ", refunded " (sats(totals.refunded_sats)) ")"
+            div class="ledger-line" {
+                p {
+                    "Paid " strong { (sats(totals.paid_sats)) }
+                    small { " across " (plural(totals.entries as u64, "entry", "entries")) }
                 }
-                " · "
-                span { "Net " strong class=(net_class) { (signed_sats(net)) } }
+                p {
+                    "Received " strong { (sats(totals.received_sats())) }
+                    small { " won " (sats(totals.won_sats)) ", refunded " (sats(totals.refunded_sats)) }
+                }
+                p { "Net " strong class=(net_class) { (signed_sats(net)) } }
             }
             @if totals.pending_sats() > 0 {
                 p class="ledger-pending" {
@@ -229,8 +235,11 @@ fn signed_sats(value: i64) -> String {
 fn entry_row(row: &EntryRow, explorers: Explorers) -> Markup {
     let picks = detail_url(&row.entry.entry_id);
     let leaderboard = format!("/competitions/{}/leaderboard", row.entry.competition_id);
+    let state = row
+        .competition
+        .map_or("done", |competition| phase_class(competition.phase));
     html! {
-        tr class="is-clickable" hx-get=(picks) hx-target="#entryValues" hx-swap="innerHTML"
+        tr class=(format!("is-clickable is-{state}")) hx-get=(picks) hx-target="#entryValues" hx-swap="innerHTML"
            "hx-status:500"="swap:innerHTML" {
             td class="entry-contest" {
                 @match row.competition {
@@ -238,12 +247,13 @@ fn entry_row(row: &EntryRow, explorers: Explorers) -> Markup {
                         (format::window(competition.start, competition.end))
                         // Which pool of a queued competition the entry plays in.
                         @match &competition.queue {
-                            Queue::Pool(pool) => { span class="cell-note" { " · " (pool.label()) } }
+                            Queue::Pool(pool) => { span class="cell-note" { (pool.label()) } }
                             Queue::Queued(queue) if queue.pools.is_empty() => {
-                                span class="cell-note" { " · pools form at the start" }
+                                span class="cell-note" { "pools form at the start" }
                             }
                             _ => {}
                         }
+                        (cities(&row.cities))
                     }
                     None => { (row.entry.start_time) }
                 }
@@ -258,8 +268,27 @@ fn entry_row(row: &EntryRow, explorers: Explorers) -> Markup {
             td class="has-text-right entry-links" {
                 (details(row, explorers))
                 button type="button" class="button is-small is-text picks-button" { "Picks" }
-                a href=(leaderboard) hx-get=(leaderboard) hx-trigger="click consume"
+                a class="board-link" href=(leaderboard) hx-get=(leaderboard) hx-trigger="click consume"
                   hx-target="#main-content" hx-push-url="true" { "Leaderboard" }
+            }
+        }
+    }
+}
+
+/// The contest's cities, whole names only: past the first few, how many more there are, named
+/// on a tap.
+fn cities(cities: &[&str]) -> Markup {
+    let (shown, more) = cities.split_at(cities.len().min(CITIES_SHOWN));
+    html! {
+        @if !shown.is_empty() {
+            span class="entry-cities" {
+                (shown.join(" · "))
+                @if !more.is_empty() {
+                    @let rest = more.join(" · ");
+                    " " span class="entry-more" tabindex="0" role="note" aria-label=(rest) data-tip=(rest) {
+                        "+" (more.len()) " more"
+                    }
+                }
             }
         }
     }
@@ -278,7 +307,7 @@ fn paid(payment: Option<&EntryPayment>) -> Markup {
         parts.push(format!("{} network fee", sats(payment.network_fee_sats)));
     }
     html! {
-        (sats(payment.total_sats)) (tip(&parts.join(" + ")))
+        b class="sats" { (sats(payment.total_sats)) } (tip(&parts.join(" + ")))
         @if let Some(at) = payment.paid_at {
             span class="cell-note ledger-when" { "paid " (format::time(at, TimeStyle::DateTime)) }
         }
@@ -308,9 +337,7 @@ fn returned(row: &EntryRow) -> Markup {
             });
             let label = if shared { "Pot share" } else { "Won" };
             html! {
-                span class=[matches!(payout.state, PayoutState::Settled(_)).then_some("ledger-settled")] {
-                    (label) " " (sats(payout.sats))
-                }
+                (label) " " b class="sats" { (sats(payout.sats)) }
                 @match payout.state {
                     PayoutState::Settled(at) => { (when("settled", at)) }
                     PayoutState::Pending => { (when("sent, not settled yet", None)) }
@@ -326,21 +353,21 @@ fn refund_cell(refund: &Refund) -> Markup {
     html! {
         @match refund.state {
             RefundState::Refunded(at) => {
-                span class="ledger-settled" { "Refunded " (sats(refund.sats)) }
+                "Refunded " b class="sats" { (sats(refund.sats)) }
                 @match refund.kind {
                     RefundKind::Lightning => { (when("payment released", at)) }
                     RefundKind::Escrow => { (when("refunded", at)) }
                 }
             }
             RefundState::Refunding => {
-                "Refund " (sats(refund.sats))
+                "Refund " b class="sats" { (sats(refund.sats)) }
                 @match refund.kind {
                     RefundKind::Lightning => { (when("releasing your payment…", None)) }
                     RefundKind::Escrow => { (when("refunding…", None)) }
                 }
             }
             RefundState::Locked(at) => {
-                "Refund " (sats(refund.sats))
+                "Refund " b class="sats" { (sats(refund.sats)) }
                 (when("locked until", Some(at)))
             }
         }
@@ -526,6 +553,7 @@ mod tests {
             &[EntryRow {
                 entry,
                 competition: Some(competition),
+                cities: vec![],
                 returned: &returned,
             }],
             &totals,
@@ -561,7 +589,7 @@ mod tests {
             index: Some(2),
         });
         let html = one_row(&entry(), &pool);
-        assert!(html.contains(" · Pool 3"));
+        assert!(html.contains(r#"<span class="cell-note">Pool 3</span>"#));
         assert!(html.contains(r#"href="/competitions/c1/leaderboard""#));
 
         let html = one_row(&entry(), &queued("c1", 4));
@@ -569,11 +597,23 @@ mod tests {
     }
 
     #[test]
+    fn a_row_names_a_few_cities_and_how_many_more_there_are() {
+        let row = |names: &[&str]| cities(names).into_string();
+        assert!(row(&[]).is_empty());
+        let three = row(&["Boise, ID", "Reno, NV", "Elko, NV"]);
+        assert!(three.contains("Boise, ID · Reno, NV · Elko, NV"));
+        assert!(!three.contains("more"));
+        let five = row(&["Boise, ID", "Reno, NV", "Elko, NV", "Ely, NV", "Moab, UT"]);
+        assert!(five.contains("Boise, ID · Reno, NV · Elko, NV <span"));
+        assert!(five.contains(r#"data-tip="Ely, NV · Moab, UT">+2 more</span>"#));
+    }
+
+    #[test]
     fn a_row_shows_the_all_in_entry_fee_and_when_it_was_paid() {
         let html = one_row(&entry(), &view("c1", Phase::Live, -5));
         // One number; its parts only in the tip.
         assert!(html.contains(
-            r#"<td data-label="Entry fee" class="ledger-paid">5,300 sats<span class="tip""#
+            r#"<td data-label="Entry fee" class="ledger-paid"><b class="sats">5,300 sats</b><span class="tip""#
         ));
         assert!(html.contains(
             r#"data-tip="5,000 sats to the pot + 250 sats service fee + 50 sats network fee""#
@@ -619,17 +659,17 @@ mod tests {
             &paid_out(PayoutState::Settled(Some(at(1_788_436_800)))),
             Phase::Scored,
         );
-        assert!(settled.contains(r#"<span class="ledger-settled">Won 12,000 sats</span>"#));
+        assert!(settled.contains(r#"Won <b class="sats">12,000 sats</b>"#));
         assert!(settled.contains(r#"settled <time datetime="2026-09-03T12:00:00Z""#));
         let pending = returned_cell(&paid_out(PayoutState::Pending), Phase::Scored);
-        assert!(pending.contains("<span>Won 12,000 sats</span>"));
+        assert!(pending.contains(r#"Won <b class="sats">12,000 sats</b>"#));
         assert!(pending.contains("sent, not settled yet"));
         assert!(returned_cell(&paid_out(PayoutState::Failed), Phase::Scored)
             .contains("payout failed; see Payouts"));
         // The expiry's pot, shared back, is no win.
         assert!(
             returned_cell(&paid_out(PayoutState::Pending), Phase::Expired)
-                .contains("Pot share 12,000 sats")
+                .contains(r#"Pot share <b class="sats">12,000 sats</b>"#)
         );
 
         // A hold invoice cancelled, or still held for a competition that didn't run.
@@ -639,14 +679,14 @@ mod tests {
             ..entry()
         };
         let cell = returned_cell(&released, Phase::Unfilled);
-        assert!(cell.contains(r#"<span class="ledger-settled">Refunded 5,300 sats</span>"#));
+        assert!(cell.contains(r#"Refunded <b class="sats">5,300 sats</b>"#));
         assert!(cell.contains(r#"payment released <time datetime="2026-09-02T09:30:00Z""#));
         let held = LedgerEntry {
             lightning_settled: false,
             ..entry()
         };
         assert!(returned_cell(&held, Phase::Unfilled).contains(
-            "Refund 5,300 sats<span class=\"cell-note ledger-when\">releasing your payment…"
+            r#"Refund <b class="sats">5,300 sats</b><span class="cell-note ledger-when">releasing your payment…"#
         ));
 
         // An escrow: locked until its locktime, then refunding, then refunded less its fee.
@@ -663,7 +703,7 @@ mod tests {
             ..entry()
         };
         let cell = returned_cell(&escrowed, Phase::Cancelled);
-        assert!(cell.contains("Refund 5,300 sats"));
+        assert!(cell.contains(r#"Refund <b class="sats">5,300 sats</b>"#));
         assert!(cell.contains("locked until <time"));
         escrowed.escrow.as_mut().unwrap().refund = Some(EscrowRefund {
             id: "refund-1".into(),
@@ -683,7 +723,7 @@ mod tests {
             .unwrap()
             .state = ArkRefundState::Settled;
         let cell = returned_cell(&escrowed, Phase::Cancelled);
-        assert!(cell.contains("Refunded 5,280 sats"));
+        assert!(cell.contains(r#"Refunded <b class="sats">5,280 sats</b>"#));
         let mut written_off = escrowed.clone();
         written_off.escrow.as_mut().unwrap().refund = None;
         written_off.escrow.as_mut().unwrap().written_off = true;
@@ -809,9 +849,9 @@ mod tests {
             locked_until: Some(at(1_788_436_800)),
         };
         let html = summary(totals);
-        assert!(html.contains("Paid <strong>26,500 sats</strong> across 5 entries"));
+        assert!(html.contains("Paid <strong>26,500 sats</strong><small> across 5 entries</small>"));
         assert!(html.contains(
-            "Received <strong>22,580 sats</strong> (won 12,000 sats, refunded 10,580 sats)"
+            "Received <strong>22,580 sats</strong><small> won 12,000 sats, refunded 10,580 sats</small>"
         ));
         assert!(html.contains(r#"Net <strong class="ledger-net is-down">−3,920 sats</strong>"#));
         assert!(html.contains(
@@ -853,6 +893,7 @@ mod tests {
             .map(|_| EntryRow {
                 entry: &entry,
                 competition: Some(&competition),
+                cities: vec![],
                 returned: &returned,
             })
             .collect();
@@ -871,7 +912,7 @@ mod tests {
 
         let more = older_entries(&rows, 25, 60, Explorers::default()).into_string();
         assert_eq!(
-            more.matches("<tr class=\"is-clickable\"").count(),
+            more.matches("<tr class=\"is-clickable is-done\"").count(),
             PAGE_SIZE
         );
         assert!(more.contains(r#"hx-get="/entries?from=50""#));

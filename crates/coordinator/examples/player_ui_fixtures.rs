@@ -366,6 +366,7 @@ fn main() -> Result<(), Box<dyn Error>> {
             EntryRow {
                 entry,
                 competition: Some(competition),
+                cities: cities_of(competition),
                 returned,
             }
         })
@@ -456,6 +457,20 @@ fn competition(id: &str, phase: Phase, start: OffsetDateTime, entries: u64) -> C
         queue: Queue::Single,
         unlisted: false,
         funding: None,
+    }
+}
+
+/// More than a row names for the pool's contest.
+fn cities_of(competition: &CompetitionView) -> Vec<&'static str> {
+    match competition.id.as_str() {
+        "pool" => vec![
+            "Winston-Salem, NC",
+            "Truth or Consequences, NM",
+            "Mount Washington, NH",
+            "Saint Petersburg, FL",
+            "Oklahoma City, OK",
+        ],
+        _ => vec!["Chicago, IL", "New York, NY"],
     }
 }
 

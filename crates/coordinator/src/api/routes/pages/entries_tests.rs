@@ -209,8 +209,8 @@ async fn only_the_signed_in_owner_gets_their_ledger() {
     assert_eq!(status, StatusCode::OK);
     assert_eq!(caching, "private, no-store, no-transform");
     assert!(body.contains(r#"id="ledgerSummary""#));
-    assert!(body.contains("Paid <strong>6,340 sats</strong> across 1 entry"));
-    assert!(body.contains("Received <strong>9,000 sats</strong> (won 9,000 sats"));
+    assert!(body.contains("Paid <strong>6,340 sats</strong><small> across 1 entry</small>"));
+    assert!(body.contains("Received <strong>9,000 sats</strong><small> won 9,000 sats"));
     assert!(body.contains(short));
 
     // Anyone else, signed in, sees their own entries: none.

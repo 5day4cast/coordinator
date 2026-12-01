@@ -476,6 +476,15 @@ impl CompetitionView {
         self.refunds.paid() == 0 && self.total_entries == 0
     }
 
+    /// Its cities in its stations' order, from `names` by station, leaving out any the oracle
+    /// hasn't named.
+    pub fn cities<'a>(&self, names: &'a HashMap<String, String>) -> Vec<&'a str> {
+        self.locations
+            .iter()
+            .filter_map(|station| names.get(station).map(String::as_str))
+            .collect()
+    }
+
     /// Its entry form while it takes entries, otherwise its leaderboard. A queue that became
     /// one pool goes straight to that pool's, which has the scores.
     pub fn url(&self) -> String {
@@ -898,13 +907,8 @@ pub struct Lobby {
 }
 
 impl Lobby {
-    /// `competition`'s cities in its stations' order, leaving out any the oracle hasn't named.
     fn cities(&self, competition: &CompetitionView) -> Vec<&str> {
-        competition
-            .locations
-            .iter()
-            .filter_map(|station| self.cities.get(station).map(String::as_str))
-            .collect()
+        competition.cities(&self.cities)
     }
 }
 
@@ -1459,8 +1463,8 @@ fn contest_card(competition: &CompetitionView, cities: &[&str], now: OffsetDateT
     }
 }
 
-/// The class a card takes for its phase, which sets its stripes.
-fn phase_class(phase: Phase) -> &'static str {
+/// The class a card or an entry's row takes for its phase, which sets its stripes.
+pub(crate) fn phase_class(phase: Phase) -> &'static str {
     match phase {
         Phase::Upcoming => "open",
         Phase::Live => "live",

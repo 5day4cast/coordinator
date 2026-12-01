@@ -1,35 +1,47 @@
-/* The player's money over all their entries, above the table, as tiles: what they paid, what
-   came back and the net. The " · " between them in the markup reads aloud and in plain text;
-   here the tiles separate them, so it is set at no size. */
+/* The player's money over all their entries, above the table, as tiles under the stripes: what
+   they paid, what came back and the net. */
 .ledger-summary {
-  margin-bottom: 1.5rem;
+  margin-bottom: 1.3rem;
 }
 
 .ledger-line {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(100%, 13rem), 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 14rem), 1fr));
   gap: 0.75rem;
-  font-size: 0;
 }
 
-.ledger-line > span {
+.ledger-line p {
   display: grid;
   align-content: start;
-  padding: 0.85rem 1rem;
-  border: 1px solid var(--line);
-  border-radius: 12px;
-  background: var(--navy);
-  color: var(--dim);
-  font-size: 0.85rem;
+  padding: 1.6rem 1.1rem 0.9rem;
+  background:
+    linear-gradient(
+        var(--stripe-a) 33.4%,
+        var(--stripe-b) 33.4% 66.7%,
+        var(--stripe-c) 66.7%
+      )
+      top / 100% 15px no-repeat,
+    var(--slab);
+  font-family: var(--font-display);
+  font-size: 1.1rem;
+  font-style: italic;
+  font-weight: 700;
+  line-height: 1.1;
+  color: var(--card-ink);
 }
 
 .ledger-line strong {
-  display: block;
-  font-family: var(--font-display);
-  font-size: 1.9rem;
-  font-weight: 700;
-  line-height: 1.1;
-  color: var(--ink);
+  font-size: 2rem;
+  color: var(--sats);
+}
+
+.ledger-line small {
+  font-family: var(--font-body);
+  font-size: 0.85rem;
+  font-style: normal;
+  font-weight: 400;
+  line-height: 1.5;
+  color: #d3dcf7;
 }
 
 .ledger-net.is-up {
@@ -37,13 +49,76 @@
 }
 
 .ledger-net.is-down {
-  color: var(--out) !important;
+  color: #ff8a9b !important;
 }
 
 .ledger-pending {
   margin-top: 0.6rem;
   font-size: 0.875rem;
-  color: var(--dim);
+  color: #c9d5f5;
+}
+
+html.site .entries-table .picks-button {
+  margin-right: 0.9rem;
+  font-size: 1.15rem;
+}
+
+.entry-links > * {
+  vertical-align: middle;
+}
+
+@media screen and (min-width: 1024px) {
+  .entries-table .entry-links:not(:has(details[open])) {
+    white-space: nowrap;
+  }
+}
+
+.entry-contest {
+  position: relative;
+}
+
+html.site .entries-table .entry-contest {
+  font-family: var(--font-display);
+  font-size: 1.35rem;
+  font-style: italic;
+  font-weight: 700;
+  line-height: 1.1;
+  text-transform: uppercase;
+}
+
+.entry-contest .cell-note {
+  font-family: var(--font-body);
+  font-size: 0.85rem;
+  font-style: normal;
+  font-weight: 400;
+  text-transform: none;
+}
+
+.entry-cities {
+  display: block;
+  margin-top: 0.2rem;
+  font-size: 1.1rem;
+  text-transform: none;
+  color: var(--stripe-a);
+}
+
+.is-done .entry-cities {
+  color: inherit;
+}
+
+/* Its bubble hangs from the cell's left edge, wherever it falls in the line. */
+.entry-more {
+  position: static;
+  white-space: nowrap;
+  text-decoration: underline dotted;
+  text-underline-offset: 3px;
+}
+
+html.site #entriesDataTable .entry-more::after {
+  left: 0;
+  max-width: min(16rem, 100%);
+  font-style: normal;
+  transform: none;
 }
 
 .entries-table .ledger-paid,
@@ -54,10 +129,6 @@
 /* An amount's note (when it was paid, where a refund stands) goes under it. */
 .entries-table .ledger-when {
   display: block;
-}
-
-.ledger-settled {
-  font-weight: 600;
 }
 
 /* The table scrolls sideways, which clips anything above its first row: its tips open below. */
@@ -119,9 +190,15 @@
 }
 
 /* Narrow enough that open references need the room. */
-@media screen and (max-width: 860px) {
+@media screen and (max-width: 1023px) {
   .entries-table .ledger-when {
     white-space: normal;
+  }
+}
+
+@media screen and (min-width: 769px) and (max-width: 1023px) {
+  .ledger-details[open] dl {
+    grid-template-columns: auto;
   }
 }
 
@@ -192,5 +269,6 @@
     padding: 0;
     border: 0;
     background: none;
+    box-shadow: none;
   }
 }
