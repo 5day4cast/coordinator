@@ -3,7 +3,7 @@
 //! server fetches each at most every [`REFRESH_AFTER`] and serves its own copy, so visitors share
 //! one download and never contact NOAA.
 
-use std::{sync::Arc, time::Duration};
+use std::{ops::Range, sync::Arc, time::Duration};
 
 use axum::{
     body::Bytes,
@@ -26,7 +26,7 @@ pub const SECTOR_LOOP_PATH: &str = "/satellite/{sector}";
 const SOURCE: &str =
     "https://cdn.star.nesdis.noaa.gov/GOES19/ABI/CONUS/07/GOES19-CONUS-07-625x375.mp4";
 /// NOAA's band 7 loop of each region, about four hours like [`SOURCE`], and the states it
-/// covers. A state two regions share goes to the one that shows it whole.
+/// covers. A state two regions share goes to the one that shows the most of it.
 const SECTORS: &[(&str, &str, &[&str])] = &[
     (
         "ne",
@@ -91,6 +91,18 @@ const SECTORS: &[(&str, &str, &[&str])] = &[
         &["HI"],
     ),
 ];
+/// The parts of a state past the edge of its region's picture, or close to it, by longitude, and
+/// the region that shows them well inside.
+const PAST_EDGE: &[(&str, Range<f64>, &str)] = &[
+    ("CO", -102.8..0.0, "nr"),
+    ("IL", -180.0..-90.6, "umv"),
+    ("KS", -180.0..-100.5, "nr"),
+    ("NE", -180.0..-102.5, "nr"),
+    ("TN", -83.5..0.0, "cgl"),
+    ("TX", -180.0..-104.0, "sr"),
+    ("VA", -180.0..-81.5, "cgl"),
+    ("WI", -180.0..-92.0, "umv"),
+];
 const REFRESH_AFTER: Duration = Duration::from_secs(30 * 60);
 /// Browsers keep their copy as long as the server keeps its own, then ask whether it changed.
 const CACHE_POLICY: &str = "public, max-age=1800";
@@ -115,12 +127,20 @@ impl Loop {
     }
 }
 
-/// Where the page plays the loop of the region around a station in `state`, if NOAA has one.
-pub fn sector_loop(state: &str) -> Option<String> {
-    SECTORS
+/// Where the page plays the loop of the region around a station at `longitude` in `state`, if
+/// NOAA has one.
+pub fn sector_loop(state: &str, longitude: f64) -> Option<String> {
+    let past_edge = PAST_EDGE
         .iter()
-        .find(|(_, _, states)| states.contains(&state))
-        .map(|(sector, ..)| SECTOR_LOOP_PATH.replace("{sector}", sector))
+        .find(|(of, longitudes, _)| *of == state && longitudes.contains(&longitude))
+        .map(|(.., sector)| *sector);
+    let sector = past_edge.or_else(|| {
+        SECTORS
+            .iter()
+            .find(|(_, _, states)| states.contains(&state))
+            .map(|(sector, ..)| *sector)
+    })?;
+    Some(SECTOR_LOOP_PATH.replace("{sector}", sector))
 }
 
 /// The cached loop, or 503 until a first download succeeds.
@@ -211,9 +231,42 @@ mod tests {
         unique.dedup();
         assert_eq!(states.len(), unique.len(), "a state is in two regions");
         assert_eq!(states.len(), 51, "every state and DC");
-        assert_eq!(sector_loop("ME").as_deref(), Some("/satellite/ne"));
-        assert_eq!(sector_loop("CA").as_deref(), Some("/satellite/psw"));
-        assert_eq!(sector_loop("PR"), None);
+        assert_eq!(sector_loop("ME", -70.3).as_deref(), Some("/satellite/ne"));
+        assert_eq!(sector_loop("CA", -118.4).as_deref(), Some("/satellite/psw"));
+        assert_eq!(sector_loop("PR", -66.0), None);
+    }
+
+    /// Each state with a part past its picture's edge: a city there, and one that is not.
+    #[test]
+    fn a_city_past_its_region_s_edge_plays_the_region_that_shows_it() {
+        for (city, state, longitude, sector) in [
+            ("Holyoke", "CO", -102.273, "nr"),
+            ("Denver", "CO", -104.657, "sr"),
+            ("Quincy", "IL", -91.195, "umv"),
+            ("Chicago", "IL", -87.932, "cgl"),
+            ("Elkhart", "KS", -101.88, "nr"),
+            ("Wichita", "KS", -97.433, "umv"),
+            ("Scottsbluff", "NE", -103.596, "nr"),
+            ("Omaha", "NE", -95.899, "umv"),
+            ("Tri-Cities", "TN", -82.408, "cgl"),
+            ("Nashville", "TN", -86.689, "smv"),
+            ("El Paso", "TX", -106.376, "sr"),
+            ("Dallas", "TX", -97.038, "sp"),
+            ("Jonesville", "VA", -83.218, "cgl"),
+            ("Richmond", "VA", -77.323, "ne"),
+            ("Osceola", "WI", -92.685, "umv"),
+            ("Milwaukee", "WI", -87.904, "cgl"),
+        ] {
+            assert_eq!(
+                sector_loop(state, longitude),
+                Some(format!("/satellite/{sector}")),
+                "{city}, {state}"
+            );
+        }
+        for (state, _, sector) in PAST_EDGE {
+            assert!(SECTORS.iter().any(|(_, _, states)| states.contains(state)));
+            assert!(SECTORS.iter().any(|(code, ..)| code == sector), "{sector}");
+        }
     }
 
     #[test]

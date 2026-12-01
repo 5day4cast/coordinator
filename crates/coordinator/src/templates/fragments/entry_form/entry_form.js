@@ -1120,19 +1120,23 @@ function closeEntries(event) {
   }
 }
 
-// A city's satellite loop shows and hides under its name, one city's at a time, since beside
-// the entry panel every loop pops out into the same column. The video downloads on its first
-// open, not with the form, and pauses while hidden.
-function toggleSatelliteLoop(button) {
+// A city's satellite loop and hourly forecast show and hide under its name, one at a time on the
+// page, since beside the entry panel each pops out into the same column. Either loads on its
+// first open, not with the form, and the video pauses while hidden.
+function toggleStationLoop(button) {
   const figure = document.getElementById(button.getAttribute("aria-controls"));
-  const video = figure?.querySelector("video");
-  if (!video) return;
+  if (!figure) return;
   const opening = figure.hidden;
   if (opening) {
-    document.querySelectorAll('.station-loop-toggle[aria-expanded="true"]').forEach(toggleSatelliteLoop);
+    document.querySelectorAll('.station-loop-toggle[aria-expanded="true"]').forEach(toggleStationLoop);
   }
   figure.hidden = !opening;
   button.setAttribute("aria-expanded", String(opening));
+  const video = figure.querySelector("video");
+  if (!video) {
+    if (opening) figure.querySelector("[hx-get]")?.dispatchEvent(new CustomEvent("fw:open"));
+    return;
+  }
   if (!opening) {
     video.pause();
     return;
@@ -1145,8 +1149,8 @@ function setupEntryForm() {
   document.body.addEventListener("fw:countdown-ended", closeEntries);
   document.addEventListener("click", (event) => {
     if (event.target.closest?.("#submitEntry")) submitEntry();
-    const satellite = event.target.closest?.(".station-loop-toggle");
-    if (satellite) toggleSatelliteLoop(satellite);
+    const toggle = event.target.closest?.(".station-loop-toggle");
+    if (toggle) toggleStationLoop(toggle);
     if (event.target instanceof HTMLInputElement && event.target.matches(PICK)) {
       togglePick(event.target);
       hidePicksMessage();
@@ -1156,6 +1160,7 @@ function setupEntryForm() {
   document.addEventListener("keydown", unpickWithSpace);
   // The paid notice comes and goes with a log-in or log-out.
   document.addEventListener("htmx:after:swap", labelPay);
+  document.addEventListener("htmx:after:swap", setupHourlyForecasts);
   // Arrow keys move a pick within its row without a click.
   document.addEventListener("change", (event) => {
     if (event.target?.matches?.(PICK)) showPicksLeft(event.target.form);

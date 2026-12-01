@@ -34,7 +34,7 @@ use crate::{
         },
         Competition, Error, LedgerTotals, RefundProgress, Returned, UnenteredTickets, UnpaidTicket,
     },
-    infra::{oracle::ValueOptions, refresh_cache::Cached},
+    infra::{ndfd, oracle::ValueOptions, refresh_cache::Cached},
     startup::AppState,
     templates::{
         components::RecoveryHelp,
@@ -46,11 +46,12 @@ use crate::{
                 payout_line, ticket_status, unpaid_notice, Forecasts, NetworkFee, PaidNotice,
                 PayoutDestination, TicketProgress,
             },
+            hourly_forecast::{hourly_forecast, hourly_id, hourly_url, Area},
             leaderboard::{
                 leaderboard, leaderboard_scores, pick_text, queue_pools, rows_url, LeaderboardRow,
                 LeaderboardView, Ownership, PickMark, PickSquare, StationReadings,
             },
-            loading::{placeholder, Pending, MAX_ASKS},
+            loading::{placeholder, placeholder_from, Pending, MAX_ASKS},
             picks::{detail_url, own_picks_detail, picks_detail, withheld_picks_detail, PickView},
         },
         layouts::base::{base, PageConfig},
@@ -116,6 +117,15 @@ fn failed(id: &str, url: &str, what: &str) -> Response {
     response
 }
 
+/// Addresses of the songs the music button plays; none unless configured.
+fn songs(state: &AppState) -> Vec<String> {
+    state
+        .music
+        .as_ref()
+        .map(|music| music.songs())
+        .unwrap_or_default()
+}
+
 /// Content for htmx, or the whole page for a direct visit.
 pub(super) fn page(
     headers: &HeaderMap,
@@ -153,6 +163,7 @@ pub(super) fn page(
             satchel_url: state.satchel_url.as_deref(),
             feedback: state.feedback.enabled,
             mainnet_signup: state.mainnet_signup.enabled,
+            songs: &songs(state),
         };
         base(&config, content).into_string()
     };
@@ -421,7 +432,11 @@ async fn lobby(state: &AppState, featured: Option<String>) -> Lobby {
         .keys()
         .filter_map(|id| Some((id.clone(), city_name(&station_name(&stations, id)?))))
         .collect();
-    Lobby { cities, weather }
+    Lobby {
+        cities,
+        weather,
+        music: !songs(state).is_empty(),
+    }
 }
 
 /// Only the signed-in player's submitted entry counts. Never stored by a shared cache.
@@ -853,6 +868,72 @@ pub async fn entry_forecasts_fragment(
     } else {
         // A competition that filled while the form loaded says so, not that entries closed.
         entries_closed(&view)
+    };
+    fragment(content, Caching::Public)
+}
+
+/// How long a station's hourly forecast is kept; NOAA renews its own as often.
+const HOURLY_REFRESH: Duration = Duration::from_secs(30 * 60);
+
+/// A station's hourly forecast through a competition that has not started, which its picks'
+/// Forecast button opens. Only a competition's own stations are asked of NOAA.
+pub async fn hourly_forecast_fragment(
+    State(state): State<Arc<AppState>>,
+    Path((competition_id, station_id)): Path<(Uuid, String)>,
+    Query(again): Query<Again>,
+) -> Response {
+    let url = hourly_url(&competition_id.to_string(), &station_id);
+    let id = hourly_id(&station_id);
+    let what = "hourly forecasts";
+    let competition = match find_competition(&state, competition_id).await {
+        Ok(Some(competition)) => competition,
+        Ok(None) => return StatusCode::NOT_FOUND.into_response(),
+        Err(error) => {
+            error!("hourly forecast for {competition_id}: {error}");
+            return failed(&id, &url, what);
+        }
+    };
+    if !competition.event_submission.locations.contains(&station_id) {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    let now = now();
+    let view = CompetitionView::new(&competition, now);
+    if view.start <= now {
+        return fragment(entries_closed(&view), Caching::Public);
+    }
+    let (stations, pins) = match forecasts(&state, &competition, FIRST_READ_WAIT).await {
+        Forecasts::Ready { stations, pins } => (stations, pins),
+        Forecasts::Pending(pending) => {
+            return fragment(
+                placeholder(&id, &url, what, pending, again.asked()),
+                Caching::Public,
+            )
+        }
+    };
+    let station = stations
+        .iter()
+        .find(|station| station.station_id == station_id);
+    let pin = pins.iter().find(|pin| pin.station_id == station_id);
+    let (Some(station), Some(pin)) = (station, pin) else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    let area = Area::around(pin);
+    let places = area.places();
+    let cached = state
+        .hourly
+        .get(station_id, HOURLY_REFRESH, FIRST_READ_WAIT, move || {
+            ndfd::fetch(places)
+        })
+        .await;
+    let content = match cached.latest.as_deref() {
+        Some(hours) => hourly_forecast(
+            station,
+            &area,
+            &hours.value,
+            (view.start, view.end),
+            hours.fetched_at,
+        ),
+        None => placeholder_from("NOAA", &id, &url, what, pending(&cached), again.asked()),
     };
     fragment(content, Caching::Public)
 }

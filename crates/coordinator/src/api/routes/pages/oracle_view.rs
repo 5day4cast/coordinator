@@ -36,9 +36,9 @@ pub fn station_forecasts(
         .map(|station_id| StationForecast {
             station_id: station_id.clone(),
             station_name: station_name(stations, station_id),
-            satellite_loop: stations
-                .get(station_id)
-                .and_then(|station| crate::api::satellite::sector_loop(&station.state)),
+            satellite_loop: stations.get(station_id).and_then(|station| {
+                crate::api::satellite::sector_loop(&station.state, station.longitude)
+            }),
             forecasts: metrics
                 .iter()
                 .map(|metric| {
@@ -71,6 +71,7 @@ pub fn station_pins(locations: &[String], stations: &StationsById) -> Vec<Statio
                 name: station_name(stations, station_id)
                     .map(|name| city_name(&name))
                     .unwrap_or_else(|| station_id.clone()),
+                state: station.state.trim().to_owned(),
                 svg_x,
                 svg_y,
             })
@@ -161,6 +162,7 @@ mod tests {
             station("PANC", "Anchorage/Ted Stevens Intl", "AK"),
             station("KPWM", "Portland Intl", "ME"),
             station("KPDX", "Portland Intl", "OR"),
+            station("KSJN", "St Johns Ind Arpt", "AZ"),
         ];
         let found = |search: &str| {
             let mut found: Vec<_> = stations_named(&stations, search).into_iter().collect();
@@ -171,6 +173,8 @@ mod tests {
         assert_eq!(found("Ted Stevens"), ["PANC"]);
         assert_eq!(found("portland"), ["KPDX", "KPWM"]);
         assert_eq!(found("Portland, ME"), ["KPWM"]);
+        assert_eq!(found("St Johns, AZ"), ["KSJN"]);
+        assert_eq!(found("St Johns Ind"), ["KSJN"]);
         assert_eq!(found("portland international"), ["KPDX", "KPWM"]);
         assert_eq!(found("kpwm"), ["KPWM"]);
         assert!(found("Boston").is_empty());

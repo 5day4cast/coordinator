@@ -1,0 +1,191 @@
+/* A city's hourly forecast (hourly_forecast.js), in the figure its satellite loop uses. */
+.station-forecast {
+  display: grid;
+}
+
+.hourly {
+  display: grid;
+  gap: 0.5rem;
+  min-width: 0;
+}
+
+.hourly-tabs {
+  display: flex;
+  gap: 0.4rem;
+}
+
+.hourly-tabs button,
+.hourly-play {
+  min-height: 44px;
+  border: 1px solid var(--wx-edge);
+  border-radius: 8px;
+  background: rgb(8 18 48 / 0.55);
+  font-family: var(--font-display);
+  font-size: 1rem;
+  font-weight: 600;
+  color: #fff;
+  cursor: pointer;
+}
+
+.hourly-tabs button {
+  flex: 1;
+}
+
+.hourly-tabs button[aria-pressed="true"] {
+  border-color: var(--gold);
+  background: var(--gold);
+  color: var(--gold-ink);
+}
+
+.hourly-tabs button:focus-visible,
+.hourly-play:focus-visible {
+  outline: 2px solid #fff;
+  outline-offset: 2px;
+}
+
+.hourly-map.station-map {
+  margin: 0;
+}
+
+.hourly-stage {
+  position: relative;
+  aspect-ratio: 4 / 3;
+  background: linear-gradient(180deg, #0a1c6a, #2148b8);
+}
+
+.hourly-stage canvas,
+.hourly-stage .forecast-map {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  background: none;
+}
+
+/* The script paints the land; this draws its outlines. */
+.hourly-stage .fm-land {
+  fill: none;
+  stroke: rgb(255 255 255 / 0.75);
+  stroke-width: 0.06em;
+}
+
+/* Its map is as narrow on any screen, and its type already that size. */
+.hourly-stage .station-pin-text {
+  font-size: 1em;
+}
+
+.hourly-city.is-own .station-pin,
+.hourly-city.is-own .station-pin-text:not(.is-shadow) .station-pin-label {
+  fill: var(--gold);
+}
+
+.hourly-map .station-map-key {
+  display: flex;
+  justify-content: space-between;
+  margin: 0;
+}
+
+.station-map-key .hourly-time {
+  text-shadow: inherit;
+}
+
+.hourly-bar {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+}
+
+.hourly-play {
+  flex: none;
+  width: 44px;
+}
+
+.hourly-bar input {
+  flex: 1;
+  min-width: 0;
+  height: 44px;
+  margin: 0;
+  accent-color: var(--gold);
+}
+
+.hourly-scale {
+  display: flex;
+  font-size: 0.7rem;
+  color: #c9d5f5;
+}
+
+.hourly-scale span {
+  flex: 1;
+  text-align: center;
+  white-space: nowrap;
+}
+
+.hourly-scale i {
+  display: block;
+  height: 8px;
+}
+
+.hourly-chart[hidden] {
+  display: none;
+}
+
+.hourly-chart svg {
+  display: block;
+  width: 100%;
+  touch-action: pan-y;
+}
+
+.hourly-grid {
+  stroke: rgb(255 255 255 / 0.16);
+}
+
+.hourly-axis {
+  font-family: var(--font-body);
+  font-size: 11px;
+  fill: #c9d5f5;
+}
+
+.hourly-range {
+  fill: currentColor;
+  opacity: 0.24;
+}
+
+.hourly-line {
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2;
+  stroke-linejoin: round;
+}
+
+.hourly-now line {
+  stroke: rgb(255 255 255 / 0.6);
+}
+
+.hourly-now circle,
+.hourly-peak {
+  fill: #fff;
+  stroke: var(--navy);
+  stroke-width: 2;
+}
+
+.hourly-now[hidden] {
+  display: none;
+}
+
+.hourly-peak-text {
+  font-family: var(--font-body);
+  font-size: 12px;
+  font-weight: 700;
+  fill: #fff;
+  paint-order: stroke;
+  stroke: var(--wx-b);
+  stroke-width: 4px;
+  stroke-linejoin: round;
+}
+
+.hourly-source {
+  margin: 0;
+  text-align: center;
+  font-size: 0.75rem;
+  color: #c9d5f5;
+}

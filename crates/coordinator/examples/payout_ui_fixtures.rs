@@ -17,7 +17,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     fs::create_dir_all(output.join("assets"))?;
     fs::write(
         output.join("csp.txt"),
-        coordinator::api::public_headers::content_security_policy(&[], &[]),
+        coordinator::api::public_headers::content_security_policy(&[], &[], &[]),
     )?;
     for asset in assets::ALL {
         fs::write(output.join(asset.url.trim_start_matches('/')), asset.bytes)?;
@@ -70,6 +70,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         satchel_url: None,
         feedback: false,
         mainnet_signup: true,
+        songs: &[],
     };
     for (name, rows, default_address) in [
         ("payouts", payouts.as_slice(), Some(address)),

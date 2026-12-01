@@ -15,10 +15,10 @@ const REGIONS = [
   [46.4, -121.2], // Northwest
 ];
 
-const regionTitle = document.querySelector("#regional-forecast-html .title.dual .bottom");
+const regional = document.querySelector("#regional-forecast-html");
 let forecastShown = false;
 new MutationObserver(() => {
-  if (regionTitle.textContent !== "Observations") {
+  if (regional.classList.contains("show")) {
     forecastShown = true;
     return;
   }
@@ -34,4 +34,4 @@ new MutationObserver(() => {
   // Hidden so the old region's first page never shows while the next one loads.
   document.body.style.visibility = "hidden";
   location.replace(`?${query}`);
-}).observe(regionTitle, { childList: true });
+}).observe(regional, { attributeFilter: ["class"] });

@@ -22,6 +22,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         satchel_url: None,
         feedback: true,
         mainnet_signup: true,
+        songs: &[],
     };
     fs::write(
         output.join("index.html"),

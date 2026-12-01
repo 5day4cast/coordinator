@@ -1,5 +1,7 @@
 use maud::{html, Markup};
 
+use super::music::music;
+
 /// The wordmark: "5day4cast" with its 4 in gold.
 pub fn wordmark() -> Markup {
     html! {
@@ -28,13 +30,15 @@ pub fn network_banner(network: &str) -> Markup {
 /// The site header, under the test network's banner so both stay in view. Its links load
 /// pages with htmx; `htmx_auth.js` signs requests for account pages. On phones the same
 /// links become the tab bar along the bottom (base.css). `satchel` is the Satchel wallet's
-/// origin, when configured: the signed-in player's menu opens it.
-pub fn navbar(network: &str, satchel: Option<&str>) -> Markup {
+/// origin, when configured: the signed-in player's menu opens it. `songs` are what the music
+/// button plays.
+pub fn navbar(network: &str, satchel: Option<&str>, songs: &[String]) -> Markup {
     html! {
         header class="site-header" {
             (network_banner(network))
             div class="site-header-inner" {
-                a class="site-brand" href="/" aria-label="5day4cast lobby" { (wordmark()) }
+                a class="site-brand" href="/" hx-get="/" hx-target="#main-content"
+                  hx-push-url="true" aria-label="5day4cast lobby" { (wordmark()) }
 
                 nav class="site-nav" aria-label="Main" {
                     (nav_link("/competitions", "allCompetitionsNavClick", "Lobby", lobby_icon()))
@@ -44,6 +48,8 @@ pub fn navbar(network: &str, satchel: Option<&str>) -> Markup {
                 }
 
                 div class="site-account" {
+                    (music(songs))
+
                     // Shown when logged out.
                     div class="buttons" id="authButtons" {
                         button type="button" class="button is-small is-ghost-line" id="loginNavClick"

@@ -13,6 +13,7 @@ use crate::domain::{
 };
 use crate::infra::oracle::ScoringRules;
 use crate::templates::{
+    components::music_toggle,
     format::{self, sats, TimeStyle},
     fragments::entry_form::{map_marks, seats, StationForecast},
     shared_map::{station_map, StationPin},
@@ -892,6 +893,8 @@ pub struct Lobby {
     pub cities: HashMap<String, String>,
     /// The featured competition's forecasts and map pins, when they are ready.
     pub weather: Option<(Vec<StationForecast>, Vec<StationPin>)>,
+    /// Whether there are songs for the music button to play.
+    pub music: bool,
 }
 
 impl Lobby {
@@ -905,12 +908,15 @@ impl Lobby {
     }
 }
 
-/// WeatherStar 4000+ (`vendor/ws4kp`) in widescreen kiosk mode with its Regional Forecast alone,
-/// opening on the first region its `scripts/custom.js` tours. With its alerts screen off,
-/// WeatherStar 8.2.3 throws a few errors as it starts; the forecast plays regardless.
+/// WeatherStar 4000+ (`vendor/ws4kp`) in widescreen kiosk mode with its Current Conditions and
+/// Regional Forecast, opening on the first region its `scripts/custom.js` tours. Current
+/// Conditions also feeds the crawl along the bottom, which stays blank without it. Every screen is
+/// named on or off, since an unnamed one falls back to what the visitor's browser last saved.
+/// With its alerts screen off, WeatherStar 8.2.3 throws a few errors as it starts; the forecast
+/// plays regardless.
 const WEATHERSTAR_TOUR: &str = concat!(
     "/weatherstar/?kiosk=true&viewMode=wide-enhanced&regional-forecast=true&hazards=false",
-    "&current-weather=false&latest-observations=false&hourly=false",
+    "&current-weather=true&latest-observations=false&hourly=false",
     "&hourly-graph=false&travel=false&local-forecast=false&extended-forecast=false",
     "&almanac=false&spc-outlook=false&climate=false&radar=false&future-radar=false",
     "&latLon=%7B%22lat%22%3A41.9%2C%22lon%22%3A-87.6%7D",
@@ -931,6 +937,9 @@ pub fn lobby_page(
         // only: shared/page.js loads it where competitions.css shows it.
         @if options.tab == Tab::Overview {
             iframe class="weatherstar" data-src=(WEATHERSTAR_TOUR) title="Regional forecast" tabindex="-1" {}
+            @if lobby.music {
+                div class="weatherstar-controls" { (music_toggle()) }
+            }
         }
         div id="competitions-page"
             hx-get=(options.url())
@@ -1269,7 +1278,7 @@ fn featured_card(competition: &CompetitionView, lobby: &Lobby, now: OffsetDateTi
                     }
                 }
                 @if let Some((stations, pins)) = lobby.weather.as_ref().filter(|(_, pins)| !pins.is_empty()) {
-                    div class="featured-map" { (station_map(&map_marks(stations, pins), false)) }
+                    div class="featured-map" { (station_map(&map_marks(stations, pins), "Forecast", false)) }
                 }
             }
         }

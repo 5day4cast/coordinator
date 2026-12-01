@@ -183,6 +183,10 @@ config:
     # Optional Satchel test-network wallet origin, e.g. "https://wallet.5day4cast.com".
     # Refused on mainnet.
     satchelUrl: ""
+    # Optional public S3 folder of songs for the site's music button, which anyone may list, such
+    # as "https://my-bucket.s3.us-east-1.amazonaws.com/songs".
+    music:
+      url: ""
   coordinator:
     name: "local-coordinator"
     relativeLockTimeBlockDelta: 144

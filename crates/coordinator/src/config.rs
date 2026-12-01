@@ -1767,6 +1767,38 @@ pub struct UISettings {
     /// mainnet.
     #[serde(default)]
     pub satchel_url: Option<String>,
+    /// Optional songs for the site's music button, which players' browsers stream from its `url`.
+    #[serde(default)]
+    pub music: Option<MusicSettings>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MusicSettings {
+    /// A public S3 folder of songs that anyone may list, at the bucket's regional address, such
+    /// as `https://bucket.s3.us-east-1.amazonaws.com/songs`. Spaces stay as they are.
+    pub url: String,
+}
+
+impl MusicSettings {
+    /// Refuse a `url` that is not an `https://` one with no credentials, query or fragment.
+    fn validate(&self) -> Result<(), anyhow::Error> {
+        let url = &self.url;
+        let parsed = reqwest::Url::parse(url)
+            .map_err(|error| anyhow!("ui_settings.music.url {url:?} is not a URL: {error}"))?;
+        if parsed.scheme() != "https" {
+            anyhow::bail!("ui_settings.music.url must be https://, not {url:?}");
+        }
+        if !parsed.username().is_empty()
+            || parsed.password().is_some()
+            || parsed.query().is_some()
+            || parsed.fragment().is_some()
+        {
+            anyhow::bail!(
+                "ui_settings.music.url must have no credentials, query or fragment: {url:?}"
+            );
+        }
+        Ok(())
+    }
 }
 
 impl Default for UISettings {
@@ -1776,14 +1808,18 @@ impl Default for UISettings {
             remote_url: String::from("http://127.0.0.1:9990"),
             ui_dir: String::from("./crates/public_ui"),
             satchel_url: None,
+            music: None,
         }
     }
 }
 
 impl UISettings {
     /// Refuse a `satchel_url` that is not a bare `https://` origin, and any on mainnet:
-    /// Satchel pays only test-network invoices.
+    /// Satchel pays only test-network invoices. Refuse a `music` address that cannot hold songs.
     pub fn validate(&self, network: Network) -> Result<(), anyhow::Error> {
+        if let Some(music) = &self.music {
+            music.validate()?;
+        }
         let Some(url) = &self.satchel_url else {
             return Ok(());
         };
@@ -2194,6 +2230,45 @@ mod settle_only_settings_tests {
         assert!(settings
             .apply_settle_only_env(Some("maybe".into()))
             .is_err());
+    }
+}
+
+#[cfg(test)]
+mod music_settings_tests {
+    use super::*;
+
+    #[test]
+    fn music_is_off_unless_configured() {
+        assert_eq!(UISettings::default().music, None);
+        let text = toml::to_string(&Settings::default()).unwrap();
+        assert!(!text.contains("music"));
+        let configured: Settings = toml::from_str(&format!(
+            "{text}\n[ui_settings.music]\nurl = \"https://songs.example/5day Songs\"\n"
+        ))
+        .unwrap();
+        assert_eq!(
+            configured.ui_settings.music.as_ref().unwrap().url,
+            "https://songs.example/5day Songs"
+        );
+        assert!(configured.ui_settings.validate(Network::Bitcoin).is_ok());
+    }
+
+    #[test]
+    fn music_needs_a_bare_https_address() {
+        for url in [
+            "http://songs.example",
+            "songs.example",
+            "https://alice:secret@songs.example",
+            "https://songs.example/?list-type=2",
+            "https://songs.example/#songs",
+        ] {
+            let ui = UISettings {
+                music: Some(MusicSettings { url: url.into() }),
+                ..Default::default()
+            };
+            let refused = ui.validate(Network::Signet).unwrap_err().to_string();
+            assert!(refused.contains("ui_settings.music"), "{refused}");
+        }
     }
 }
 

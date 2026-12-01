@@ -90,6 +90,7 @@ fn main() -> Result<(), Box<dyn Error>> {
             .map(|(id, city)| (id.to_owned(), city.to_owned()))
             .into(),
         weather: Some((stations.clone(), pins.clone())),
+        music: true,
     };
     let pins_for_board = pins.clone();
     let forecasts = Forecasts::Ready { stations, pins };
@@ -326,6 +327,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         satchel_url: None,
         feedback: false,
         mainnet_signup: true,
+        songs: &["https://songs.example/Song.mp3".to_owned()],
     };
     for (name, content) in pages {
         let page = without_scripts(&base(&config, content).into_string());
@@ -385,7 +387,10 @@ fn station(id: &str, name: &str, high: f64, low: f64, wind: f64) -> StationForec
     StationForecast {
         station_id: id.into(),
         station_name: Some(name.into()),
-        satellite_loop: name.rsplit(", ").next().and_then(sector_loop),
+        satellite_loop: name
+            .rsplit(", ")
+            .next()
+            .and_then(|state| sector_loop(state, -87.9)),
         forecasts: vec![
             (Metric::TempHigh, Some(high), Some(line(-3.6, -1.0))),
             (Metric::TempLow, Some(low), Some(line(0.4, 4.0))),
@@ -400,6 +405,7 @@ fn pin(id: &str, label: &str, name: &str, lat: f64, lon: f64) -> StationPin {
         station_id: id.into(),
         label: label.into(),
         name: name.into(),
+        state: name.rsplit(", ").next().unwrap_or_default().into(),
         svg_x,
         svg_y,
     }
