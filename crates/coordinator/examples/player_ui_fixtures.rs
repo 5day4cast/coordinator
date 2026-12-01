@@ -387,7 +387,10 @@ fn station(id: &str, name: &str, high: f64, low: f64, wind: f64) -> StationForec
     StationForecast {
         station_id: id.into(),
         station_name: Some(name.into()),
-        satellite_loop: name.rsplit(", ").next().and_then(sector_loop),
+        satellite_loop: name
+            .rsplit(", ")
+            .next()
+            .and_then(|state| sector_loop(state, -87.9)),
         forecasts: vec![
             (Metric::TempHigh, Some(high), Some(line(-3.6, -1.0))),
             (Metric::TempLow, Some(low), Some(line(0.4, 4.0))),
