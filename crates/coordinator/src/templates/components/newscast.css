@@ -1,5 +1,6 @@
-/* The seventies station look the lobby and the account pages share: solid slabs, slanted type and
-   three stripes, whose colours say what state a contest or a payout is in. */
+/* The seventies station look the lobby, the account pages and the header share: solid slabs,
+   slanted type and three stripes, whose colours say what state a contest or a payout is in. */
+.site-header,
 .featured-card,
 .contest-card,
 .account-page {

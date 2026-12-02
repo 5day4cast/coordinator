@@ -206,16 +206,16 @@ tr.is-own td {
   top: 0;
   z-index: 30;
   background: var(--navy);
-  border-bottom: 1px solid var(--line);
 }
 
+/* The bottom padding leaves room for the current page's stripes and ends where they do. */
 .site-header-inner {
   display: flex;
   align-items: center;
   gap: 2rem;
   max-width: 1344px;
   margin: 0 auto;
-  padding: 0.55rem 1.5rem;
+  padding: 0.55rem 1.5rem calc(0.55rem + 4px);
 }
 
 .site-brand {
@@ -237,29 +237,36 @@ tr.is-own td {
   font-weight: 700;
 }
 
+/* Slanted words like the lobby's tabs; the current page is the cream slab with the stripes. */
 .site-nav {
   display: flex;
-  gap: 1.6rem;
+  gap: 0.35rem;
 }
 
 .site-nav-link {
   display: flex;
   align-items: center;
   gap: 0.4rem;
-  padding: 0.55rem 0;
-  border-bottom: 2px solid transparent;
-  color: var(--dim);
-  font-weight: 600;
+  padding: 0.35rem 0.9rem;
+  color: #c9d5f5;
+  font-family: var(--font-display);
+  font-size: 1.2rem;
+  font-style: italic;
+  font-weight: 700;
+  line-height: 1.2;
   white-space: nowrap;
+  transform: skewX(-10deg);
 }
 
 .site-nav-link:hover {
-  color: var(--ink);
+  background: var(--slab);
+  color: var(--card-ink);
 }
 
 .site-nav-link[aria-current="page"] {
-  color: var(--ink);
-  border-bottom-color: var(--gold);
+  background: var(--card-ink);
+  box-shadow: 0 4px 0 var(--stripe-a), 0 8px 0 var(--stripe-b), 0 12px 0 var(--stripe-c);
+  color: var(--night);
 }
 
 .nav-icon {
@@ -280,6 +287,21 @@ tr.is-own td {
 
 .site-account .buttons .button {
   margin-bottom: 0;
+}
+
+html.site .site-account .button {
+  border: 0;
+  border-radius: 0;
+  font-style: italic;
+  transform: skewX(-10deg);
+}
+
+html.site .site-account .button.is-ghost-line {
+  background: var(--slab);
+}
+
+html.site .site-account .button.is-ghost-line:hover {
+  background: var(--slab-hover);
 }
 
 .site-main {
@@ -325,14 +347,15 @@ tr.is-own td {
     font-size: 1.6rem;
   }
 
+  /* The top padding fits the stripes over the current page's tab; the sides, the slant. */
   .site-nav {
     position: fixed;
     inset: auto 0 0 0;
     z-index: 30;
     display: grid;
     grid-template-columns: repeat(4, 1fr);
-    gap: 0;
-    padding-bottom: env(safe-area-inset-bottom, 0px);
+    gap: 5px;
+    padding: 16px 10px calc(6px + env(safe-area-inset-bottom, 0px));
     background: var(--navy);
     border-top: 1px solid var(--line);
   }
@@ -340,16 +363,13 @@ tr.is-own td {
   .site-nav-link {
     flex-direction: column;
     justify-content: center;
-    gap: 0.15rem;
-    padding: 0.45rem 0 0.5rem;
-    border-bottom: 0;
-    border-top: 2px solid transparent;
-    font-size: 0.72rem;
+    gap: 0.1rem;
+    padding: 0.4rem 0 0.35rem;
+    font-size: clamp(0.8rem, 3.6vw, 0.95rem);
   }
 
   .site-nav-link[aria-current="page"] {
-    color: var(--gold);
-    border-top-color: var(--gold);
+    box-shadow: 0 -4px 0 var(--stripe-a), 0 -8px 0 var(--stripe-b), 0 -12px 0 var(--stripe-c);
   }
 
   .nav-icon {

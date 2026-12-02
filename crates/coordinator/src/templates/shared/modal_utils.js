@@ -11,7 +11,14 @@ function modalFocusables(modal) {
         .filter(element => !element.disabled && element.tabIndex >= 0 && visibleModalElement(element));
 }
 
+// A focused field pops up a phone's keyboard, so on touch screens nothing
+// focuses a field for the player; they tap one when they want to type.
+function touchScreen() {
+    return matchMedia('(pointer: coarse)').matches;
+}
+
 function focusModal(modal) {
+    if (touchScreen()) return modal.focus({ preventScroll: true });
     const preferred = modal.querySelector('[data-initial-focus]');
     const target = visibleModalElement(preferred) ? preferred : modalFocusables(modal)[0] || modal;
     target.focus({ preventScroll: true });

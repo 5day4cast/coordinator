@@ -39,10 +39,6 @@ body:not(:has(#music)) .weatherstar-controls {
     gap: 1rem;
   }
 
-  .site-header-inner:has(.music-toggle) .site-nav {
-    gap: 1rem;
-  }
-
   .site-header-inner:has(.music-toggle) .button {
     padding-inline: 0.75em;
   }

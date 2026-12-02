@@ -400,7 +400,8 @@ function toggleLightningAddressForm() {
   const hidden = form.classList.toggle("is-hidden");
   const toggle = document.querySelector('[data-payout-action="edit-address"]');
   toggle?.setAttribute("aria-expanded", String(!hidden));
-  (hidden ? toggle : document.getElementById("payoutLightningAddress"))?.focus();
+  if (hidden) toggle?.focus();
+  else if (!touchScreen()) document.getElementById("payoutLightningAddress")?.focus();
 }
 
 // The leaderboard name: blank clears it, so the player shows as their short npub.
