@@ -596,13 +596,14 @@ fn station_picks(station: &StationForecast, hourly: Option<&str>) -> Markup {
     }
 }
 
-const SATELLITE_ICON: &str = "M12 8l4 4-4 4-4-4zM8.5 8.5L4 4M15.5 15.5L20 20M3 7l4-4M17 21l4-4\
+pub(crate) const SATELLITE_ICON: &str =
+    "M12 8l4 4-4 4-4-4zM8.5 8.5L4 4M15.5 15.5L20 20M3 7l4-4M17 21l4-4\
     M5.5 14.5a4 4 0 0 0 4 4M2.5 15.5a6.5 6.5 0 0 0 6 6";
-const FORECAST_ICON: &str = "M7 18.5h9.5a4 4 0 0 0 .6-7.95A5.5 5.5 0 0 0 6.7 9.6 \
+pub(crate) const FORECAST_ICON: &str = "M7 18.5h9.5a4 4 0 0 0 .6-7.95A5.5 5.5 0 0 0 6.7 9.6 \
     4.5 4.5 0 0 0 7 18.5ZM15.5 3.5v1.2M20.2 5.4l-.9.9M21.8 10h-1.2";
 
 /// A button that shows and hides the figure `controls`; `icon` is its outline on a 24 unit square.
-fn loop_toggle(controls: &str, label: &str, icon: &str) -> Markup {
+pub(crate) fn loop_toggle(controls: &str, label: &str, icon: &str) -> Markup {
     html! {
         button type="button" class="station-loop-toggle" aria-expanded="false" aria-controls=(controls) {
             svg viewBox="0 0 24 24" aria-hidden="true" { path d=(icon) {} }

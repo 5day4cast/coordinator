@@ -8,7 +8,7 @@
 use maud::{html, Markup};
 use time::OffsetDateTime;
 
-use crate::domain::leaderboard::{Metric, Phase, PickProgress, PickState};
+use crate::domain::leaderboard::{Phase, PickProgress, PickState};
 use crate::templates::{
     components::{tip_end, tip_start},
     format::{self, city_name, MetricText},
@@ -134,6 +134,35 @@ fn detail(
     viewer: Viewer,
 ) -> Markup {
     let live = phase == Phase::Live;
+    let url = detail_url(entry_id);
+    html! {
+        div class="picks-detail"
+            hx-get=[live.then_some(&url)] hx-trigger=[live.then_some(LIVE_REFRESH)]
+            hx-target=[live.then_some("this")] hx-swap=[live.then_some("outerHTML")] {
+            (content(entry_id, picks, phase, updated_at, now, viewer))
+        }
+    }
+}
+
+/// What the picks dialog shows, without the refresh: How to play draws an example with it.
+pub(crate) fn example_picks(
+    entry_id: &str,
+    picks: &[PickView],
+    phase: Phase,
+    updated_at: Option<OffsetDateTime>,
+    now: OffsetDateTime,
+) -> Markup {
+    content(entry_id, picks, phase, updated_at, now, Viewer::Unknown)
+}
+
+fn content(
+    entry_id: &str,
+    picks: &[PickView],
+    phase: Phase,
+    updated_at: Option<OffsetDateTime>,
+    now: OffsetDateTime,
+    viewer: Viewer,
+) -> Markup {
     let any_observed = picks.iter().any(|view| view.pick.observed.is_some());
     let total: u64 = picks.iter().map(|view| view.pick.points).sum();
     let max: u64 = picks.iter().map(|view| view.pick.max_points()).sum();
@@ -143,94 +172,89 @@ fn detail(
             stations.push(&view.pick.station_id);
         }
     }
-    let url = detail_url(entry_id);
     html! {
-        div class="picks-detail"
-            hx-get=[live.then_some(&url)] hx-trigger=[live.then_some(LIVE_REFRESH)]
-            hx-target=[live.then_some("this")] hx-swap=[live.then_some("outerHTML")] {
-            div class="entry-detail-header" {
-                div {
-                    h2 class="title is-5 mb-1" {
-                        @if viewer == Viewer::Owner { "Your picks" } @else { "Picks" }
-                    }
-                    span class="entry-id" { "Entry " (format::copyable_id(entry_id)) }
+        div class="entry-detail-header" {
+            div {
+                h2 class="title is-5 mb-1" {
+                    @if viewer == Viewer::Owner { "Your picks" } @else { "Picks" }
                 }
-                @if any_observed {
-                    div class="entry-detail-score" {
-                        (total) " pts"
-                        @match phase {
-                            Phase::Live => { span class="fact-note" { "so far · " (max) " max" } }
-                            Phase::AwaitingResult => { span class="fact-note" { "pending" } }
-                            Phase::Scored => { span class="fact-note" { "final" } }
-                            _ => {}
-                        }
+                span class="entry-id" { "Entry " (format::copyable_id(entry_id)) }
+            }
+            @if any_observed {
+                div class="entry-detail-score" {
+                    (total) " pts"
+                    @match phase {
+                        Phase::Live => { span class="fact-note" { "so far · " (max) " max" } }
+                        Phase::AwaitingResult => { span class="fact-note" { "pending" } }
+                        Phase::Scored => { span class="fact-note" { "final" } }
+                        _ => {}
                     }
                 }
             }
-            @match phase {
-                Phase::Live => {
-                    p class="provisional-note" {
-                        @if let Some(at) = updated_at { "Updated " (format::ago(at, now)) }
-                        @if let Some((covered, total)) = coverage(picks) {
-                            @if updated_at.is_some() { " · " }
-                            "reports in for " (covered) " of " (total) " h"
-                        }
-                        (tip_end("Scored as if the window ended now; picks can still change until it closes."))
+        }
+        @match phase {
+            Phase::Live => {
+                p class="provisional-note" {
+                    @if let Some(at) = updated_at { "Updated " (format::ago(at, now)) }
+                    @if let Some((covered, total)) = coverage(picks) {
+                        @if updated_at.is_some() { " · " }
+                        "reports in for " (covered) " of " (total) " h"
                     }
+                    (tip_end("Scored as if the window ended now; picks can still change until it closes."))
                 }
-                Phase::AwaitingResult => {
-                    p class="provisional-note" {
-                        "Window closed"
-                        (tip_start("The oracle's own reading decides the final scores."))
-                    }
-                }
-                Phase::Unfilled => {
-                    p class="notice" { "Not enough entries arrived before the window started, so nothing is scored and entry fees are refunded." }
-                }
-                Phase::Expired => {
-                    p class="notice" { "The oracle never signed a result in time, so the pot is shared back among the entries." }
-                }
-                Phase::Cancelled | Phase::Failed => {
-                    p class="notice" { "This competition did not run, so nothing is scored." }
-                }
-                Phase::Upcoming | Phase::Scored => {}
             }
-            @if picks.is_empty() {
-                @match (phase, viewer) {
-                    // Asks for the viewer's own picks; the request is signed when they are logged in.
-                    (Phase::Upcoming, Viewer::Unknown) => {
-                        p class="empty-state" hx-get=(own_detail_url(entry_id)) hx-trigger="load"
-                          hx-target="#entryValues" hx-swap="innerHTML" { (WITHHELD) }
-                    }
-                    (Phase::Upcoming, Viewer::Other) => { p class="empty-state" { (WITHHELD) } }
-                    _ => { p class="empty-state" { "No picks recorded." } }
+            Phase::AwaitingResult => {
+                p class="provisional-note" {
+                    "Window closed"
+                    (tip_start("The oracle's own reading decides the final scores."))
                 }
-            } @else if !any_observed && matches!(phase, Phase::Live | Phase::AwaitingResult | Phase::Scored) {
-                p class="entry-pending-msg mb-3" {
-                    @if phase == Phase::Scored {
-                        "No readings were recorded for these stations in the window, so no pick scored."
+            }
+            Phase::Unfilled => {
+                p class="notice" { "Not enough entries arrived before the window started, so nothing is scored and entry fees are refunded." }
+            }
+            Phase::Expired => {
+                p class="notice" { "The oracle never signed a result in time, so the pot is shared back among the entries." }
+            }
+            Phase::Cancelled | Phase::Failed => {
+                p class="notice" { "This competition did not run, so nothing is scored." }
+            }
+            Phase::Upcoming | Phase::Scored => {}
+        }
+        @if picks.is_empty() {
+            @match (phase, viewer) {
+                // Asks for the viewer's own picks; the request is signed when they are logged in.
+                (Phase::Upcoming, Viewer::Unknown) => {
+                    p class="empty-state" hx-get=(own_detail_url(entry_id)) hx-trigger="load"
+                      hx-target="#entryValues" hx-swap="innerHTML" { (WITHHELD) }
+                }
+                (Phase::Upcoming, Viewer::Other) => { p class="empty-state" { (WITHHELD) } }
+                _ => { p class="empty-state" { "No picks recorded." } }
+            }
+        } @else if !any_observed && matches!(phase, Phase::Live | Phase::AwaitingResult | Phase::Scored) {
+            p class="entry-pending-msg mb-3" {
+                @if phase == Phase::Scored {
+                    "No readings were recorded for these stations in the window, so no pick scored."
+                } @else {
+                    "No readings yet."
+                }
+            }
+        }
+        @if any_observed { (tally(picks, phase)) }
+        @for station in &stations {
+            @let station_picks: Vec<&PickView> = picks.iter().filter(|view| view.pick.station_id == *station).collect();
+            section class="picks-station" {
+                @let name = station_picks.first().and_then(|view| view.station_name.as_deref());
+                // Airport details stay in the tooltip. Without the station's name,
+                // show its code rather than guessing a city.
+                h3 class="picks-station-name" title=[name.map(|name| format!("Weather station: {name} ({station})"))] {
+                    @if let Some(name) = name {
+                        (city_name(name))
                     } @else {
-                        "No readings yet."
+                        (station)
                     }
                 }
-            }
-            @if any_observed { (tally(picks, phase)) }
-            @for station in &stations {
-                @let station_picks: Vec<&PickView> = picks.iter().filter(|view| view.pick.station_id == *station).collect();
-                section class="picks-station" {
-                    @let name = station_picks.first().and_then(|view| view.station_name.as_deref());
-                    // Airport details stay in the tooltip. Without the station's name,
-                    // show its code rather than guessing a city.
-                    h3 class="picks-station-name" title=[name.map(|name| format!("Weather station: {name} ({station})"))] {
-                        @if let Some(name) = name {
-                            (city_name(name))
-                        } @else {
-                            (station)
-                        }
-                    }
-                    div class="pick-tiles" {
-                        @for view in station_picks { (pick_tile(view.pick, phase)) }
-                    }
+                div class="pick-tiles" {
+                    @for view in station_picks { (pick_tile(view.pick, phase)) }
                 }
             }
         }
@@ -288,7 +312,7 @@ fn pick_tile(pick: &PickProgress, phase: Phase) -> Markup {
                     span class="pick-points" { @if pick.hit { "+" (pick.points) } @else { "0" } }
                 }
             }
-            @if let Some(observed) = pick.observed { p class="pick-reading" { (reading(pick.metric, observed)) } }
+            @if let Some(observed) = pick.observed { p class="pick-reading" { (bound(pick.metric, observed)) } }
             p class="pick-target" {
                 (format::pick_target(pick.metric, pick.forecast, pick.rule, &pick.pick))
             }
@@ -296,14 +320,6 @@ fn pick_tile(pick: &PickProgress, phase: Phase) -> Markup {
                 p class="pick-word" { (mark_text(mark, phase)) }
             }
         }
-    }
-}
-
-/// `71°`, or `11.4 kt`: wind keeps its tenths, which can decide a pick.
-fn reading(metric: Metric, observed: f64) -> String {
-    match metric {
-        Metric::WindSpeed => bound(metric, observed),
-        _ => metric.short_value(observed),
     }
 }
 
@@ -405,12 +421,13 @@ mod tests {
             Metric::TempHigh,
             ValueOptions::Over,
             69.0,
-            Some(71.0),
+            Some(70.8),
             PickState::AwaitingResult,
         )];
         let html =
             picks_detail("e1", &views(&picks), Phase::AwaitingResult, None, NOW).into_string();
-        assert!(html.contains(r#"<p class="pick-reading">71°</p>"#));
+        // Tenths, as the oracle compares them.
+        assert!(html.contains(r#"<p class="pick-reading">70.8°</p>"#));
         assert!(html.contains(r#"<span class="pick-points">+10</span>"#));
         assert!(html.contains("Right so far") && !html.contains(">Hit"));
         assert!(html.contains("Window closed"));

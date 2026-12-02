@@ -49,16 +49,13 @@ pub fn feedback_form(draft: &FeedbackDraft) -> Markup {
     html! {
         form class="feedback-form" method="post" action="/feedback" data-feedback
              hx-post="/api/v1/feedback" hx-target="this" hx-swap="outerHTML" {
-            p { "Tell us what worked, what didn't, or what you'd like to see." }
+            p { "We appreciate honest feedback." }
             @if let Some(error) = draft.error {
                 p class="notification is-warning" role="alert" { (error) }
             }
             div class="field" {
-                label class="label" {
-                    "Message"
-                    textarea class="textarea" name="message" rows="5" required
-                             maxlength=(MAX_MESSAGE_CHARS) data-initial-focus { (draft.message) }
-                }
+                textarea class="textarea" name="message" rows="5" required aria-label="Message"
+                         maxlength=(MAX_MESSAGE_CHARS) data-initial-focus { (draft.message) }
                 p class="help" aria-live="polite" {
                     span data-feedback-count { (count) } " / " (MAX_MESSAGE_CHARS)
                 }
