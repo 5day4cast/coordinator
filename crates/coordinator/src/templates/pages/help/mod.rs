@@ -1,13 +1,23 @@
 //! How it works: the rules, scoring and statuses the competition pages leave out, so those
-//! pages can show just the numbers. The walkthrough is drawn with the entry form's own pick
-//! row, so it looks like the form it explains.
+//! pages can show just the numbers. The walkthrough is drawn with the entry form's own pieces
+//! and styles, so it looks like the form it explains.
 
 use maud::{html, Markup};
 
-use crate::domain::leaderboard::{progress::LINE_POINTS, Metric, Phase, Rule};
+use time::{Duration, OffsetDateTime};
+
+use crate::domain::leaderboard::{
+    progress::{points, LINE_POINTS},
+    Metric, Phase, PickProgress, PickState, Rule,
+};
 use crate::domain::PayoutTermsQuote;
-use crate::templates::fragments::{entry_form::pick_row, leaderboard::PickMark, picks::mark_text};
-use crate::templates::{format, pages::competitions::CompetitionView};
+use crate::infra::oracle::ValueOptions;
+use crate::templates::fragments::{
+    entry_form::{loop_toggle, pick_row, FORECAST_ICON, SATELLITE_ICON},
+    leaderboard::PickMark,
+    picks::{example_picks, mark_text, PickView},
+};
+use crate::templates::{components::tip_end, format, pages::competitions::CompetitionView};
 
 /// A numbered marker tying a spot in the walkthrough to its note.
 fn callout(number: u8) -> Markup {
@@ -50,7 +60,7 @@ pub fn help_page_with_terms(
 
             nav class="help-contents" aria-label="On this page" {
                 a href="#walkthrough" { "Entering" }
-                a href="#scoring" { "Scoring" }
+                a href="#scoring" { "Under, In range or Over" }
                 a href="#readings" { "Readings" }
                 a href="#timing" { "Deadlines and results" }
                 a href="#statuses" { "Following your picks" }
@@ -62,7 +72,7 @@ pub fn help_page_with_terms(
             (walkthrough())
 
             section id="scoring" class="content" {
-                h2 { "Scoring" }
+                h2 { "Under, In range or Over" }
                 p {
                     "Each contest lists its cities and weather categories. For each category (high temperature, "
                     "low temperature or sustained wind speed), choose Under, In range or Over."
@@ -111,7 +121,7 @@ pub fn help_page_with_terms(
                     li {
                         strong { "Submit your picks and finish paying before entries close." }
                         " Observations start at that time, and every entry's picks become public. "
-                        "Start times use your local time zone. Duration is the length of the observation window."
+                        "Start times show in your browser's time zone. Duration is the length of the observation window."
                     }
                     li {
                         "While the window is " strong { "live" } ", the leaderboard scores the readings so far "
@@ -134,26 +144,35 @@ pub fn help_page_with_terms(
                 }
             }
 
-            section id="statuses" class="content" {
+            section id="statuses" {
                 h2 { "Following your picks" }
-                p {
-                    "While the window is live, each pick shows the reading so far and the points it would "
-                    "score if the window ended now. Highs and winds can only rise and lows can only fall, "
-                    "so some picks settle before the window ends:"
-                }
-                dl class="help-statuses" {
-                    @for (mark, meaning) in [
-                        (PickMark::Right, "Right, and nothing left in the window can change it."),
-                        (PickMark::LeaningRight, "Right if the window ended now, but it can still change."),
-                        (PickMark::LeaningWrong, "Wrong if the window ended now, but it can still come right."),
-                        (PickMark::Wrong, "Wrong, and nothing left in the window can change it."),
-                    ] {
-                        div { dt { span class={ "pick-tag " (mark.class()) } { (mark_text(mark, Phase::Live)) } } dd { (meaning) } }
+                div class="content" {
+                    p {
+                        "While the window is live, each pick shows the reading so far and the points it would "
+                        "score if the window ended now. Highs and winds can only rise and lows can only fall, "
+                        "so some picks settle before the window ends. Here is an entry 9 hours into a 24 hour window:"
                     }
                 }
-                p {
-                    "Once the window closes, the oracle's own reading decides. When it signs the result, "
-                    "each pick is a hit or a miss."
+                (following_example())
+                div class="content" {
+                    dl class="help-statuses" {
+                        @for (mark, meaning) in [
+                            (PickMark::Right, "Right, and nothing left in the window can change it. Chicago's low \
+                                has already dropped to 54.1°, under 55.4°F, and lows only fall."),
+                            (PickMark::LeaningRight, "Right if the window ended now, but it can still change. \
+                                Chicago's high is 74.2° so far, inside 73.4–76.0°F, but it can still rise past 76.0°F."),
+                            (PickMark::LeaningWrong, "Wrong if the window ended now, but it can still come right. \
+                                New York's high is 70.8° so far and can still rise over 72.0°F."),
+                            (PickMark::Wrong, "Wrong, and nothing left in the window can change it. Chicago's \
+                                wind has already reached 9.1 kt, so it can't finish under 7.5 kt."),
+                        ] {
+                            div { dt { span class={ "pick-tag " (mark.class()) } { (mark_text(mark, Phase::Live)) } } dd { (meaning) } }
+                        }
+                    }
+                    p {
+                        "Once the window closes, the oracle's own reading decides. When it signs the result, "
+                        "each pick is a hit or a miss."
+                    }
                 }
             }
 
@@ -255,50 +274,186 @@ pub fn help_page_with_terms(
 
 /// An entry form as it looks, inert, with numbered notes.
 fn walkthrough() -> Markup {
-    let band = Rule::Line {
-        lower: -3.6,
-        upper: -1.0,
-    };
+    let line = |lower, upper| Some(Rule::Line { lower, upper });
     html! {
         section id="walkthrough" {
             h2 class="title is-4" { "Selection process" }
             p class="content" {
-                "Choose one range for each weather category shown. For example, a high-temperature pick below 66°F "
-                "scores only if the highest observed temperature stays below 66°F for the entire window. "
-                "A low-temperature range of 43.1–46.7°F scores when the lowest observation falls within that range, "
-                "including either boundary. A wind pick above 11.5 knots scores if the highest sustained wind exceeds 11.5 knots."
+                "Choose one range for each weather category shown. In the example below, a High pick of Under 73.4°F "
+                "scores only if the highest observed temperature stays below 73.4°F for the entire window. "
+                "A Low pick of In range 55.4–59.0°F scores when the lowest observation falls within that range, "
+                "including either boundary. A Peak wind pick of Over 9.5 knots scores if the highest sustained wind exceeds 9.5 knots."
             }
             div class="help-walkthrough" {
                 figure class="help-shot entry-form" inert aria-label="An example entry form" {
                     dl class="entry-facts" {
-                        div { dt { "Locks in" (callout(1)) } dd { "Sun, 1:00 PM EDT" } }
-                        div { dt { "Entry fee" (callout(2)) } dd { "5,687 sats" } }
-                        div { dt { "1st wins" (callout(3)) } dd { "30,000 sats" } }
+                        div class="fact-lock" {
+                            dt { "Locks in" (callout(1)) }
+                            dd { span class="pixel lock-clock" { "04:59:59" } }
+                        }
+                        div { dt { "Duration" (callout(2)) } dd { "24 hours" } }
+                        div { dt { "Entry fee" (callout(3)) } dd { "5,587 sats" } }
+                        div {
+                            dt { "1st wins" (callout(4)) }
+                            dd { "30,000 sats" span class="fact-note prize-note" { "Ties go to the earliest entry" } }
+                        }
+                        div {
+                            dt { "Seats" }
+                            dd { span class="seat-meter" { meter min="0" max="6" value="4" {} span class="seat-text" { "4 of 6" } } }
+                        }
                     }
                     fieldset class="station-picks" {
                         legend class="station-head" {
                             span class="station-city" { "Chicago, IL" }
-                            span class="station-source" { "NOAA forecast · " span class="station-code" { "KORD" } (callout(4)) }
+                            span class="station-source" {
+                                "NOAA forecast · " span class="station-code" { "KORD" }
+                                (tip_end("Measured at Chicago O'Hare International (KORD)."))
+                                (callout(5))
+                            }
+                        }
+                        div class="station-strip" {
+                            (loop_toggle("helpLoop", "Satellite", SATELLITE_ICON))
+                            (loop_toggle("helpForecast", "Forecast", FORECAST_ICON))
+                            (callout(6))
                         }
                         div class="station-rows" {
-                            (pick_row("KORD", Metric::TempHigh, Some(77.0), Some(band)))
-                            p class="help-pointer" { "← " (callout(5)) }
+                            div class="help-pick" {
+                                (pick_row("KORD", Metric::TempHigh, Some(77.0), line(-3.6, -1.0)))
+                                (callout(7))
+                            }
+                            // Note 8 is drawn beside this row's arrow (help.css).
+                            div class="help-arrow" {
+                                (pick_row("KORD", Metric::TempLow, Some(55.0), line(0.4, 4.0)))
+                            }
+                            (pick_row("KORD", Metric::WindSpeed, Some(7.0), line(0.5, 2.5)))
                         }
                     }
-                    button type="button" class="button is-primary" { "Lock in 9 picks · 5,687 sats" (callout(6)) }
+                    div class="entry-panel" {
+                        div class="entry-panel-head" {
+                            h2 { "Your entry" }
+                            span class="pick-count" { "0 of 6" }
+                        }
+                        div class="pick-meter" aria-hidden="true" { @for _ in 0..6 { i {} } }
+                        div class="entry-submit" {
+                            button type="button" class="button is-primary is-medium is-fullwidth" aria-disabled="true" {
+                                "Lock in 6 picks · 5,587 sats" (callout(9))
+                            }
+                        }
+                    }
                 }
                 ol class="help-callouts content" {
                     li { "The deadline. Picks lock when the observation window starts." }
+                    li {
+                        "How long the observation window runs once picks lock. Every reading in it counts, "
+                        "so a 24 hour contest scores the whole day's high, low and peak wind."
+                    }
                     li { "The total you pay. The invoice and payment button show the same entry fee." }
                     li { "What first place wins once the result is final." }
-                    li { "The city and NOAA forecast: here, a 77°F high for Chicago. The city tooltip identifies the airport station." }
+                    li {
+                        "KORD is the code of the airport weather station. NOAA's forecasts are for this station, "
+                        "and its readings are what your picks are scored on. The ? beside it names the airport."
+                    }
+                    li {
+                        "Satellite plays an animation of the last 4 hours of satellite images around the city. "
+                        "Forecast shows NOAA's hourly forecast for it."
+                    }
                     li {
                         "Your pick, bottom to top: Under 73.4°F, In range 73.4–76.0°F (both ends included), or Over 76.0°F. "
-                        "Choose one range for each category. You can change a pick before paying."
+                        "Choose one range in every row."
                     }
-                    li { "Pay the Lightning invoice and you're in. Your picks show on the leaderboard once entries close." }
+                    li {
+                        "The arrow beside each thermometer marks where NOAA's forecast falls against the three ranges. "
+                        "The ranges come from how past forecasts missed, so the forecast can sit outside In range, "
+                        "as the 55°F low does here."
+                    }
+                    li {
+                        "Your entry counts your picks. Once every row has one, pay the Lightning invoice and you're in. "
+                        "Your picks show on the leaderboard once entries close."
+                    }
                 }
             }
+        }
+    }
+}
+
+/// A live entry's picks as the picks dialog shows them, inert: one in each state the section
+/// explains, on the walkthrough's ranges.
+fn following_example() -> Markup {
+    let pick = |station: &str,
+                metric: Metric,
+                choice: ValueOptions,
+                forecast: f64,
+                (lower, upper): (f64, f64),
+                observed: f64,
+                state: PickState| {
+        let rule = Some(Rule::Line { lower, upper });
+        let points = points(&choice, metric, rule, Some(forecast), Some(observed));
+        PickProgress {
+            station_id: station.into(),
+            metric,
+            pick: choice,
+            rule,
+            forecast: Some(forecast),
+            observed: Some(observed),
+            state,
+            points,
+            hit: points > 0,
+            hours_covered: 9.4,
+            hours_total: 24.0,
+        }
+    };
+    let picks = [
+        pick(
+            "KORD",
+            Metric::TempHigh,
+            ValueOptions::Par,
+            77.0,
+            (-3.6, -1.0),
+            74.2,
+            PickState::OnTrack,
+        ),
+        pick(
+            "KORD",
+            Metric::TempLow,
+            ValueOptions::Under,
+            55.0,
+            (0.4, 4.0),
+            54.1,
+            PickState::LockedIn,
+        ),
+        pick(
+            "KORD",
+            Metric::WindSpeed,
+            ValueOptions::Under,
+            7.0,
+            (0.5, 2.5),
+            9.1,
+            PickState::Out,
+        ),
+        pick(
+            "KJFK",
+            Metric::TempHigh,
+            ValueOptions::Over,
+            73.0,
+            (-3.6, -1.0),
+            70.8,
+            PickState::OffTrack,
+        ),
+    ];
+    let views: Vec<PickView> = picks
+        .iter()
+        .map(|pick| PickView {
+            pick,
+            station_name: Some(match pick.station_id.as_str() {
+                "KORD" => "Chicago/O'Hare International, IL".into(),
+                _ => "New York/JFK International, NY".into(),
+            }),
+        })
+        .collect();
+    let now = OffsetDateTime::now_utc();
+    html! {
+        figure class="help-shot picks-detail" inert aria-label="An example entry's picks while its window is live" {
+            (example_picks("9c1e4a7f3b8d2e6a", &views, Phase::Live, Some(now - Duration::minutes(1)), now))
         }
     }
 }
@@ -364,8 +519,9 @@ mod tests {
                 && html.contains(r#"aria-label="73.4–76.0°F""#)
                 && html.contains(r#"aria-label="Over 76.0°F""#)
         );
-        // Nothing the live form's script looks for.
+        // Nothing the live form's script looks for, and the example picks never refresh.
         assert!(!html.contains("entryForm") && !html.contains("submitEntry"));
+        assert!(!html.contains(crate::templates::fragments::picks::LIVE_REFRESH));
     }
 
     #[test]

@@ -17,6 +17,61 @@
   font-weight: normal;
 }
 
+/* The dialog is a slab like the Wallet's panels, its title over the stripes. */
+html.site #feedbackModal :is(.modal-card, .modal-card-head, .modal-card-body) {
+  border: 0;
+  border-radius: 0;
+  box-shadow: none;
+  background: var(--slab);
+  color: var(--card-ink);
+}
+
+html.site #feedbackModal .modal-card-title {
+  flex-grow: 0;
+  margin-right: auto;
+  padding-bottom: 17px;
+  background: linear-gradient(
+      var(--stripe-a) 33.4%,
+      var(--stripe-b) 33.4% 66.7%,
+      var(--stripe-c) 66.7%
+    )
+    left bottom / 100% 12px no-repeat;
+  font-family: var(--font-display);
+  font-size: 1.7rem;
+  font-style: italic;
+  font-weight: 700;
+  line-height: 1.1;
+  color: var(--card-ink);
+}
+
+html.site .feedback-form .label {
+  color: inherit;
+}
+
+/* Cream on a dark page: the browser's own marks need their light look. */
+html.site .feedback-form :is(.input, .textarea) {
+  color-scheme: light;
+  border: 0;
+  border-radius: 0;
+  background: #fff4dc;
+  box-shadow: none;
+  color: var(--night);
+}
+
+html.site .feedback-form :is(.input, .textarea):focus-visible {
+  outline: 2px solid var(--gold);
+  outline-offset: 2px;
+}
+
+html.site .feedback-form .button.is-primary {
+  height: 2.75rem;
+  border: 0;
+  border-radius: 0;
+  font-size: 1.2rem;
+  font-style: italic;
+  transform: skewX(-10deg);
+}
+
 .feedback-page {
   max-width: 40rem;
 }
