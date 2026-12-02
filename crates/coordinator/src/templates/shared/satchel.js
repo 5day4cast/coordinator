@@ -152,7 +152,7 @@ async function offerSatchelAddress(line) {
   use.addEventListener("click", () => {
     if (!field) return;
     field.value = address;
-    field.focus();
+    if (!touchScreen()) field.focus();
   });
   line.replaceChildren(use);
 }

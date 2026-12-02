@@ -59,7 +59,7 @@ function page({ satchel = SATCHEL, signer = null, username = "alice", elements =
   };
   const session = { nostrClient: signer };
   const satchel_js = loadBundle(["shared/satchel.js"],
-    { document, window, session, AuthorizedClient, fetch, console: { warn: () => {} } },
+    { document, window, session, AuthorizedClient, fetch, touchScreen: () => false, console: { warn: () => {} } },
     ["handOffToSatchel", "offerSatchelAddress", "setupSatchel"]);
   return { ...satchel_js, listeners, forms, opened, lookups, fetched, tab, session, window };
 }

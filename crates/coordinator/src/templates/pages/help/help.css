@@ -4,6 +4,7 @@
   max-width: 52rem;
 }
 
+/* The steps are slabs with the stripes along the top, like My entries' totals. */
 .howto-steps {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(min(100%, 13rem), 1fr));
@@ -18,41 +19,59 @@
   display: grid;
   gap: 0.25rem;
   align-content: start;
-  padding: 1rem;
-  border: 1px solid var(--wx-edge);
-  border-radius: 12px;
-  background: linear-gradient(180deg, var(--wx-a), var(--wx-b));
+  padding: 1.6rem 1.1rem 0.9rem;
+  background:
+    linear-gradient(
+        var(--stripe-a) 33.4%,
+        var(--stripe-b) 33.4% 66.7%,
+        var(--stripe-c) 66.7%
+      )
+      top / 100% 15px no-repeat,
+    var(--slab);
   counter-increment: step;
 }
 
 .howto-steps strong {
   font-family: var(--font-display);
-  font-size: 1.4rem;
+  font-size: 1.6rem;
+  font-style: italic;
   font-weight: 700;
-  letter-spacing: 0.04em;
-  text-transform: uppercase;
-  color: var(--gold);
+  line-height: 1.1;
+  color: var(--card-ink);
 }
 
 .howto-steps strong::before {
-  content: counter(step) " · ";
-  font-family: var(--font-pixel);
-  font-weight: 400;
-  color: var(--ink);
+  content: counter(step) " ";
+  color: var(--stripe-a);
 }
 
 .howto-steps span {
-  color: #d6def5;
+  color: #d3dcf7;
   font-size: 0.9rem;
 }
 
-html.site .help-page .content h2 {
-  font-size: 1.6rem;
-  letter-spacing: 0.03em;
-  text-transform: uppercase;
+/* Section titles over the stripes, as on the Wallet. */
+html.site .help-page :is(section > h2, summary h2) {
+  width: fit-content;
+  margin-bottom: 0.9rem;
+  padding-bottom: 17px;
+  background: linear-gradient(
+      var(--stripe-a) 33.4%,
+      var(--stripe-b) 33.4% 66.7%,
+      var(--stripe-c) 66.7%
+    )
+    left bottom / 100% 12px no-repeat;
+  font-family: var(--font-display);
+  font-size: 1.7rem;
+  font-style: italic;
+  font-weight: 700;
+  line-height: 1.1;
+  letter-spacing: 0;
+  text-transform: none;
+  color: var(--card-ink);
 }
 
-.help-page section {
+.help-page > section {
   scroll-margin-top: 4rem;
   margin-bottom: 2rem;
 }
@@ -60,68 +79,106 @@ html.site .help-page .content h2 {
 .help-contents {
   display: flex;
   flex-wrap: wrap;
-  gap: 0.35rem 1rem;
-  margin-bottom: 1.5rem;
-  font-size: 0.9rem;
+  gap: 0.45rem 0.5rem;
+  margin-bottom: 1.75rem;
 }
 
+.help-contents a {
+  padding: 0.2rem 0.7rem;
+  background: var(--slab);
+  color: var(--card-ink);
+  font-family: var(--font-display);
+  font-size: 1.05rem;
+  font-style: italic;
+  font-weight: 700;
+  transform: skewX(-10deg);
+}
+
+.help-contents a:hover {
+  background: var(--slab-hover);
+  color: var(--card-ink);
+}
+
+/* The example form, framed, with its notes under it. */
 .help-walkthrough {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
-  gap: 1.5rem;
-  align-items: start;
-}
-
-@media screen and (max-width: 768px) {
-  .help-walkthrough {
-    grid-template-columns: minmax(0, 1fr);
-  }
+  gap: 1.25rem;
 }
 
 .help-shot {
   margin: 0;
   padding: 1rem;
-  border: 1px dashed var(--line);
-  border-radius: 0.75rem;
-  background: var(--navy);
+  border: 2px solid var(--line);
+  background: var(--night);
+}
+
+/* On a phone the frame runs to the screen's edges, so the picks are as wide as the real form's. */
+@media screen and (max-width: 768px) {
+  .help-shot {
+    margin-inline: -1rem;
+    border-inline: 0;
+  }
+}
+
+.help-shot .entry-facts {
+  margin-bottom: 1rem;
 }
 
 .help-shot .station-picks {
   margin-bottom: 0.75rem;
 }
 
-.help-pointer {
-  align-self: center;
+.help-shot .entry-panel {
+  position: static;
+}
+
+.help-shot .station-strip,
+.help-pick {
+  position: relative;
+}
+
+/* On the strip's top edge, between the two buttons, clear of their words. */
+.help-shot .station-strip > .callout {
+  position: absolute;
+  top: 0;
+  left: 50%;
   margin: 0;
-  font-size: 0.9rem;
+  transform: translate(-50%, -50%) skewX(-10deg);
 }
 
-/* The numbered notes wear the Pay button's teal, a step darker: white on it is 4.9:1, and the
-   list numbers are 4.9:1 on the light page. Numbers in the list lighten to the full teal on the
-   dark page (8.7:1). The video's rings use the same colour. */
-.help-page {
-  --help-callout: hsl(var(--bulma-primary-h), var(--bulma-primary-s), 25%);
-  --help-callout-marker: var(--help-callout);
+.help-pick > .callout {
+  position: absolute;
+  top: 0;
+  right: 0;
 }
 
-[data-theme="dark"] .help-page {
-  --help-callout-marker: hsl(var(--bulma-primary-h), var(--bulma-primary-s), 41%);
-}
-
-.callout {
+.callout,
+.help-arrow .pick-line::after {
   display: inline-flex;
   align-items: center;
   justify-content: center;
   width: 1.4rem;
   height: 1.4rem;
   margin-left: 0.35rem;
-  border-radius: 50%;
-  background: var(--help-callout);
-  color: #fff;
-  font-size: 0.8rem;
+  background: var(--gold);
+  color: var(--gold-ink);
+  font-family: var(--font-display);
+  font-size: 0.95rem;
+  font-style: italic;
   font-weight: 700;
   line-height: 1;
   vertical-align: middle;
+  transform: skewX(-10deg);
+}
+
+/* Note 8 beside the Low row's arrow, which its 55° forecast puts 89.5 px down the line (the
+   thermometer in entry_form/mod.rs): between two buttons' words, so it covers neither. */
+.help-arrow .pick-line::after {
+  content: "8";
+  position: absolute;
+  top: calc(89.5px - 0.7rem);
+  left: 47px;
+  margin: 0;
 }
 
 .help-callouts {
@@ -129,9 +186,27 @@ html.site .help-page .content h2 {
   padding-left: 0.25rem;
 }
 
+@media screen and (min-width: 769px) {
+  .help-callouts {
+    columns: 2;
+    column-gap: 2.5rem;
+  }
+
+  .help-callouts li {
+    break-inside: avoid;
+  }
+}
+
 .help-callouts li::marker {
-  color: var(--help-callout-marker);
+  color: var(--gold);
+  font-family: var(--font-display);
+  font-style: italic;
   font-weight: 700;
+}
+
+/* The example picks, between the text above and the marks it shows. */
+.help-shot.picks-detail {
+  margin-bottom: 1.25rem;
 }
 
 .help-statuses div {
@@ -144,6 +219,14 @@ html.site .help-page .content h2 {
 
 .help-statuses dd {
   margin: 0;
+}
+
+@media screen and (max-width: 600px) {
+  .help-statuses div {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 0.3rem;
+    margin-bottom: 0.9rem;
+  }
 }
 
 .help-page details summary {
