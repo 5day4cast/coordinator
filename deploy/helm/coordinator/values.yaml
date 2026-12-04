@@ -15,7 +15,7 @@ terminationGracePeriodSeconds: 120
 
 image:
   repository: ghcr.io/5day4cast/coordinator
-  tag: "2.27.28"
+  tag: "2.28.0"
   pullPolicy: IfNotPresent
 
 serviceAccount:
