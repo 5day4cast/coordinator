@@ -253,7 +253,10 @@ fn entry_row(row: &EntryRow, explorers: Explorers) -> Markup {
                             }
                             _ => {}
                         }
-                        (cities(&row.cities))
+                        @match &competition.name {
+                            Some(name) => { span class="entry-cities" { (name) } }
+                            None => { (cities(&row.cities)) }
+                        }
                     }
                     None => { (row.entry.start_time) }
                 }

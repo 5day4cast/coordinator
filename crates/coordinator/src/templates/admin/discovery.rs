@@ -96,6 +96,9 @@ pub fn discovery(
                                 p { "Select up to 50 stations below. The server checks their current eligibility again when you create the competition." }
                                 p { "Observation: " (window.start.format(&Rfc3339).unwrap_or_default()) " → " (window.end.format(&Rfc3339).unwrap_or_default()) ". Signing starts one hour later." }
                                 div.form-grid {
+                                    label { "Name"
+                                        input type="text" name="name" maxlength=(crate::domain::COMPETITION_NAME_LENGTH) placeholder="Chosen from the stations' region";
+                                    }
                                     label { "Stake per entry (sats)" input type="number" name="entry_fee" value="5000" min="1" required; }
                                     // Empty means every category at every selected station; the admin
                                     // script keeps the maximum in step with the stations chosen.

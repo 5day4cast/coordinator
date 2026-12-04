@@ -155,7 +155,9 @@ pub fn entry_form(
             header class="entry-head" {
                 p class="entry-kicker" { span class="badge badge-open" { "Open" } " Make your picks" }
                 h1 class="title entry-title" { (format::zoned_time(competition.start, TimeStyle::Weekday)) }
-                @if !cities.is_empty() {
+                @if let Some(name) = &competition.name {
+                    p class="entry-cities" { (name) }
+                } @else if !cities.is_empty() {
                     p class="entry-cities" { (cities.join(" · ")) }
                 }
                 dl class="entry-facts" {

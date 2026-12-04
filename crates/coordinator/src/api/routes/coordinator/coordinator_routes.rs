@@ -25,9 +25,10 @@ use crate::{
         routes::ApiError,
     },
     domain::{
-        AddEntry, Competition, CreateEvent, CreateQueuedCompetition, Error as DomainError,
-        FundedContract, PaidTicket, PayoutClaimInfo, PayoutClaimReceipt, PayoutInfo, SearchBy,
-        TicketRefund, TicketRegistration, TicketResponse, TicketStatus, UnpaidTicket, UserEntry,
+        competition_name, leaderboard::LOAD_WAIT, AddEntry, Competition, CreateEvent,
+        CreateQueuedCompetition, Error as DomainError, FundedContract, PaidTicket, PayoutClaimInfo,
+        PayoutClaimReceipt, PayoutInfo, SearchBy, TicketRefund, TicketRegistration, TicketResponse,
+        TicketStatus, UnpaidTicket, UserEntry,
     },
     infra::lnurl::LightningAddress,
     startup::AppState,
@@ -48,6 +49,7 @@ pub async fn create_competition(
         })?;
     // Its entry form reads forecasts from the cache; fill it before anyone opens it.
     state.leaderboards.warm(&competition);
+    name_competition(&state, &competition, None).await;
     Ok(Json(competition))
 }
 
@@ -66,7 +68,45 @@ pub async fn create_queued_competition(
             ApiError::from(e)
         })?;
     state.leaderboards.warm(&competition);
+    name_competition(&state, &competition, None).await;
     Ok(Json(competition))
+}
+
+/// Name a new competition: `chosen` when given, else for the region its stations are in. Without
+/// the oracle's stations it stays unnamed, and its pages show its cities instead.
+pub async fn name_competition(state: &AppState, competition: &Competition, chosen: Option<String>) {
+    let name = match chosen {
+        Some(name) => name,
+        None => {
+            let stations = state.leaderboards.stations(LOAD_WAIT).await;
+            let Some(stations) = stations.value() else {
+                warn!(
+                    "competition {} left unnamed: no oracle stations",
+                    competition.id
+                );
+                return;
+            };
+            let states: Vec<&str> = competition
+                .event_submission
+                .locations
+                .iter()
+                .map(|id| {
+                    stations
+                        .iter()
+                        .find(|station| &station.station_id == id)
+                        .map_or("", |station| station.state.as_str())
+                })
+                .collect();
+            competition_name(competition.id, &states).to_owned()
+        }
+    };
+    if let Err(error) = state
+        .coordinator
+        .name_competition(competition.id, name)
+        .await
+    {
+        warn!("failed to name competition {}: {error}", competition.id);
+    }
 }
 
 /// Request to settle a ticket using the escrow preimage
