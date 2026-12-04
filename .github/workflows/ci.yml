@@ -20,6 +20,20 @@ env:
   SQLITE_DIR: ${{ github.workspace }}/.sqlite
 
 jobs:
+  ui-unit:
+    name: UI Unit Tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+      # These tests load template JavaScript directly and mock browser/WASM APIs.
+      # They need neither npm dependencies nor native/WASM build artifacts.
+      - run: node --test --test-concurrency=2 unit/*.test.cjs
+        working-directory: e2e
+
   # Playwright 1.57 supports Ubuntu 24.04. Build native artifacts on that same
   # image so E2E does not receive binaries linked against a newer glibc.
   release-metadata:
@@ -286,7 +300,7 @@ jobs:
   e2e:
     name: E2E Tests
     runs-on: ubuntu-24.04
-    needs: [build, build-wasm]
+    needs: [build, build-wasm, ui-unit]
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
@@ -333,10 +347,6 @@ jobs:
         with:
           path: ~/.cache/ms-playwright
           key: playwright-ubuntu-24.04-${{ runner.arch }}-${{ steps.playwright-version.outputs.version }}
-
-      - name: Run browser unit tests
-        working-directory: e2e
-        run: npm run test:unit
 
       # The runner image already has Chrome's libraries; install-deps only
       # added fonts and Mesa, at minutes per run from a slow apt mirror.
