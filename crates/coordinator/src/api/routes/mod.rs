@@ -21,6 +21,14 @@ pub use coordinator::*;
 pub use pages::*;
 pub use system::*;
 
+/// Pages that answer 401 without a signature. Each must also be in
+/// `AUTH_REQUIRED` in `templates/shared/htmx_auth.js`: htmx does not swap a 4xx
+/// (see `HTMX_CONFIG`), so an unsigned account page leaves the content blank and
+/// a player reads it as their log-in not having taken.
+/// `every_account_page_is_signed_by_the_htmx_extension` holds the two together.
+#[cfg(test)]
+pub(crate) const ACCOUNT_PAGES: [&str; 3] = ["/entries", "/payouts", "/watch"];
+
 /// Preserve typed failures until Axum builds the HTTP response.
 #[derive(Debug, thiserror::Error)]
 pub enum ApiError {

@@ -38,6 +38,11 @@ auth_burst = 100
 private_url = "http://127.0.0.1:9991"
 remote_url = "http://127.0.0.1:9990"
 ui_dir = "./crates/public_ui"
+# The Watch party tab and /watch appear only with a chat relay configured, so the
+# browser tests need one. Nothing listens on this port: the page must render and
+# authenticate whether or not a relay answers, which is the whole point of
+# watch-party.spec.ts. ws:// is accepted on a loopback host (UISettings::validate).
+chat_relay_url = "ws://127.0.0.1:7448"
 
 [coordinator_settings]
 oracle_url = "http://127.0.0.1:9992" # Playwright's isolated weather fixture

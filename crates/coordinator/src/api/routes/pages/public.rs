@@ -1505,6 +1505,31 @@ pub async fn own_entry_detail_fragment(
 }
 
 #[cfg(test)]
+mod account_page_tests {
+    use crate::api::routes::ACCOUNT_PAGES;
+
+    /// Every page that needs an account must be signed by the htmx extension.
+    /// `/watch` shipped in v2.28.0 without this, so logging in and opening the
+    /// Watch party left a blank page: the request went unsigned, the server
+    /// answered 401, and htmx swapped nothing.
+    #[test]
+    fn every_account_page_is_signed_by_the_htmx_extension() {
+        let script = include_str!("../../../templates/shared/htmx_auth.js");
+        let required = script
+            .split("const AUTH_OPTIONAL")
+            .next()
+            .expect("AUTH_REQUIRED is declared before AUTH_OPTIONAL");
+        for path in ACCOUNT_PAGES {
+            let pattern = format!(r"/^\{path}$/");
+            assert!(
+                required.contains(&pattern),
+                "{path} answers 401 unsigned but is not in AUTH_REQUIRED; expected {pattern}"
+            );
+        }
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::domain::leaderboard::{LeaderboardRow, Player, Standing};
