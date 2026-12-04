@@ -561,6 +561,27 @@ html.site .leaderboard-table tr.is-own td {
   vertical-align: middle;
 }
 
+/* The name, then the player's avatar. */
+.player {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  vertical-align: middle;
+}
+
+.player-avatar {
+  flex-shrink: 0;
+  width: 1.5rem;
+  height: 1.5rem;
+}
+
+.player-avatar img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+}
+
 /* What the row would win now. A darker green than --win, which white reads on at 5.1:1. */
 .money-badge {
   display: inline-block;
@@ -679,11 +700,20 @@ html.site .leaderboard-table tr.is-own td {
     white-space: nowrap;
   }
 
-  /* Too narrow for both on one line: the badge goes under the name. */
+  /* Too narrow for both on one line: the badge goes under the name and avatar. */
+  .player {
+    display: flex;
+  }
+
   .player-name {
     display: block;
     width: auto;
     max-width: 8.5rem;
+  }
+
+  .player-avatar {
+    width: 1.25rem;
+    height: 1.25rem;
   }
 
   .money-badge {
@@ -729,5 +759,10 @@ html.site .leaderboard-table tr.is-own td {
 
   .player-name {
     max-width: 30vw;
+  }
+
+  /* The avatar and its gap come out of the name's room. */
+  .player:has(.player-avatar) .player-name {
+    max-width: calc(30vw - 1.6rem);
   }
 }

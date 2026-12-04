@@ -132,8 +132,16 @@ fn weather(scores: HashMap<Uuid, u64>, entries: usize, attested: bool) -> Compet
     }
 }
 
-fn names() -> HashMap<String, String> {
-    HashMap::from([("aa".repeat(32), "freya".to_owned())])
+fn players() -> HashMap<String, Player> {
+    let pubkey = "aa".repeat(32);
+    HashMap::from([(
+        pubkey.clone(),
+        Player {
+            name: "freya".to_owned(),
+            pubkey,
+            avatar: None,
+        },
+    )])
 }
 
 #[test]
@@ -154,7 +162,7 @@ fn a_live_board_ranks_by_what_would_score_now() {
         &competition,
         &[bob.clone(), alice.clone()],
         &cached(weather(HashMap::new(), 2, false)),
-        &names(),
+        &players(),
         now,
     );
 
@@ -213,7 +221,7 @@ fn picks_stay_hidden_until_the_window_opens() {
         &competition,
         &[alice],
         &cached(weather(HashMap::new(), 0, false)),
-        &names(),
+        &players(),
         start() - time::Duration::minutes(5),
     );
     assert_eq!(board.phase, Phase::Upcoming);
@@ -230,7 +238,7 @@ fn equal_scores_share_a_rank_and_the_earlier_entry_comes_first() {
         &competition,
         &[late.clone(), early.clone()],
         &cached(weather(HashMap::new(), 2, false)),
-        &names(),
+        &players(),
         start() + time::Duration::hours(4),
     );
     let ids: Vec<Uuid> = board.rows.iter().map(|row| row.entry_id).collect();
@@ -260,7 +268,7 @@ fn once_scored_the_oracle_decides_and_picks_are_final() {
         &competition,
         &[alice.clone(), bob.clone()],
         &cached(weather(scores, 2, true)),
-        &names(),
+        &players(),
         start() + time::Duration::days(1),
     );
     assert_eq!(board.phase, Phase::Scored);
@@ -293,7 +301,7 @@ fn without_weather_the_board_still_lists_entries() {
         &competition,
         &[alice],
         &loading,
-        &names(),
+        &players(),
         start() + time::Duration::hours(1),
     );
     assert_eq!(board.rows.len(), 1);
@@ -316,7 +324,7 @@ fn running_oracle_scores_are_not_final() {
         &competition,
         std::slice::from_ref(&alice),
         &cached(weather(scores.clone(), 1, false)),
-        &names(),
+        &players(),
         start() + time::Duration::hours(4),
     );
     assert_eq!(live.phase, Phase::Live);
@@ -332,7 +340,7 @@ fn running_oracle_scores_are_not_final() {
         &competition,
         &[alice],
         &cached(weather(scores, 1, false)),
-        &names(),
+        &players(),
         start() + time::Duration::hours(19),
     );
     assert_eq!(closed.phase, Phase::AwaitingResult);
@@ -356,7 +364,7 @@ fn scored_waits_for_the_attested_scores() {
         &competition,
         std::slice::from_ref(&alice),
         &cached(weather(HashMap::new(), 1, false)),
-        &names(),
+        &players(),
         after,
     );
     assert_eq!(stale.phase, Phase::AwaitingResult);
@@ -368,7 +376,7 @@ fn scored_waits_for_the_attested_scores() {
         &competition,
         &[alice],
         &cached(weather(scores, 1, true)),
-        &names(),
+        &players(),
         after,
     );
     assert_eq!(attested.phase, Phase::Scored);
@@ -385,7 +393,7 @@ fn a_cancelled_competition_is_not_live() {
         &competition,
         &[],
         &cached(weather(HashMap::new(), 0, false)),
-        &names(),
+        &players(),
         start() + time::Duration::hours(2),
     );
     assert_eq!(board.phase, Phase::Cancelled);

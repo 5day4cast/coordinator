@@ -205,6 +205,8 @@ pub struct Player {
     pub name: String,
     /// Nostr public key, hex.
     pub pubkey: String,
+    /// The avatar's id (`vendor/avatars`), if the player picked one.
+    pub avatar: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -273,12 +275,12 @@ impl Leaderboards {
             self.weather.weather(competition, wait),
         );
         let entries = entries?;
-        let names = self.player_names(&entries).await;
+        let players = self.players(&entries).await;
         Ok(build(
             competition,
             &entries,
             &weather,
-            &names,
+            &players,
             OffsetDateTime::now_utc(),
         ))
     }
@@ -327,35 +329,36 @@ impl Leaderboards {
         self.weather.stations(wait).await
     }
 
-    async fn player_names(&self, entries: &[UserEntry]) -> HashMap<String, String> {
-        let mut names = HashMap::new();
+    async fn players(&self, entries: &[UserEntry]) -> HashMap<String, Player> {
+        let mut players = HashMap::new();
         for entry in entries {
-            if names.contains_key(&entry.pubkey) {
+            if players.contains_key(&entry.pubkey) {
                 continue;
             }
             // The name the player chose to show, else their username: this site's
             // public handle, which the watch party's chat shows too, so one name
             // identifies a player in both places. A Nostr-extension account has
             // neither and shows as the start of its key.
-            let chosen = match nostr::PublicKey::from_hex(&entry.pubkey) {
+            let (name, avatar) = match nostr::PublicKey::from_hex(&entry.pubkey) {
                 Ok(pubkey) => {
                     let npub = pubkey.to_bech32().unwrap_or_else(|never| match never {});
-                    match self.users.get_display_name_by_pubkey(&npub).await {
-                        Ok(Some(name)) => Some(name),
-                        _ => self
-                            .users
-                            .get_username_by_pubkey(&npub)
-                            .await
-                            .ok()
-                            .flatten(),
-                    }
+                    self.users
+                        .name_and_avatar_by_pubkey(&npub)
+                        .await
+                        .unwrap_or_default()
                 }
-                Err(_) => None,
+                Err(_) => (None, None),
             };
-            let name = chosen.unwrap_or_else(|| entry.pubkey.chars().take(8).collect());
-            names.insert(entry.pubkey.clone(), name);
+            players.insert(
+                entry.pubkey.clone(),
+                Player {
+                    name: name.unwrap_or_else(|| entry.pubkey.chars().take(8).collect()),
+                    pubkey: entry.pubkey.clone(),
+                    avatar,
+                },
+            );
         }
-        names
+        players
     }
 
     /// Keep open competitions' weather fresh ahead of any page, until `cancel`.
@@ -608,7 +611,7 @@ pub fn build(
     competition: &Competition,
     entries: &[UserEntry],
     weather: &Cached<CompetitionWeather>,
-    names: &HashMap<String, String>,
+    players: &HashMap<String, Player>,
     now: OffsetDateTime,
 ) -> Leaderboard {
     let start = competition.event_submission.start_observation_date;
@@ -675,13 +678,14 @@ pub fn build(
             let entry = entries[index];
             LeaderboardRow {
                 entry_id: entry.id,
-                player: Player {
-                    name: names
-                        .get(&entry.pubkey)
-                        .cloned()
-                        .unwrap_or_else(|| entry.pubkey.chars().take(8).collect()),
-                    pubkey: entry.pubkey.clone(),
-                },
+                player: players
+                    .get(&entry.pubkey)
+                    .cloned()
+                    .unwrap_or_else(|| Player {
+                        name: entry.pubkey.chars().take(8).collect(),
+                        pubkey: entry.pubkey.clone(),
+                        avatar: None,
+                    }),
                 standing: standings[index],
                 picks: std::mem::take(&mut picks[index]),
             }

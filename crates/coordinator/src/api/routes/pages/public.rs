@@ -1354,6 +1354,7 @@ fn leaderboard_view(
                     } else {
                         name.into()
                     },
+                    avatar: row.player.avatar.clone(),
                     owner: npub.as_deref().map(owner_tag).unwrap_or_default(),
                     score: i32::try_from(row.standing.score).unwrap_or(i32::MAX),
                     picks: row
@@ -1646,6 +1647,7 @@ mod tests {
             player: Player {
                 name: String::new(),
                 pubkey: String::new(),
+                avatar: None,
             },
             standing: Standing { rank: 1, score: 0 },
             picks: picks

@@ -132,6 +132,13 @@ fn main() -> Result<(), Box<dyn Error>> {
         rank: [1, 2, 2, 4][index],
         entry_id: format!("01a0d0f5-0000-7000-8000-00000000000{index}"),
         player: player.into(),
+        avatar: [
+            Some("rcrf-windy-sunny"),
+            None,
+            Some("moon-full-moon"),
+            Some("ef1991-sunny"),
+        ][index]
+            .map(Into::into),
         owner: format!("owner-{index}"),
         // Ties at 2nd, across the line the prizes pay to.
         score: [40, 30, 30, 10][index],

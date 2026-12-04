@@ -13,7 +13,8 @@ use time::OffsetDateTime;
 use crate::domain::leaderboard::{Metric, Phase, PickState, Rule};
 use crate::infra::oracle::ValueOptions;
 use crate::templates::{
-    components::{tip, tip_start},
+    assets,
+    components::{avatar_image, tip, tip_start},
     format::{self, ordinal, sats, MetricText, TimeStyle},
     fragments::picks::{detail_url, LIVE_REFRESH},
     pages::competitions::{phase_badge, CompetitionView, PoolLink, Queue, QueueView, Refunds},
@@ -28,6 +29,8 @@ pub struct LeaderboardRow {
     pub rank: usize,
     pub entry_id: String,
     pub player: String,
+    /// The avatar's id, if the player picked one.
+    pub avatar: Option<String>,
     /// Hash of the entrant's npub; the browser marks rows matching its own.
     pub owner: String,
     pub score: i32,
@@ -855,12 +858,14 @@ pub fn leaderboard_rows(
     } else {
         5
     };
+    // With any avatar on the board, every row keeps room for one, so the badges still line up.
+    let avatars = rows.iter().any(|row| row.avatar.is_some());
     let places = money.len();
     let line = (ranked && places > 0 && rows.len() > places).then_some(places);
     let tied = line.is_some_and(|line| rows[line - 1].score == rows[line].score);
     html! {
         @for (position, row) in rows.iter().enumerate() {
-            (leaderboard_row(row, scored, ranked, position < paid, line.and_then(|_| money.get(position).copied())))
+            (leaderboard_row(row, scored, ranked, avatars, position < paid, line.and_then(|_| money.get(position).copied())))
             @if line == Some(position + 1) {
                 tr class="money-line" aria-hidden="true" {
                     td colspan=(columns) {
@@ -889,6 +894,7 @@ fn leaderboard_row(
     row: &LeaderboardRow,
     scored: bool,
     ranked: bool,
+    avatars: bool,
     paid: bool,
     money: Option<u64>,
 ) -> Markup {
@@ -901,7 +907,16 @@ fn leaderboard_row(
                 @if paid { " " span class="paid-badge" { "Paid" } }
             }
             td data-label="Player" {
-                span class="player-name" title=(row.player) { (row.player) }
+                span class="player" {
+                    span class="player-name" title=(row.player) { (row.player) }
+                    @if avatars {
+                        span class="player-avatar" {
+                            @if let Some(avatar) = row.avatar.as_deref().and_then(assets::avatar) {
+                                (avatar_image(avatar, ""))
+                            }
+                        }
+                    }
+                }
                 @if let Some(amount) = money.filter(|_| !paid) { span class="money-badge" { (sats(amount)) } }
                 span class="you-badge" { "You" }
             }
@@ -954,6 +969,7 @@ mod tests {
             rank,
             entry_id: entry_id.to_owned(),
             player: player.to_owned(),
+            avatar: None,
             owner: format!("owner-{player}"),
             score,
             picks: vec![],
@@ -1179,6 +1195,20 @@ mod tests {
         assert!(leaderboard_rows(&[], true, 0, &[])
             .into_string()
             .contains("No scores yet"));
+    }
+
+    #[test]
+    fn an_avatar_follows_its_players_name_and_every_row_keeps_room_for_one() {
+        let mut alice = row("01a0d0f5-0000-7000-8000-00000000aaaa", "alice", 20, 1);
+        alice.avatar = Some("moon-full-moon".into());
+        let bob = row("01a0d0f5-0000-7000-8000-00000000bbbb", "bob", 10, 2);
+        let html = leaderboard_rows(&[alice, bob.clone()], true, 0, &[]).into_string();
+        assert!(html.contains(r#"<img src="/assets/avatar-moon-full-moon."#));
+        assert_eq!(html.matches("<picture>").count(), 1);
+        assert_eq!(html.matches(r#"class="player-avatar""#).count(), 2);
+        // A board with no avatars keeps no room for them.
+        let plain = leaderboard_rows(&[bob], true, 0, &[]).into_string();
+        assert!(!plain.contains("player-avatar"));
     }
 
     /// A line runs under the places the prizes would pay now, saying so when a tie crosses it;
