@@ -542,7 +542,7 @@ fn refund_shares(competition: &Competition, phase: Phase) -> Option<Vec<u64>> {
         .collect()
 }
 
-/// The badge for a competition's phase. Live is the loudest thing on the page;
+/// The badge for a competition's phase. Open, while a player can still enter, is the loudest;
 /// finished competitions stay quiet, and say only whether they ran: how the pot or the
 /// entry fees went back is in the title, the refund line and the leaderboard. A queue
 /// split into pools says so: its pools carry on as competitions of their own.
@@ -566,7 +566,7 @@ fn badge(competition: &CompetitionView, split: bool) -> Markup {
         _ if split => ("badge badge-quiet", "Split into pools"),
         Phase::Upcoming if competition.full_before_start() => ("badge badge-open", "Full"),
         Phase::Upcoming if !competition.can_enter => ("badge badge-open", "Entries closed"),
-        Phase::Upcoming => ("badge badge-open", "Open"),
+        Phase::Upcoming => ("badge badge-open badge-enterable", "Open"),
         Phase::Live => ("badge badge-live", "Live"),
         Phase::AwaitingResult => ("badge badge-waiting", "Awaiting results"),
         Phase::Scored | Phase::Expired => ("badge badge-quiet", "Final"),
@@ -613,29 +613,29 @@ pub fn refund_line(competition: &CompetitionView, now: OffsetDateTime) -> Option
     })
 }
 
-/// Which list the page shows: the overview, or every live or every finished competition.
+/// Which list the page shows: the competitions not yet started, the live ones, or those
+/// awaiting results and the finished.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum Tab {
-    /// Every open competition first, then a few live, those awaiting results and the
-    /// latest finished.
+    Open,
     #[default]
-    Overview,
     Live,
     Finished,
 }
 
 impl Tab {
-    /// Its `?show=` value.
+    /// Its `?show=` value; the Live tab is the page's own address.
     pub fn param(self) -> Option<&'static str> {
         match self {
-            Tab::Overview => None,
-            Tab::Live => Some("live"),
+            Tab::Open => Some("open"),
+            Tab::Live => None,
             Tab::Finished => Some("finished"),
         }
     }
 
     pub fn from_param(value: &str) -> Option<Self> {
         match value {
+            "open" => Some(Tab::Open),
             "live" => Some(Tab::Live),
             "finished" => Some(Tab::Finished),
             _ => None,
@@ -643,17 +643,11 @@ impl Tab {
     }
 }
 
-/// Live competitions the overview shows; the Live tab lists them all.
-pub const LIVE_SHOWN: usize = 4;
-
-/// Finished competitions the overview shows; the Finished tab pages through them all.
-pub const FINISHED_SHOWN: usize = 2;
-
 /// The longest search kept.
 const SEARCH_LENGTH: usize = 64;
 
 /// What the list shows: which tab, which page of finished competitions, whether cancelled
-/// ones are included, and what the Live and Finished tabs are searched for.
+/// ones are included, and what the tab is searched for.
 #[derive(Debug, Clone, Default)]
 pub struct ListOptions {
     pub tab: Tab,
@@ -756,9 +750,8 @@ fn list_link(url: String, label: Markup) -> Markup {
     }
 }
 
-/// What the list shows for `options`. The overview: every competition taking entries, the
-/// soonest first, a few live, those awaiting results, the latest finished, and the one to
-/// feature. The Live tab: every live one; the Finished tab: a page of the finished ones.
+/// What the list shows for `options`: the Open tab's competitions not yet started, the Live
+/// tab's running ones, or the Finished tab's awaiting results and a page of the finished.
 struct Sections<'a> {
     /// Soonest start first.
     open: Vec<&'a CompetitionView>,
@@ -767,14 +760,16 @@ struct Sections<'a> {
     waiting: Vec<&'a CompetitionView>,
     /// This page of the finished ones, newest first.
     finished: Vec<&'a CompetitionView>,
-    /// How many are live and finished in all, whatever the page shows.
+    /// How many are open, live and finished in all, whatever the page shows.
+    open_count: usize,
     live_count: usize,
     finished_count: usize,
     page: usize,
     pages: usize,
     /// How many cancelled competitions there are, shown or not.
     cancelled: usize,
-    /// On the overview, the competition to act on now: the first of its list.
+    /// The competition to act on now, above every tab: the soonest to enter, or with none open
+    /// the next live one to end.
     featured: Option<&'a CompetitionView>,
 }
 
@@ -807,22 +802,22 @@ impl<'a> Sections<'a> {
         live.sort_by_key(|competition| competition.start);
         waiting.sort_by_key(|competition| competition.start);
         finished.sort_by_key(|competition| std::cmp::Reverse(competition.end));
+        let open_count = open.len();
         let live_count = live.len();
         let finished_count = finished.len();
+        let featured = open
+            .iter()
+            .find(|competition| competition.can_enter)
+            .or_else(|| live.first())
+            .copied();
 
-        let mut featured = None;
         let (mut page, mut pages) = (0, 1);
         match options.tab {
-            Tab::Overview => {
-                // The soonest to enter, or with none open the next to end. It stays in its
-                // list too, so every open competition reads the same way.
-                featured = open
-                    .iter()
-                    .find(|competition| competition.can_enter)
-                    .or_else(|| live.first())
-                    .copied();
-                live.truncate(LIVE_SHOWN);
-                finished.truncate(FINISHED_SHOWN);
+            Tab::Open => {
+                open.retain(|competition| options.matches(competition));
+                live.clear();
+                waiting.clear();
+                finished.clear();
             }
             Tab::Live => {
                 live.retain(|competition| options.matches(competition));
@@ -831,6 +826,7 @@ impl<'a> Sections<'a> {
                 finished.clear();
             }
             Tab::Finished => {
+                waiting.retain(|competition| options.matches(competition));
                 finished.retain(|competition| options.matches(competition));
                 pages = finished.len().div_ceil(PAGE_SIZE).max(1);
                 page = options.page.min(pages - 1);
@@ -839,9 +835,12 @@ impl<'a> Sections<'a> {
                     .skip(page * PAGE_SIZE)
                     .take(PAGE_SIZE)
                     .collect();
+                // Those awaiting results lead the first page.
+                if page > 0 {
+                    waiting.clear();
+                }
                 open.clear();
                 live.clear();
-                waiting.clear();
             }
         }
         Self {
@@ -849,6 +848,7 @@ impl<'a> Sections<'a> {
             live,
             waiting,
             finished,
+            open_count,
             live_count,
             finished_count,
             page,
@@ -858,17 +858,22 @@ impl<'a> Sections<'a> {
         }
     }
 
+    /// The featured competition, then the tab's lists without it.
     fn shown(&self) -> impl Iterator<Item = &'a CompetitionView> + '_ {
-        self.open
+        let listed = self
+            .open
             .iter()
             .chain(&self.live)
             .chain(&self.waiting)
             .chain(&self.finished)
-            .copied()
+            .copied();
+        self.featured
+            .into_iter()
+            .chain(without(&listed.collect::<Vec<_>>(), self.featured))
     }
 }
 
-/// The competition the overview features, which the handler fetches weather for.
+/// The featured competition, which the handler fetches weather for.
 pub fn featured_id(competitions: &[CompetitionView], options: &ListOptions) -> Option<String> {
     let competitions = listed(competitions);
     Sections::of(&competitions, options)
@@ -886,9 +891,7 @@ pub fn shown_ids(competitions: &[CompetitionView], options: &ListOptions) -> Vec
         .collect()
 }
 
-/// Competitions page content. The overview: intro and the one to enter now, then every open
-/// competition, a few live, those awaiting results and the latest finished, each short list
-/// linking its tab. The Live and Finished tabs: the whole list, with a search.
+/// Competitions page content: the intro with the competition to act on now, then the tab's list.
 pub fn competitions_page(
     competitions: &[CompetitionView],
     options: &ListOptions,
@@ -942,79 +945,17 @@ pub fn lobby_page(
     html! {
         // Outside the refreshed part, so the 30 second refresh never restarts its tour. Desktop
         // only: shared/page.js loads it where competitions.css shows it.
-        @if options.tab == Tab::Overview {
-            iframe class="weatherstar" data-src=(WEATHERSTAR_TOUR) title="Regional forecast" tabindex="-1" {}
-            @if lobby.music {
-                div class="weatherstar-controls" { (music_toggle()) }
-            }
+        iframe class="weatherstar" data-src=(WEATHERSTAR_TOUR) title="Regional forecast" tabindex="-1" {}
+        @if lobby.music {
+            div class="weatherstar-controls" { (music_toggle()) }
         }
         div id="competitions-page"
             hx-get=(options.url())
             hx-trigger="every 30s, fw:countdown-ended from:body"
             hx-select="#competitions-page"
             hx-swap="outerHTML" {
-            @match options.tab {
-                Tab::Overview => { (overview(&sections, options, lobby, now)) }
-                Tab::Live | Tab::Finished => { (full_list(&sections, options, lobby, now)) }
-            }
-        }
-    }
-}
-
-fn overview(
-    sections: &Sections,
-    options: &ListOptions,
-    lobby: &Lobby,
-    now: OffsetDateTime,
-) -> Markup {
-    let Sections {
-        open,
-        live,
-        waiting,
-        finished,
-        live_count,
-        finished_count,
-        featured,
-        ..
-    } = sections;
-    // The featured competition leads the page, so its list doesn't repeat it.
-    let (open, live) = (without(open, *featured), without(live, *featured));
-    html! {
-        (intro(*featured, lobby, now))
-        (tabs(sections, options))
-
-        @if !open.is_empty() {
-            (group("Open", &open, None, lobby, now))
-        }
-        @if !live.is_empty() {
-            (group(
-                "Live",
-                &live,
-                (*live_count > live.len() + usize::from(featured.is_some_and(|featured| featured.phase == Phase::Live))).then(|| {
-                    list_link(options.tab_url(Tab::Live), html! { "All live (" (live_count) ") →" })
-                }),
-                lobby,
-                now,
-            ))
-        }
-        @if !waiting.is_empty() {
-            (group("Awaiting results", waiting, None, lobby, now))
-        }
-        section class="competition-group" {
-            div class="group-heading" {
-                h2 class="title is-5" { "Final" }
-                @if *finished_count > 0 {
-                    span class="group-more" {
-                        (list_link(options.tab_url(Tab::Finished), html! { "All results (" (finished_count) ") →" }))
-                    }
-                }
-                (cancelled_toggle(sections, options))
-            }
-            @if finished.is_empty() {
-                p class="empty-state" { "No final results yet." }
-            } @else {
-                (list(finished, lobby, now))
-            }
+            (intro(sections.featured, lobby, now))
+            (full_list(&sections, options, lobby, now))
         }
     }
 }
@@ -1030,47 +971,53 @@ fn without<'a>(
         .collect()
 }
 
-/// The Live or the Finished tab: every one of them, found by a search, the finished a page at
-/// a time.
+/// The tab's competitions, those `?q=` asks for, the finished a page at a time after those awaiting
+/// results. The featured competition leads the page, so the list doesn't repeat it, and leaves it
+/// out when it is the only one.
 fn full_list(
     sections: &Sections,
     options: &ListOptions,
     lobby: &Lobby,
     now: OffsetDateTime,
 ) -> Markup {
-    let (title, shown) = match options.tab {
-        Tab::Live => ("Live", &sections.live),
-        _ => ("Final", &sections.finished),
+    let (title, shown, empty) = match options.tab {
+        Tab::Open => ("Open", &sections.open, "Nothing is open right now."),
+        Tab::Live => ("Live", &sections.live, "Nothing is live right now."),
+        Tab::Finished => ("Final", &sections.finished, "No final results yet."),
     };
+    let rest = without(shown, sections.featured);
     html! {
         (tabs(sections, options))
-        section class="competition-group" {
-            div class="group-heading" {
-                h1 class="title is-5" { (title) }
-                @if options.tab == Tab::Finished {
-                    (cancelled_toggle(sections, options))
-                }
-            }
-            (search_form(options))
-            @if shown.is_empty() {
-                p class="empty-state" {
-                    @match (&options.search, options.tab) {
-                        (Some(search), _) => { "Nothing matches “" (search) "”." }
-                        (None, Tab::Live) => { "Nothing is live right now." }
-                        _ => { "No final results yet." }
+        @if !sections.waiting.is_empty() {
+            (group("Awaiting results", &sections.waiting, None, lobby, now))
+        }
+        @if shown.is_empty() || !rest.is_empty() {
+            section class="competition-group" {
+                div class="group-heading" {
+                    h2 class="title is-5" { (title) }
+                    @if options.tab == Tab::Finished {
+                        (cancelled_toggle(sections, options))
                     }
                 }
-            } @else {
-                (list(shown, lobby, now))
-            }
-            @if options.tab == Tab::Finished && sections.pages > 1 {
-                nav class="pager" aria-label="Finished competitions pages" {
-                    @if sections.page > 0 {
-                        (list_link(options.page_url(sections.page - 1), html! { "← Newer" }))
+                @if shown.is_empty() {
+                    p class="empty-state" {
+                        @match &options.search {
+                            Some(search) => { "Nothing matches “" (search) "”." }
+                            None => { (empty) }
+                        }
                     }
-                    span { "Page " (sections.page + 1) " of " (sections.pages) }
-                    @if sections.page + 1 < sections.pages {
-                        (list_link(options.page_url(sections.page + 1), html! { "Older →" }))
+                } @else {
+                    (list(&rest, lobby, now))
+                }
+                @if options.tab == Tab::Finished && sections.pages > 1 {
+                    nav class="pager" aria-label="Finished competitions pages" {
+                        @if sections.page > 0 {
+                            (list_link(options.page_url(sections.page - 1), html! { "← Newer" }))
+                        }
+                        span { "Page " (sections.page + 1) " of " (sections.pages) }
+                        @if sections.page + 1 < sections.pages {
+                            (list_link(options.page_url(sections.page + 1), html! { "Older →" }))
+                        }
                     }
                 }
             }
@@ -1078,7 +1025,7 @@ fn full_list(
     }
 }
 
-/// The overview, live and finished lists, the one shown marked current.
+/// The open, live and finished lists, the one shown marked current.
 fn tabs(sections: &Sections, options: &ListOptions) -> Markup {
     let tab = |tab: Tab, label: Markup| {
         html! {
@@ -1091,38 +1038,9 @@ fn tabs(sections: &Sections, options: &ListOptions) -> Markup {
     html! {
         nav class="tabs competition-tabs" aria-label="Competition lists" {
             ul {
-                (tab(Tab::Overview, html! { "Open & recent" }))
+                (tab(Tab::Open, html! { "Open " span class="tab-count" { (sections.open_count) } }))
                 (tab(Tab::Live, html! { "Live " span class="tab-count" { (sections.live_count) } }))
                 (tab(Tab::Finished, html! { "Final " span class="tab-count" { (sections.finished_count) } }))
-            }
-        }
-    }
-}
-
-/// A search of the tab's competitions, by id or station. Without JavaScript it is a plain
-/// GET form; with it, htmx swaps the results in. The box keeps what is typed in it across the
-/// page's own refresh; its id changes as a search starts or is cleared, so the results bring
-/// their own box then.
-fn search_form(options: &ListOptions) -> Markup {
-    let tab = options.tab.param().unwrap_or("finished");
-    let id = match options.search {
-        Some(_) => format!("competition-search-{tab}-results"),
-        None => format!("competition-search-{tab}"),
-    };
-    html! {
-        form class="competition-search" role="search" method="get" action="/competitions"
-          hx-get="/competitions" hx-target="#competitions-page" hx-select="#competitions-page"
-          hx-swap="outerHTML" hx-push-url="true" {
-            input type="hidden" name="show" value=(tab);
-            @if options.show_cancelled {
-                input type="hidden" name="cancelled" value="1";
-            }
-            label class="is-sr-only" for=(id) { "Search by competition ID or city" }
-            input id=(id) class="input" type="search" name="q" value=[options.search.as_deref()]
-              maxlength=(SEARCH_LENGTH) placeholder="Competition ID or city" hx-preserve;
-            button class="button" type="submit" { "Search" }
-            @if options.search.is_some() {
-                (list_link(options.tab_url(options.tab), html! { "Clear" }))
             }
         }
     }
@@ -1241,7 +1159,7 @@ fn featured_card(competition: &CompetitionView, lobby: &Lobby, now: OffsetDateTi
             div class="featured-body" {
                 div class="featured-main" {
                     p class="featured-kicker" {
-                        @if live { (list_badge(competition)) " Ends in" } @else { "Picks lock in" }
+                        (list_badge(competition)) @if live { " Ends in" } @else { " Picks lock in" }
                     }
                     p class="pixel featured-clock" data-countdown=(until.unix_timestamp()) data-clock {
                         (format::clock(until - now))
@@ -1553,26 +1471,49 @@ pub(crate) mod tests {
             .collect()
     }
 
+    /// Each tab lists its own; the Final tab puts those awaiting results first and the newest
+    /// finished next.
     #[test]
-    fn groups_come_in_order_with_the_newest_finished_first() {
-        // Open first: entering is the thing to do on this page.
+    fn each_tab_lists_its_own_with_the_newest_finished_first() {
         let competitions = vec![
             view("finished-old", Phase::Scored, -300),
             view("open", Phase::Upcoming, 60),
             view("finished-new", Phase::Scored, -100),
             view("waiting", Phase::AwaitingResult, -30),
             view("live", Phase::Live, -5),
+            view("live-later", Phase::Live, -2),
         ];
-        let html = competitions_page(&competitions, &ListOptions::default(), NOW).into_string();
-        // The open one leads the page as the featured competition, and isn't listed again.
-        assert_eq!(
-            row_ids(&html),
-            ["live", "waiting", "finished-new", "finished-old"]
+        let page = |tab| {
+            competitions_page(
+                &competitions,
+                &ListOptions {
+                    tab,
+                    ..Default::default()
+                },
+                NOW,
+            )
+            .into_string()
+        };
+        // The page opens on the Live tab, under the one to enter.
+        let live = competitions_page(&competitions, &ListOptions::default(), NOW).into_string();
+        assert!(
+            live.contains(r#"<li class="is-active" aria-current="page"><a href="/competitions""#)
         );
         assert!(
-            position(&html, r#"href="/competitions/open/entry-form""#)
-                < position(&html, ">Live</h2>")
+            position(&live, r#"href="/competitions/open/entry-form""#)
+                < position(&live, "competition-tabs")
         );
+        assert_eq!(row_ids(&live), ["live", "live-later"]);
+        // Every tab features it; as the Open tab's only competition, it isn't listed again.
+        let open = page(Tab::Open);
+        assert!(open.contains(r#"href="/competitions/open/entry-form""#));
+        assert!(row_ids(&open).is_empty() && !open.contains(">Open</h2>"));
+        let finished = page(Tab::Finished);
+        assert_eq!(
+            row_ids(&finished),
+            ["waiting", "finished-new", "finished-old"]
+        );
+        assert!(position(&finished, ">Awaiting results</h2>") < position(&finished, ">Final</h2>"));
     }
 
     /// Open competitions come soonest first, including full competitions, and the
@@ -1592,66 +1533,53 @@ pub(crate) mod tests {
             view("waiting-late", Phase::AwaitingResult, -12),
             view("waiting-early", Phase::AwaitingResult, -60),
         ];
-        let html = competitions_page(&competitions, &ListOptions::default(), NOW).into_string();
-        assert_eq!(
-            row_ids(&html),
-            [
-                "full",
-                "open-middle",
-                "open-later",
-                "live-early",
-                "live-late",
-                "waiting-early",
-                "waiting-late"
-            ]
-        );
+        let page = |tab| {
+            competitions_page(
+                &competitions,
+                &ListOptions {
+                    tab,
+                    ..Default::default()
+                },
+                NOW,
+            )
+            .into_string()
+        };
+        let open = page(Tab::Open);
+        assert_eq!(row_ids(&open), ["full", "open-middle", "open-later"]);
         // The soonest to enter is featured above the list instead of in it.
         assert_eq!(
-            html.matches(r#"data-competition-id="open-soon""#).count(),
+            open.matches(r#"data-competition-id="open-soon""#).count(),
             0
         );
-        assert!(html.contains(r#"href="/competitions/open-soon/entry-form""#));
-        assert!(html.contains(r#"<h2 class="title is-5">Open</h2>"#));
-        let open = position(&html, ">Open</h2>");
-        assert!(open < position(&html, ">Live</h2>"));
+        assert!(open.contains(r#"href="/competitions/open-soon/entry-form""#));
+        assert!(open.contains(r#"<h2 class="title is-5">Open</h2>"#));
+        assert_eq!(row_ids(&page(Tab::Live)), ["live-early", "live-late"]);
+        assert_eq!(
+            row_ids(&page(Tab::Finished)),
+            ["waiting-early", "waiting-late"]
+        );
     }
 
-    /// The overview shows four live competitions and the two latest finished, each linking the
-    /// whole list.
+    /// The Live and Final tabs list them all, the finished a page at a time.
     #[test]
-    fn the_overview_shows_four_live_and_two_finished() {
+    fn the_live_and_final_tabs_list_them_all() {
         let mut competitions: Vec<_> = (0..6)
             .map(|index| view(&format!("live-{index}"), Phase::Live, -9 + index))
             .collect();
         competitions.extend(
             (0..5).map(|index| view(&format!("done-{index}"), Phase::Scored, -1000 + index * 20)),
         );
-        let html = competitions_page(&competitions, &ListOptions::default(), NOW).into_string();
-        // Nothing is open, so the first live one is featured instead of listed.
-        assert!(html.contains("Ends in"));
+        let live = competitions_page(&competitions, &ListOptions::default(), NOW).into_string();
+        // The first live one is featured instead of listed.
+        assert!(live.contains("Ends in"));
         assert_eq!(
-            row_ids(&html),
-            ["live-1", "live-2", "live-3", "done-4", "done-3"]
+            row_ids(&live),
+            ["live-1", "live-2", "live-3", "live-4", "live-5"]
         );
-        assert!(html.contains("All live (6) →"));
-        assert!(html.contains(r#"href="/competitions?show=live""#));
-        assert!(html.contains("All results (5) →"));
-        assert!(html.contains(r#"href="/competitions?show=finished""#));
-        assert!(!html.contains("Page 1 of"));
-        // The tabs list them all.
-        let live = competitions_page(
-            &competitions,
-            &ListOptions {
-                tab: Tab::Live,
-                ..Default::default()
-            },
-            NOW,
-        )
-        .into_string();
-        assert_eq!(row_ids(&live).len(), 6);
         assert!(!live.contains("done-"));
+        assert!(!live.contains("Page 1 of"));
+        assert!(live.contains(r#"href="/competitions?show=finished""#));
         assert!(live.contains(r#"aria-current="page""#));
-        assert!(live.contains(r#"<input type="hidden" name="show" value="live">"#));
         let finished = competitions_page(
             &competitions,
             &ListOptions {
@@ -1667,7 +1595,6 @@ pub(crate) mod tests {
         );
         // The page refreshes itself as the tab it shows.
         assert!(finished.contains(r#"hx-get="/competitions?show=finished""#));
-        assert!(finished.contains(r#"action="/competitions""#));
     }
 
     /// The Live and Finished tabs are searched by the start of an id, a station's code, or the
@@ -1701,10 +1628,8 @@ pub(crate) mod tests {
         };
         let html = competitions_page(&competitions, &options, NOW).into_string();
         assert!(html.contains("Nothing matches “Portland, ME”."));
-        // The page refreshes with the search, and the box keeps it.
+        // The page refreshes with the search.
         assert!(html.contains(r#"hx-get="/competitions?show=finished&amp;q=Portland%2C+ME""#));
-        assert!(html.contains(r#"value="Portland, ME""#));
-        assert!(html.contains("hx-preserve"));
     }
 
     #[test]
@@ -1715,8 +1640,11 @@ pub(crate) mod tests {
             NOW,
         )
         .into_string();
-        // The countdown is the card's headline, to the second.
-        assert!(html.contains("Picks lock in</p>"), "{html}");
+        // The countdown is the card's headline, to the second, under the flashing Open badge.
+        assert!(
+            html.contains(r#"badge-enterable">Open</span> Picks lock in</p>"#),
+            "{html}"
+        );
         assert!(html.contains(r#"data-clock>02:13:00</p>"#), "{html}");
         assert!(html.contains(r#"href="/competitions/open/entry-form""#));
         assert!(html.contains(">Daily Fantasy Weather</h1>"));
@@ -1744,16 +1672,20 @@ pub(crate) mod tests {
             view("done", Phase::Scored, -100),
             view("unfilled", Phase::Cancelled, -200),
         ];
-        let hidden = competitions_page(&competitions, &ListOptions::default(), NOW).into_string();
+        let finished = ListOptions {
+            tab: Tab::Finished,
+            ..Default::default()
+        };
+        let hidden = competitions_page(&competitions, &finished, NOW).into_string();
         assert!(!hidden.contains("unfilled"));
         assert!(hidden.contains("Show cancelled (1)"));
-        assert!(hidden.contains(r#"href="/competitions?cancelled=1""#));
+        assert!(hidden.contains(r#"href="/competitions?show=finished&amp;cancelled=1""#));
 
         let shown = competitions_page(
             &competitions,
             &ListOptions {
                 show_cancelled: true,
-                ..Default::default()
+                ..finished
             },
             NOW,
         )
@@ -1778,7 +1710,10 @@ pub(crate) mod tests {
         let unfilled = view("unfilled", Phase::Unfilled, -5);
         let html = text(competitions_page(
             std::slice::from_ref(&unfilled),
-            &ListOptions::default(),
+            &ListOptions {
+                tab: Tab::Finished,
+                ..Default::default()
+            },
             NOW,
         ));
         assert!(html.contains(">Didn't run</span>"));
@@ -2002,14 +1937,24 @@ pub(crate) mod tests {
             hidden_done,
             view("listed-open", Phase::Upcoming, 60),
         ];
-        let html = competitions_page(&competitions, &ListOptions::default(), NOW).into_string();
-        assert!(!html.contains("hidden-open") && !html.contains("hidden-done"));
+        let open = ListOptions {
+            tab: Tab::Open,
+            ..Default::default()
+        };
+        let html = competitions_page(&competitions, &open, NOW).into_string();
+        assert!(!html.contains("hidden-open"));
         assert!(html.contains(r#"href="/competitions/listed-open/entry-form""#));
-        assert!(html.contains("No final results yet."));
         assert_eq!(
-            shown_ids(&competitions, &ListOptions::default()),
+            shown_ids(&competitions, &open),
             vec!["listed-open".to_owned()]
         );
+        let finished = ListOptions {
+            tab: Tab::Finished,
+            ..Default::default()
+        };
+        let html = competitions_page(&competitions, &finished, NOW).into_string();
+        assert!(!html.contains("hidden-done"));
+        assert!(html.contains("No final results yet."));
     }
 
     /// The rows the handler completes are exactly the rows the page shows.
@@ -2027,7 +1972,7 @@ pub(crate) mod tests {
         competitions.push(view("open", Phase::Upcoming, 60));
         competitions.push(view("live", Phase::Live, -5));
         competitions.push(view("cancelled", Phase::Cancelled, -30));
-        for tab in [Tab::Overview, Tab::Live, Tab::Finished] {
+        for tab in [Tab::Open, Tab::Live, Tab::Finished] {
             for page in 0..4 {
                 for show_cancelled in [false, true] {
                     let options = ListOptions {

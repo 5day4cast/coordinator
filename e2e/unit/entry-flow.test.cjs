@@ -30,7 +30,10 @@ function element(extra = {}) {
     setAttribute(name, value) { this.attributes[name] = value; },
     removeAttribute(name) { delete this.attributes[name]; },
     append() {},
-    replaceChildren(...children) { this.children = children; },
+    replaceChildren(...children) {
+      this.children = children;
+      this.textContent = children.map((child) => child.textContent ?? child).join("");
+    },
     addEventListener: (type, listener) => (listeners[type] ??= new Set()).add(listener),
     removeEventListener: (type, listener) => listeners[type]?.delete(listener),
     dispatch: (type, event = {}) => [...(listeners[type] ?? [])].forEach((listener) => listener(event)),

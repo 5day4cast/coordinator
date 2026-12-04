@@ -330,23 +330,14 @@ impl From<ListQuery> for ListOptions {
             .as_deref()
             .and_then(Tab::from_param)
             // A page of finished competitions, as they were addressed before their tab.
-            .unwrap_or(if page > 0 {
-                Tab::Finished
-            } else {
-                Tab::Overview
-            });
+            .unwrap_or(if page > 0 { Tab::Finished } else { Tab::Live });
         ListOptions {
             tab,
             page,
             show_cancelled: query
                 .cancelled
                 .is_some_and(|value| value == "1" || value == "true"),
-            // Only the Live and Finished tabs are searched.
-            search: query
-                .q
-                .as_deref()
-                .and_then(ListOptions::search_for)
-                .filter(|_| tab != Tab::Overview),
+            search: query.q.as_deref().and_then(ListOptions::search_for),
             stations: Default::default(),
         }
     }

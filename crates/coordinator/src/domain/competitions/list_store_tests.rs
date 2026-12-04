@@ -234,7 +234,7 @@ async fn the_list_reads_the_same_rows_order_and_pages_as_the_full_read() {
         .map(|competition| CompetitionView::new(competition, now))
         .collect();
     assert!(full_views.iter().any(|view| view.pot_refunded));
-    for tab in [Tab::Overview, Tab::Live, Tab::Finished] {
+    for tab in [Tab::Open, Tab::Live, Tab::Finished] {
         for page in 0..4 {
             for show_cancelled in [false, true] {
                 let options = ListOptions {

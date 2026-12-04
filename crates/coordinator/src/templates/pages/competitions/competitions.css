@@ -315,55 +315,6 @@
   opacity: 0.7;
 }
 
-.competition-search {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 0.5rem 0.85rem;
-  align-items: center;
-  margin-bottom: 1rem;
-}
-
-/* Cream in a dark page: the browser's clear button needs its light look. */
-.competition-search .input {
-  color-scheme: light;
-  max-width: 22rem;
-  height: 2.75rem;
-  border: 0;
-  border-radius: 0;
-  background: #fff4dc;
-  box-shadow: none;
-  color: var(--night);
-}
-
-.competition-search .input::placeholder {
-  color: #5a5a6e;
-  opacity: 1;
-}
-
-.competition-search .input:focus-visible {
-  outline: 2px solid var(--gold);
-  outline-offset: 2px;
-}
-
-.competition-search .button[type="submit"] {
-  height: 2.75rem;
-  border: 0;
-  border-radius: 0;
-  background: var(--gold);
-  color: var(--gold-ink);
-  font-size: 1.2rem;
-  font-style: italic;
-  transform: skewX(-10deg);
-}
-
-.competition-search .button[type="submit"]:hover {
-  background: #ffd76a;
-}
-
-.competition-search a {
-  font-size: 0.9rem;
-}
-
 /* Tickets: two across on a wide screen, one on a phone. The sort buttons span the row. */
 .competition-list {
   display: grid;
@@ -624,21 +575,22 @@
   height: 0.45rem;
   border-radius: 50%;
   background: #fff;
-  animation: badge-pulse 1.6s ease-in-out infinite;
-}
-
-/* The lobby's flash dims only the background, so the word stays readable. */
-#competitions-page .badge-live {
-  animation: badge-flash 1.2s ease-in-out infinite;
-}
-
-#competitions-page .badge-live::before {
-  animation-duration: 1.2s;
 }
 
 .badge-open {
   background: var(--gold);
   color: var(--gold-ink);
+}
+
+/* Open while a player can still enter: green, and flashing in the lobby. The word turns green
+   as the background dims, so it stays readable. */
+.badge-enterable {
+  background: var(--win);
+  color: var(--night);
+}
+
+#competitions-page .badge-enterable {
+  animation: badge-flash 1.75s ease-in-out infinite;
 }
 
 .badge-waiting {
@@ -658,21 +610,15 @@
   color: var(--out);
 }
 
-@keyframes badge-pulse {
-  50% {
-    opacity: 0.35;
-  }
-}
-
 @keyframes badge-flash {
   50% {
-    background: rgb(255 94 116 / 0.2);
+    background: rgb(53 212 154 / 0.2);
+    color: var(--win);
   }
 }
 
 @media (prefers-reduced-motion: reduce) {
-  #competitions-page .badge-live,
-  .badge-live::before {
+  #competitions-page .badge-enterable {
     animation: none;
   }
 }

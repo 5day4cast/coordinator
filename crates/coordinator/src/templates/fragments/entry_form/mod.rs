@@ -153,7 +153,7 @@ pub fn entry_form(
             @if banner { (entries_paused_banner()) }
 
             header class="entry-head" {
-                p class="entry-kicker" { span class="badge badge-open" { "Open" } " Make your picks" }
+                p class="entry-kicker" { span class="badge badge-enterable" { "Open" } " Make your picks" }
                 h1 class="title entry-title" { (format::zoned_time(competition.start, TimeStyle::Weekday)) }
                 @if let Some(name) = &competition.name {
                     p class="entry-cities" { (name) }
@@ -662,7 +662,7 @@ pub fn ticket_status(url: &str, progress: TicketProgress) -> Markup {
             TicketProgress::Waiting => {
                 div id="paymentStatus" class="mt-4" hx-get=(url) hx-trigger="every 2s" hx-sync="drop"
                     hx-swap="outerHTML" {
-                    p class="has-text-info" { "Waiting for payment..." }
+                    p { "Waiting for payment..." }
                     progress class="progress is-info" max="100" {}
                 }
             }
