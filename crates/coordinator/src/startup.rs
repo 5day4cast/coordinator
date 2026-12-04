@@ -22,9 +22,9 @@ use crate::{
         operator_owed_winners, operator_payout_holds, operator_release_payout_hold,
         operator_settle_owed_winner, operator_write_off_refunds, payouts_fragment,
         public_page_handler, register, register_ticket, register_username,
-        request_competition_ticket, send_to_address, set_display_name, set_lightning_address,
-        signup_pow_challenge, submit_final_signatures, submit_public_nonces, submit_ticket_payout,
-        ticket_status_fragment,
+        request_competition_ticket, send_to_address, set_avatar, set_display_name,
+        set_lightning_address, signup_pow_challenge, submit_final_signatures, submit_public_nonces,
+        submit_ticket_payout, ticket_status_fragment,
     },
     config::Settings,
     domain::{
@@ -1101,6 +1101,7 @@ pub fn app(app_state: Arc<AppState>, api: &APISettings) -> Result<Router, anyhow
         .route("/username/register", post(register_username))
         .route("/lightning-address", post(set_lightning_address))
         .route("/display-name", post(set_display_name))
+        .route("/avatar", post(set_avatar))
         .route("/names", post(lookup_player_names))
         .route("/username/login", post(login_username))
         .route("/username/change-password", post(change_password))

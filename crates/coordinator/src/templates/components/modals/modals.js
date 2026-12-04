@@ -16,6 +16,35 @@ function resetLoginModal() {
     ?.click();
 }
 
+// The avatar checked in the picker whose radios are named `name`, or undefined for "None".
+// Undefined drops the field from the JSON, which a rolled-back server that refuses unknown
+// fields would otherwise reject.
+function pickedAvatar(name) {
+  return document.querySelector(`input[name="${name}"]:checked`)?.value || undefined;
+}
+
+// The header's name and avatar for the logged-in player, from the server's
+// `account`. Null hides them: logged out, or the account could not be read.
+function showAccount(account) {
+  document.getElementById("accountBadge")?.classList.toggle("is-hidden", !account);
+  const name = document.getElementById("accountName");
+  if (name) name.textContent = account?.name ?? "";
+  const picture = document.getElementById("accountAvatar");
+  if (!picture) return;
+  const avatar = account?.avatar;
+  picture.classList.toggle("is-hidden", !avatar);
+  // Set only when there is one: an empty src would request the page itself.
+  const still = picture.querySelector("source");
+  const image = picture.querySelector("img");
+  if (avatar) {
+    still.srcset = avatar.still;
+    image.src = avatar.animated;
+  } else {
+    still.removeAttribute("srcset");
+    image.removeAttribute("src");
+  }
+}
+
 function resetRegisterModal() {
   const usernameError = document.querySelector("#usernameRegisterError");
   if (usernameError) usernameError.textContent = "";
@@ -43,6 +72,10 @@ function resetRegisterModal() {
   }
   for (const id of ["usernameSatchelSetup", "extensionSatchelSetup"]) {
     document.getElementById(id)?.classList.add("is-hidden");
+  }
+  for (const field of document.querySelectorAll("#registerModal .avatar-field")) {
+    field.open = false;
+    field.querySelector('input[value=""]').checked = true;
   }
 
   const display = document.getElementById("usernameNsecDisplay");
@@ -447,6 +480,7 @@ class AuthManager {
         username,
         lightningAddress: useSatchel ? null : lightningAddress,
         useSatchel,
+        avatar: pickedAvatar("registerUsernameAvatar"),
         pubkey: await session.nostrClient.getPublicKey(),
         authKey: credentials.authKey,
         sealedNsec: session.nostrClient.sealForLogin(credentials),
@@ -516,6 +550,7 @@ class AuthManager {
                 encrypted_bitcoin_private_key,
                 network: this.network,
                 lightning_address: pending.lightningAddress,
+                avatar: pending.avatar,
                 ...proof,
               },
             ),
@@ -814,6 +849,7 @@ class AuthManager {
             ...payload,
             lightning_address: lightningAddress,
             ...(displayName ? { display_name: displayName } : {}),
+            avatar: pickedAvatar("registerExtensionAvatar"),
             ...proof,
           }),
       );
@@ -838,7 +874,7 @@ class AuthManager {
       throw new Error("UNAUTHORIZED");
     if (!response.ok) throw new Error("Log-in failed");
 
-    const { encrypted_bitcoin_private_key, network } = await response.json();
+    const { encrypted_bitcoin_private_key, network, account } = await response.json();
     if (this.network !== network) {
       throw new Error(
         `Invalid network, coordinator ${this.network} doesn't match wallet ${network}`,
@@ -850,6 +886,7 @@ class AuthManager {
       network,
       encrypted_bitcoin_private_key,
     );
+    showAccount(account);
   }
 
   // Logs out here and in this site's other tabs. A logout another tab sent
@@ -869,6 +906,7 @@ class AuthManager {
 
     document.getElementById("authButtons")?.classList.remove("is-hidden");
     document.getElementById("logoutContainer")?.classList.add("is-hidden");
+    showAccount(null);
 
     const usernameInput = document.getElementById("loginUsername");
     if (usernameInput) usernameInput.value = "";

@@ -87,6 +87,7 @@ fn main() -> Result<(), Box<dyn Error>> {
                     default_address,
                     Some("Storm Chaser"),
                     Some("stormy"),
+                    Some("rcrf-windy-sunny"),
                     true,
                     None,
                 ),

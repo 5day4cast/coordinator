@@ -331,6 +331,49 @@ impl UserStore {
         Ok(())
     }
 
+    /// The avatar shown after the player's name, if they picked one.
+    pub async fn get_avatar_by_pubkey(&self, nostr_pubkey: &str) -> Result<Option<String>, Error> {
+        let avatar: Option<String> =
+            sqlx::query_scalar("SELECT avatar FROM user WHERE nostr_pubkey = ?")
+                .bind(nostr_pubkey)
+                .fetch_optional(self.db_connection.read())
+                .await?
+                .flatten();
+        Ok(avatar)
+    }
+
+    /// Sets or, with `None`, clears the avatar shown after the player's name.
+    pub async fn update_avatar(
+        &self,
+        nostr_pubkey: &str,
+        avatar: Option<String>,
+    ) -> Result<(), Error> {
+        let now = OffsetDateTime::now_utc();
+        let nostr_pubkey = nostr_pubkey.to_string();
+        let updated = self
+            .db_connection
+            .execute_write(move |pool| async move {
+                sqlx::query(
+                    "UPDATE user
+                    SET avatar = ?,
+                        updated_at = ?
+                    WHERE nostr_pubkey = ?",
+                )
+                .bind(avatar)
+                .bind(now)
+                .bind(&nostr_pubkey)
+                .execute(&pool)
+                .await
+                .map(|result| result.rows_affected())
+            })
+            .await
+            .map_err(Error::from)?;
+        if updated == 0 {
+            return Err(Error::NotFound("User not found".to_string()));
+        }
+        Ok(())
+    }
+
     pub async fn user_exists(&self, nostr_pubkey: &str) -> Result<bool, Error> {
         let result: i64 =
             sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM user WHERE nostr_pubkey = ?)")

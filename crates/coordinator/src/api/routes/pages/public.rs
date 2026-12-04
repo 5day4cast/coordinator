@@ -615,10 +615,11 @@ pub async fn payouts_fragment(
     };
     let pubkey_hex = pubkey.to_hex();
     let npub = npub(&pubkey);
-    let (payouts, user, display_name) = tokio::join!(
+    let (payouts, user, display_name, avatar) = tokio::join!(
         state.coordinator.eligible_payouts(&pubkey_hex),
         state.users_info.login(npub.clone()),
         state.users_info.get_display_name_by_pubkey(&npub),
+        state.users_info.get_avatar_by_pubkey(&npub),
     );
     let payouts = payouts
         .inspect_err(|error| error!("failed to load payouts: {error}"))
@@ -630,11 +631,16 @@ pub async fn payouts_fragment(
         .inspect_err(|error| error!("failed to load the leaderboard name: {error}"))
         .ok()
         .flatten();
+    let avatar = avatar
+        .inspect_err(|error| error!("failed to load the avatar: {error}"))
+        .ok()
+        .flatten();
     let content = payouts_page(
         &payouts,
         lightning_address.as_deref(),
         display_name.as_deref(),
         username.as_deref(),
+        avatar.as_deref(),
         state.recovery.is_some(),
         state.satchel_url.as_deref(),
     );

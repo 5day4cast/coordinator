@@ -21,6 +21,11 @@
   color: var(--card-ink);
 }
 
+/* The avatar grid needs the page's whole width. */
+.wallet-page .avatar-card {
+  grid-column: 1 / -1;
+}
+
 .wallet-card .content p,
 .wallet-card p {
   margin-bottom: 0.4rem;
