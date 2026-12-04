@@ -650,13 +650,6 @@ pub async fn payouts_fragment(
     page(&headers, &state, title, content, Caching::Private)
 }
 
-/// Pages that answer 401 without a signature. Each must also be in
-/// `AUTH_REQUIRED` in `templates/shared/htmx_auth.js`: htmx does not swap a 4xx
-/// (see `HTMX_CONFIG`), so an unsigned account page leaves the content blank and
-/// a player reads it as their log-in not having taken. The test below holds the
-/// two lists together.
-pub(crate) const ACCOUNT_PAGES: [&str; 3] = ["/entries", "/payouts", "/watch"];
-
 /// The one room the watch party opens today. It reaches the page as `data-room` and the chat
 /// relay indexes it from each message's `h` tag, so a per-competition room needs no new kind
 /// and no migration: pass `competition:<id>` here instead.
@@ -1513,7 +1506,7 @@ pub async fn own_entry_detail_fragment(
 
 #[cfg(test)]
 mod account_page_tests {
-    use super::ACCOUNT_PAGES;
+    use crate::api::routes::ACCOUNT_PAGES;
 
     /// Every page that needs an account must be signed by the htmx extension.
     /// `/watch` shipped in v2.28.0 without this, so logging in and opening the

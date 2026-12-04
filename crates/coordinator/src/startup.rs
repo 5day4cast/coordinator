@@ -1922,7 +1922,7 @@ mod startup_tests {
             ] {
                 let (status, response_headers, body) =
                     send(&public, request("GET", path, headers, "")).await;
-                let account = crate::api::routes::pages::ACCOUNT_PAGES.contains(&path);
+                let account = crate::api::routes::ACCOUNT_PAGES.contains(&path);
                 assert_eq!(
                     status,
                     if account && kind == "fragment" {
