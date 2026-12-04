@@ -332,15 +332,11 @@ test.describe("Competition Status Display", () => {
     }
   });
 
-  test("the finished tab lists every finished competition with a search", async ({ page }) => {
-    await page.goto("/competitions?show=finished");
+  test("the finished tab lists every finished competition, searched by its address", async ({ page }) => {
+    await page.goto("/competitions?show=finished&q=no-such-competition");
     await expect(page.locator("#competitions-page .competition-tabs [aria-current='page']")).toContainText("Final");
-    const search = page.locator("#competitions-page form.competition-search input[name='q']");
-    await search.fill("no-such-competition");
-    await search.press("Enter");
     await expect(page.locator("#competitions-page .empty-state")).toContainText("Nothing matches");
-    await expect(page).toHaveURL(/show=finished.*q=no-such-competition/);
-    await page.locator("#competitions-page .competition-tabs a", { hasText: "Open & recent" }).click();
+    await page.locator("#competitions-page .competition-tabs a", { hasText: "Live" }).click();
     await expect(page.locator("#competitions-page .intro")).toContainText("Daily Fantasy Weather");
   });
 

@@ -1989,7 +1989,6 @@ mod startup_tests {
             for headers in [&[][..], &[("hx-request", "true")][..]] {
                 let (status, _, body) = send(&public, request("GET", path, headers, "")).await;
                 assert_eq!(status, StatusCode::OK, "{path}");
-                assert!(body.contains(r#"class="competition-search""#), "{path}");
                 assert!(body.contains(r#"aria-current="page""#), "{path}");
             }
         }

@@ -28,7 +28,7 @@ use coordinator::{
         layouts::base::{base, PageConfig},
         pages::{
             competitions::{
-                lobby_page, CompetitionView, ListOptions, Lobby, PoolOf, Queue, QueueView,
+                lobby_page, CompetitionView, ListOptions, Lobby, PoolOf, Queue, QueueView, Tab,
             },
             entries::EntryRow,
             entries_page, help_page, watch_page,
@@ -60,6 +60,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     });
     let mut live = competition("live", Phase::Live, now - Duration::hours(2), 6);
     live.paid_places = 2;
+    live.name = Some("Lake Effect Cup".into());
     let finished = competition("done", Phase::Scored, now - Duration::days(2), 6);
 
     let stations = vec![
@@ -377,15 +378,19 @@ fn main() -> Result<(), Box<dyn Error>> {
     };
     let entries = entries_page(&entry_rows, &totals, 31, None, explorers, &[], &[]);
 
-    let pages: [(&str, Markup); 8] = [
+    let lobby_competitions = [open.clone(), queued.clone(), live.clone(), finished.clone()];
+    let open_tab = ListOptions {
+        tab: Tab::Open,
+        ..Default::default()
+    };
+    let pages: [(&str, Markup); 9] = [
         (
             "home",
-            lobby_page(
-                &[open.clone(), queued.clone(), live.clone(), finished.clone()],
-                &ListOptions::default(),
-                &lobby,
-                now,
-            ),
+            lobby_page(&lobby_competitions, &ListOptions::default(), &lobby, now),
+        ),
+        (
+            "home-open",
+            lobby_page(&lobby_competitions, &open_tab, &lobby, now),
         ),
         ("entry", entry),
         ("entry-queued", entry_queued),

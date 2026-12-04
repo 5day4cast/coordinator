@@ -841,6 +841,7 @@
 
 /* The ticket invoice's QR code, drawn by the server. */
 .payment-qr {
+  display: block;
   max-width: 100%;
   height: auto;
   /* No iOS long-press "Save/Copy image" menu: a tap copies the invoice. */
@@ -856,7 +857,7 @@
   display: inline-block;
   padding: 0;
   border: 2px solid transparent;
-  border-radius: 8px;
+  border-radius: 0;
   background: none;
   cursor: copy;
   -webkit-tap-highlight-color: transparent;
@@ -864,7 +865,7 @@
 
 .payment-qr-button:hover,
 .payment-qr-button:focus-visible {
-  border-color: var(--bulma-link);
+  border-color: var(--stripe-a);
   outline: none;
 }
 
@@ -877,12 +878,104 @@
   right: 0.5rem;
   bottom: 0.5rem;
   padding: 0.15rem 0.5rem;
-  border-radius: 999px;
-  background: var(--bulma-link);
-  color: #fff;
-  font-size: 0.75rem;
-  font-weight: 600;
+  background: var(--stripe-a);
+  color: var(--night);
+  font-family: var(--font-display);
+  font-size: 0.9rem;
+  font-style: italic;
+  font-weight: 700;
+  transform: skewX(-10deg);
   pointer-events: none;
+}
+
+/* The payment dialog is a slab like the feedback dialog, its title over the stripes. */
+html.site #ticketPaymentModal .box {
+  --app-modal-muted: #c9d5f5;
+  padding: 1.5rem;
+  border-radius: 0;
+  box-shadow: none;
+  background: var(--slab);
+  color: var(--card-ink);
+}
+
+html.site #ticketPaymentModal .title {
+  width: fit-content;
+  margin-bottom: 1.1rem;
+  padding-bottom: 17px;
+  background: linear-gradient(
+      var(--stripe-a) 33.4%,
+      var(--stripe-b) 33.4% 66.7%,
+      var(--stripe-c) 66.7%
+    )
+    left bottom / 100% 12px no-repeat;
+  font-family: var(--font-display);
+  font-size: 1.7rem;
+  font-style: italic;
+  font-weight: 700;
+  line-height: 1.1;
+  color: var(--card-ink);
+}
+
+#ticketPaymentAmount {
+  margin-bottom: 0.35rem;
+}
+
+#ticketPaymentAmount strong {
+  color: var(--sats);
+}
+
+html.site #ticketPaymentModal :is(#ticketPaymentExpiry, #copyFeedback) {
+  color: #c9d5f5;
+}
+
+html.site #ticketPaymentModal .button {
+  border: 0;
+  border-radius: 0;
+  font-style: italic;
+  font-weight: 700;
+  transform: skewX(-10deg);
+}
+
+html.site #ticketPaymentModal .button.is-light {
+  background: var(--card-ink);
+  color: var(--night);
+}
+
+html.site #ticketPaymentModal .button.is-info {
+  background: var(--sats);
+  color: var(--night);
+}
+
+#paymentStatus {
+  font-family: var(--font-display);
+  font-size: 1.2rem;
+  font-style: italic;
+}
+
+#paymentStatus p {
+  margin-bottom: 0.4rem;
+}
+
+/* Bulma's red is too dark on the slab. */
+html.site #ticketPaymentModal .has-text-danger {
+  color: var(--app-modal-danger) !important;
+}
+
+/* The stripes run along the bar while the payment is awaited. */
+html.site #ticketPaymentModal .progress {
+  height: 0.6rem;
+  border-radius: 0;
+}
+
+html.site #ticketPaymentModal .progress:indeterminate {
+  background-color: rgb(255 244 220 / 0.15);
+  background-image: linear-gradient(
+    to right,
+    var(--stripe-a) 0 10%,
+    var(--stripe-b) 10% 20%,
+    var(--stripe-c) 20% 30%,
+    transparent 30%
+  );
 }
 
 /* Off-screen textarea for the older-Safari copy fallback. */

@@ -244,8 +244,9 @@ class Entry {
     };
     $qrButton.onclick = copyInvoice;
     // One all-in number; what it is made of is on the form only.
-    document.getElementById("ticketPaymentAmount").textContent =
-      `Pay ${formatSats(this.ticketAmountSats)} by Lightning to enter this competition.`;
+    const $sats = document.createElement("strong");
+    $sats.textContent = formatSats(this.ticketAmountSats);
+    document.getElementById("ticketPaymentAmount").replaceChildren("Pay ", $sats, " by Lightning to enter this competition.");
     const stopCountdown = countDownTo(this.ticket.invoice_expires_at, document.getElementById("ticketPaymentExpiry"));
 
     const status = document.createElement("div");

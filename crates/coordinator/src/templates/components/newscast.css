@@ -1,9 +1,10 @@
 /* The seventies station look the lobby, the account pages, the header, How to play and the
-   feedback dialog share: solid slabs, slanted type and three stripes, whose colours say what
-   state a contest or a payout is in. */
+   feedback and payment dialogs share: solid slabs, slanted type and three stripes, whose
+   colours say what state a contest or a payout is in. */
 .site-header,
 .help-page,
 #feedbackModal,
+#ticketPaymentModal,
 .featured-card,
 .contest-card,
 .account-page {
