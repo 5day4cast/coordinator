@@ -650,6 +650,13 @@ pub async fn payouts_fragment(
     page(&headers, &state, title, content, Caching::Private)
 }
 
+/// Pages that answer 401 without a signature. Each must also be in
+/// `AUTH_REQUIRED` in `templates/shared/htmx_auth.js`: htmx does not swap a 4xx
+/// (see `HTMX_CONFIG`), so an unsigned account page leaves the content blank and
+/// a player reads it as their log-in not having taken. The test below holds the
+/// two lists together.
+pub(crate) const ACCOUNT_PAGES: [&str; 3] = ["/entries", "/payouts", "/watch"];
+
 /// The one room the watch party opens today. It reaches the page as `data-room` and the chat
 /// relay indexes it from each message's `h` tag, so a per-competition room needs no new kind
 /// and no migration: pass `competition:<id>` here instead.
@@ -1502,6 +1509,31 @@ pub async fn own_entry_detail_fragment(
         })
         .collect();
     fragment(own_picks_detail(&id, &views, now), Caching::Private)
+}
+
+#[cfg(test)]
+mod account_page_tests {
+    use super::ACCOUNT_PAGES;
+
+    /// Every page that needs an account must be signed by the htmx extension.
+    /// `/watch` shipped in v2.28.0 without this, so logging in and opening the
+    /// Watch party left a blank page: the request went unsigned, the server
+    /// answered 401, and htmx swapped nothing.
+    #[test]
+    fn every_account_page_is_signed_by_the_htmx_extension() {
+        let script = include_str!("../../../templates/shared/htmx_auth.js");
+        let required = script
+            .split("const AUTH_OPTIONAL")
+            .next()
+            .expect("AUTH_REQUIRED is declared before AUTH_OPTIONAL");
+        for path in ACCOUNT_PAGES {
+            let pattern = format!(r"/^\{path}$/");
+            assert!(
+                required.contains(&pattern),
+                "{path} answers 401 unsigned but is not in AUTH_REQUIRED; expected {pattern}"
+            );
+        }
+    }
 }
 
 #[cfg(test)]

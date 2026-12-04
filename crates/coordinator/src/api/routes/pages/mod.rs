@@ -29,5 +29,6 @@ mod recover;
 mod satchel_tests;
 
 pub use admin::*;
+pub(crate) use public::ACCOUNT_PAGES;
 pub use public::*;
 pub use recover::*;

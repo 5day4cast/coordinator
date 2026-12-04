@@ -1,6 +1,6 @@
 mod coordinator;
 mod home;
-mod pages;
+pub(crate) mod pages;
 mod system;
 
 use axum::{
