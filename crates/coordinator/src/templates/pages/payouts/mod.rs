@@ -1,18 +1,20 @@
 use maud::{html, Markup};
 
 use crate::domain::EligiblePayout;
+use crate::templates::components::avatar_picker;
 use crate::templates::format::{copyable_id, sats};
 
-/// The Wallet page: where winnings go, the name the player shows on leaderboards, their
-/// recovery file, then payout status and invoice fallback. Each entry retains its authorized
-/// address; the profile address is a default for future entries only. `recovery_file` offers
-/// the player's recovery file; `satchel`, the Satchel wallet's origin when configured, a
-/// Lightning Address from it.
+/// The Wallet page: where winnings go, the name the player shows on leaderboards and the avatar
+/// after it, their recovery file, then payout status and invoice fallback. Each entry retains
+/// its authorized address; the profile address is a default for future entries only.
+/// `recovery_file` offers the player's recovery file; `satchel`, the Satchel wallet's origin
+/// when configured, a Lightning Address from it.
 pub fn payouts_page(
     payouts: &[EligiblePayout],
     lightning_address: Option<&str>,
     display_name: Option<&str>,
     username: Option<&str>,
+    avatar: Option<&str>,
     recovery_file: bool,
     satchel: Option<&str>,
 ) -> Markup {
@@ -35,6 +37,10 @@ pub fn payouts_page(
                             h2 class="striped-title" { "Account safety" }
                             (recovery_file_link())
                         }
+                    }
+                    section class="wallet-card avatar-card" {
+                        h2 class="striped-title" { "Avatar" }
+                        (avatar_panel(avatar))
                     }
                 }
 
@@ -203,6 +209,21 @@ fn display_name_panel(display_name: Option<&str>, username: Option<&str>) -> Mar
     }
 }
 
+/// The avatar shown after the player's name, picked from the set and saved by `payouts.js`.
+fn avatar_panel(avatar: Option<&str>) -> Markup {
+    html! {
+        div id="avatarPanel" data-telemetry="off" {
+            p class="help" { "Optional. It shows after your name." }
+            (avatar_picker("walletAvatar", avatar))
+            div class="mt-3" {
+                button type="button" class="button is-primary" id="saveAvatar"
+                       data-payout-action="save-avatar" { "Save" }
+            }
+            p class="help is-danger" id="avatarError" role="alert" {}
+        }
+    }
+}
+
 /// One line under the address field: a link that signs the player in to Satchel for a
 /// Lightning Address there. `shared/satchel.js` replaces it with a button that fills in the
 /// address once Satchel says the player has one.
@@ -255,6 +276,7 @@ mod tests {
             Some("freya@lnurl.example"),
             None,
             None,
+            None,
             false,
             None,
         )
@@ -264,6 +286,7 @@ mod tests {
         assert!(html.contains(r#"data-payout-action="invoice""#));
         assert!(html.contains(r#"data-payout-action="edit-address""#));
         assert!(html.contains(r#"data-payout-action="save-address""#));
+        assert!(html.contains(r#"data-payout-action="save-avatar""#));
         assert!(html.contains("10,500 sats"));
     }
 
@@ -286,11 +309,12 @@ mod tests {
             allow_invoice_fallback: false,
             escrow_enabled: false,
         };
-        let closed = payouts_page(&[payout.clone()], None, None, None, false, None).into_string();
+        let closed =
+            payouts_page(&[payout.clone()], None, None, None, None, false, None).into_string();
         assert!(!closed.contains("Legacy recovery"));
         payout.status = "Awaiting invoice".into();
         payout.allow_invoice_fallback = true;
-        assert!(payouts_page(&[payout], None, None, None, false, None)
+        assert!(payouts_page(&[payout], None, None, None, None, false, None)
             .into_string()
             .contains("Legacy recovery"));
     }
@@ -308,12 +332,13 @@ mod tests {
     #[test]
     fn satchel_is_offered_under_the_address_field_only_when_configured() {
         for address in [None, Some("freya@lnurl.example")] {
-            let html = payouts_page(&[], address, None, None, false, None).into_string();
+            let html = payouts_page(&[], address, None, None, None, false, None).into_string();
             assert!(!html.contains("Satchel"), "{address:?}");
 
             let html = payouts_page(
                 &[],
                 address,
+                None,
                 None,
                 None,
                 false,

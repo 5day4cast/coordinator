@@ -1,5 +1,6 @@
 use maud::{html, Markup};
 
+use super::avatar_picker;
 use crate::templates::assets::POW_WORKER_JS;
 
 /// What a player is told about their recovery key at sign-up, which depends on whether this
@@ -199,6 +200,16 @@ fn lightning_address_field(id: &str, satchel: Option<&str>) -> Markup {
     }
 }
 
+/// The avatar shown after the player's name. Optional, so it stays folded until asked for.
+fn avatar_field(name: &str) -> Markup {
+    html! {
+        details class="field avatar-field" {
+            summary class="label" { "Avatar (optional)" }
+            (avatar_picker(name, None))
+        }
+    }
+}
+
 fn signup_satchel_setup(satchel: &str, id: &str) -> Markup {
     html! {
         div id=(id) class="notification is-info is-light mt-4 is-hidden" {
@@ -277,6 +288,7 @@ fn register_modal(recovery: RecoveryHelp, satchel: Option<&str>) -> Markup {
                                 }
                             }
                             (lightning_address_field("registerLightningAddress", satchel))
+                            (avatar_field("registerUsernameAvatar"))
                             p class="help is-danger mt-2" id="usernameRegisterError" {}
                             button class="button is-info is-fullwidth mt-4" id="usernameRegisterStep1Button" {
                                 "Continue"
@@ -330,6 +342,7 @@ fn register_modal(recovery: RecoveryHelp, satchel: Option<&str>) -> Markup {
                     div id="registerExtension" role="tabpanel" aria-labelledby="registerExtensionTab" class="is-hidden" {
                         (extension_note())
                         (lightning_address_field("extensionLightningAddress", satchel))
+                        (avatar_field("registerExtensionAvatar"))
                         @if let Some(satchel) = satchel {
                             (signup_satchel_setup(satchel, "extensionSatchelSetup"))
                         }

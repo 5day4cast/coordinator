@@ -8,6 +8,7 @@ async function registerWithUsername(
   page: Page,
   username: string,
   password: string,
+  avatar?: string,
 ): Promise<void> {
   // The wallet loads on demand (normally when a log-in dialog opens).
   await page.evaluate(() => window.initWasm());
@@ -21,6 +22,10 @@ async function registerWithUsername(
   await page.locator("#registerPassword").fill(password);
   await page.locator("#registerPasswordConfirm").fill(password);
   await page.locator("#registerLightningAddress").fill(`${username}@mock-wallet.dev`);
+  if (avatar) {
+    await page.locator("#registerUsername .avatar-field summary").click();
+    await page.locator(`label:has(input[name="registerUsernameAvatar"][value="${avatar}"])`).click();
+  }
 
   await page.locator("#usernameRegisterStep1Button").click();
 
@@ -70,4 +75,35 @@ test("a player is known by their username until they pick another name", async (
   await page.locator("#displayNameInput").fill(name);
   await page.locator("#saveDisplayName").click();
   await expect(page.locator("#displayName")).toContainText(`You show as ${name}`);
+  await expect(page.locator("#accountName")).toHaveText(name);
+});
+
+test("a player picks an avatar at sign-up and changes it on the Wallet page", async ({ page }) => {
+  await page.goto("/");
+  const username = uniqueUsername();
+  await registerWithUsername(page, username, "testPassword123!", "rcrf-windy-sunny");
+
+  // The header shows who is logged in: the name others see, then the avatar.
+  await expect(page.locator("#accountName")).toHaveText(username);
+  await expect(page.locator("#accountAvatar img")).toHaveAttribute(
+    "src",
+    /\/assets\/avatar-rcrf-windy-sunny\./,
+  );
+
+  await page.locator("#payoutsNavClick").click();
+  const picked = page.locator('input[name="walletAvatar"]:checked');
+  await expect(picked).toHaveValue("rcrf-windy-sunny");
+
+  await page.locator('label:has(input[name="walletAvatar"][value=""])').click();
+  const saved = page.waitForResponse((response) => response.url().endsWith("/api/v1/users/avatar"));
+  await page.locator("#saveAvatar").click();
+  expect((await saved).ok()).toBe(true);
+  await expect(page.locator("#avatarError")).toBeEmpty();
+  await expect(page.locator("#accountAvatar")).toBeHidden();
+  await expect(page.locator("#accountName")).toHaveText(username);
+
+  // Rendered again from the server, so the check shows what was saved.
+  await page.locator("#allCompetitionsNavClick").click();
+  await page.locator("#payoutsNavClick").click();
+  await expect(picked).toHaveValue("");
 });

@@ -215,6 +215,14 @@ class Payouts {
     return response.json();
   }
 
+  async saveAvatar(avatar) {
+    const response = await this.client.post(
+      `${this.coordinator_url}/api/v1/users/avatar`,
+      { avatar },
+    );
+    return response.json();
+  }
+
   async saveLightningAddress(address) {
     const response = await this.client.post(
       `${this.coordinator_url}/api/v1/users/lightning-address`,
@@ -419,12 +427,36 @@ async function saveDisplayName() {
   button.disabled = true;
   button.classList.add("is-loading");
   try {
-    await payoutsInstance.saveDisplayName(name || null);
+    showAccount((await payoutsInstance.saveDisplayName(name || null)).account);
     reloadPayouts();
   } catch (error) {
     console.error("Saving the leaderboard name failed:", error);
     if (errorElement)
       errorElement.textContent = await requestErrorMessage(error, "Failed to save your leaderboard name");
+  } finally {
+    button.disabled = false;
+    button.classList.remove("is-loading");
+  }
+}
+
+// "None" clears the avatar. The server re-renders the panel with the saved one checked.
+async function saveAvatar() {
+  const errorElement = document.getElementById("avatarError");
+  const button = document.getElementById("saveAvatar");
+  if (!payoutsInstance) {
+    if (errorElement) errorElement.textContent = "Please log in again.";
+    return;
+  }
+  if (errorElement) errorElement.textContent = "";
+  button.disabled = true;
+  button.classList.add("is-loading");
+  try {
+    showAccount((await payoutsInstance.saveAvatar(pickedAvatar("walletAvatar"))).account);
+    reloadPayouts();
+  } catch (error) {
+    console.error("Saving the avatar failed:", error);
+    if (errorElement)
+      errorElement.textContent = await requestErrorMessage(error, "Failed to save your avatar");
   } finally {
     button.disabled = false;
     button.classList.remove("is-loading");
@@ -522,6 +554,9 @@ function setupPayoutModal() {
         break;
       case "save-display-name":
         saveDisplayName();
+        break;
+      case "save-avatar":
+        saveAvatar();
         break;
       case "recovery-file":
         downloadRecoveryFile();

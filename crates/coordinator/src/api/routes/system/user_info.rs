@@ -27,6 +27,7 @@ use crate::{
     },
     infra::lnurl::{LightningAddress, LnurlError, LnurlPay},
     startup::AppState,
+    templates::{assets, format::short_npub},
 };
 
 /// Map a credential-hashing failure to a safe client error, logging the cause.
@@ -108,6 +109,55 @@ async fn spend_signup_pow(state: &AppState, proof: &PowProof) -> Result<(), ApiE
         })
 }
 
+/// What logging in returns: the account, and how the header shows the player.
+#[derive(Serialize)]
+pub struct LoginResponse {
+    #[serde(flatten)]
+    pub user: domain::users::User,
+    pub account: Option<AccountBadge>,
+}
+
+/// The logged-in player as the header shows them: the name other players see and their avatar.
+#[derive(Debug, Serialize)]
+pub struct AccountBadge {
+    pub name: String,
+    pub avatar: Option<AvatarImages>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct AvatarImages {
+    pub animated: &'static str,
+    /// The first frame, for players who ask for reduced motion.
+    pub still: &'static str,
+}
+
+/// The name is the leaderboard name, else the username, else the short npub. `None` when the
+/// account can't be read, which never fails the request it rides on: the header just stays
+/// without it.
+async fn account_badge(state: &AppState, npub: &str) -> Option<AccountBadge> {
+    let (name, avatar) = tokio::join!(
+        state.users_info.name_by_pubkey(npub),
+        state.users_info.get_avatar_by_pubkey(npub),
+    );
+    let (name, avatar) = match (name, avatar) {
+        (Ok(name), Ok(avatar)) => (name, avatar),
+        (Err(error), _) | (_, Err(error)) => {
+            error!("the header's name and avatar for {npub} were not read: {error}");
+            return None;
+        }
+    };
+    Some(AccountBadge {
+        name: name.unwrap_or_else(|| short_npub(npub)),
+        avatar: avatar
+            .as_deref()
+            .and_then(assets::avatar)
+            .map(|avatar| AvatarImages {
+                animated: avatar.animated.url,
+                still: avatar.still.url,
+            }),
+    })
+}
+
 pub async fn login(
     NostrAuth { pubkey, .. }: NostrAuth,
     State(state): State<Arc<AppState>>,
@@ -115,8 +165,14 @@ pub async fn login(
     let pubkey = pubkey.to_bech32().unwrap_or_else(|never| match never {});
     debug!("login with pubkey: {}", pubkey);
 
-    match state.users_info.login(pubkey).await {
-        Ok(user_info) => Ok((StatusCode::CREATED, Json(user_info))),
+    match state.users_info.login(pubkey.clone()).await {
+        Ok(user) => Ok((
+            StatusCode::CREATED,
+            Json(LoginResponse {
+                user,
+                account: account_badge(&state, &pubkey).await,
+            }),
+        )),
         Err(domain::Error::NotFound(e)) => {
             // A key with no account yet: the client offers registration.
             info!("Login for an unknown account: {}", e);
@@ -144,13 +200,16 @@ pub struct RegisterPayload {
     pub display_name: Option<String>,
 }
 
-/// What a Nostr-extension sign-up sends: the account and its proof of work.
+/// What a Nostr-extension sign-up sends: the account, its proof of work and the avatar picked,
+/// if any.
 #[derive(Deserialize)]
 pub struct RegisterRequest {
     #[serde(flatten)]
     pub account: RegisterPayload,
     #[serde(flatten)]
     pub pow: PowProof,
+    #[serde(default)]
+    pub avatar: Option<String>,
 }
 
 /// How long saving a Lightning Address waits for its provider, resolving it and making an
@@ -247,12 +306,18 @@ pub async fn register(
     State(state): State<Arc<AppState>>,
     AuthedJson {
         auth: NostrAuth { pubkey, .. },
-        body: RegisterRequest { account: body, pow },
+        body:
+            RegisterRequest {
+                account: body,
+                pow,
+                avatar,
+            },
     }: AuthedJson<RegisterRequest>,
 ) -> Result<impl IntoResponse, ApiError> {
     let pubkey = pubkey.to_bech32().unwrap_or_else(|never| match never {});
 
     debug!("registering user: {}", pubkey);
+    let avatar = checked_avatar(avatar.as_deref())?;
     spend_signup_pow(&state, &pow).await?;
     let address = checked_lightning_address(&state, &body.lightning_address).await?;
     // The profile name the page read, when this site can accept its shape. An
@@ -277,6 +342,7 @@ pub async fn register(
                     debug!("the profile name of {pubkey} was not taken up: {error}");
                 }
             }
+            save_signup_avatar(&state, &pubkey, avatar).await;
             Ok((StatusCode::CREATED, Json(user_info)))
         }
         Err(e) => {
@@ -301,6 +367,8 @@ pub struct UsernameRegisterPayload {
     pub pow_challenge: Option<String>,
     #[serde(default)]
     pub pow_nonce: Option<String>,
+    #[serde(default)]
+    pub avatar: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -350,6 +418,7 @@ pub async fn register_username(
     if let Err(e) = validate_username(&body.username) {
         return Err(ApiError::from(domain::Error::BadRequest(e)));
     }
+    let avatar = checked_avatar(body.avatar.as_deref())?;
     let pow = PowProof {
         pow_challenge: body.pow_challenge.take(),
         pow_nonce: body.pow_nonce.take(),
@@ -418,6 +487,7 @@ pub async fn register_username(
             return Err(ApiError::from(e));
         }
     };
+    save_signup_avatar(&state, &user.nostr_pubkey, avatar).await;
 
     Ok((
         StatusCode::CREATED,
@@ -533,9 +603,10 @@ pub struct DisplayNamePayload {
     pub display_name: Option<String>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Serialize)]
 pub struct DisplayNameResponse {
     pub display_name: Option<String>,
+    pub account: Option<AccountBadge>,
 }
 
 /// A leaderboard name, its spaces tidied: 3 to 24 ASCII letters, digits, spaces, `_`, `-` or
@@ -672,7 +743,72 @@ pub async fn set_display_name(
         .users_info
         .set_display_name(&nostr_pubkey, display_name.clone())
         .await?;
-    Ok((StatusCode::OK, Json(DisplayNameResponse { display_name })))
+    Ok((
+        StatusCode::OK,
+        Json(DisplayNameResponse {
+            display_name,
+            account: account_badge(&state, &nostr_pubkey).await,
+        }),
+    ))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AvatarPayload {
+    /// Blank or missing clears it.
+    #[serde(default)]
+    pub avatar: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct AvatarResponse {
+    pub avatar: Option<String>,
+    pub account: Option<AccountBadge>,
+}
+
+/// One of the avatars the picker offers (`templates::assets::AVATARS`), or `None` when blank.
+fn checked_avatar(avatar: Option<&str>) -> Result<Option<String>, ApiError> {
+    match avatar.filter(|id| !id.is_empty()) {
+        None => Ok(None),
+        Some(id) if assets::avatar(id).is_some() => Ok(Some(id.to_owned())),
+        Some(_) => Err(ApiError::from(domain::Error::BadRequest(
+            "Pick one of the avatars offered".to_string(),
+        ))),
+    }
+}
+
+/// Saved once the account exists, and never fails the sign-up: the avatar is optional and the
+/// Wallet page can set it again.
+async fn save_signup_avatar(state: &AppState, nostr_pubkey: &str, avatar: Option<String>) {
+    if avatar.is_none() {
+        return;
+    }
+    if let Err(error) = state.users_info.set_avatar(nostr_pubkey, avatar).await {
+        error!("the avatar {nostr_pubkey} picked at sign-up was not saved: {error}");
+    }
+}
+
+/// Set or clear the avatar shown after the player's name. Signed with the account's Nostr key.
+pub async fn set_avatar(
+    State(state): State<Arc<AppState>>,
+    AuthedJson {
+        auth: NostrAuth { pubkey, .. },
+        body,
+    }: AuthedJson<AvatarPayload>,
+) -> Result<impl IntoResponse, ApiError> {
+    let nostr_pubkey = pubkey.to_bech32().unwrap_or_else(|never| match never {});
+    let avatar = checked_avatar(body.avatar.as_deref())?;
+    state
+        .users_info
+        .set_avatar(&nostr_pubkey, avatar.clone())
+        .await?;
+    Ok((
+        StatusCode::OK,
+        Json(AvatarResponse {
+            avatar,
+            account: account_badge(&state, &nostr_pubkey).await,
+        }),
+    ))
 }
 
 #[derive(Deserialize)]

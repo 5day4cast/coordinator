@@ -1,0 +1,60 @@
+/* The avatar picker: a grid of icons, each a radio button. */
+.avatar-picker {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(3.25rem, 1fr));
+  gap: 0.4rem;
+  min-width: 0;
+  margin: 0.5rem 0 0;
+  padding: 0;
+  border: 0;
+}
+
+.avatar-choice {
+  position: relative;
+  display: grid;
+  place-items: center;
+  aspect-ratio: 1;
+  border: 2px solid transparent;
+  border-radius: 6px;
+  background: rgb(255 255 255 / 0.08);
+  cursor: pointer;
+}
+
+.avatar-choice:hover {
+  background: rgb(255 255 255 / 0.16);
+}
+
+.avatar-choice:has(input:checked) {
+  border-color: var(--gold);
+  background: rgb(255 201 60 / 0.18);
+}
+
+.avatar-choice:has(input:focus-visible) {
+  outline: 2px solid var(--gold);
+  outline-offset: 2px;
+}
+
+/* Hidden but still focusable, so arrow keys move through the grid. */
+.avatar-choice input {
+  position: absolute;
+  opacity: 0;
+  pointer-events: none;
+}
+
+.avatar-choice img {
+  width: 2.5rem;
+  height: 2.5rem;
+  object-fit: contain;
+}
+
+.avatar-none {
+  font-size: 0.75rem;
+  font-weight: 600;
+  color: var(--dim);
+}
+
+/* Bulma's .label is a block; a list item keeps the triangle that says it opens. */
+.avatar-field summary {
+  display: list-item;
+  cursor: pointer;
+}

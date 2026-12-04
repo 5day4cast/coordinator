@@ -1,3 +1,4 @@
+mod avatar_picker;
 pub mod feedback;
 pub mod mainnet_signup;
 mod modals;
@@ -5,6 +6,7 @@ mod music;
 mod navbar;
 mod tip;
 
+pub use avatar_picker::avatar_picker;
 pub use modals::{auth_modals, RecoveryHelp};
 pub use music::{music, music_toggle};
 pub use navbar::{github_icon, navbar, network_banner, wordmark};

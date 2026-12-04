@@ -289,6 +289,45 @@ tr.is-own td {
   margin-bottom: 0;
 }
 
+/* The logged-in player's name, then their avatar. A long name shrinks to an ellipsis rather
+   than push Log out off a phone's screen. */
+.site-account,
+.site-account .buttons {
+  min-width: 0;
+}
+
+.account-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  min-width: 0;
+  margin-right: 0.25rem;
+  color: var(--card-ink);
+  font-weight: 600;
+}
+
+.account-badge:hover {
+  color: var(--gold);
+}
+
+.account-name {
+  max-width: 12rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.account-badge picture {
+  flex-shrink: 0;
+}
+
+.account-badge img {
+  display: block;
+  width: 1.75rem;
+  height: 1.75rem;
+  object-fit: contain;
+}
+
 html.site .site-account .button {
   border: 0;
   border-radius: 0;

@@ -85,6 +85,20 @@ impl UserInfo {
             .await
     }
 
+    pub async fn get_avatar_by_pubkey(&self, nostr_pubkey: &str) -> Result<Option<String>, Error> {
+        self.user_store.get_avatar_by_pubkey(nostr_pubkey).await
+    }
+
+    /// Sets the avatar shown after the player's name, or clears it with `None`. The caller
+    /// checks it is one of `templates::assets::AVATARS`.
+    pub async fn set_avatar(
+        &self,
+        nostr_pubkey: &str,
+        avatar: Option<String>,
+    ) -> Result<(), Error> {
+        self.user_store.update_avatar(nostr_pubkey, avatar).await
+    }
+
     pub async fn get_user_by_username(&self, username: &str) -> Result<User, Error> {
         self.user_store.get_user_by_username(username).await
     }

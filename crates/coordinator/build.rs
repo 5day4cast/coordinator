@@ -178,7 +178,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     for asset in &assets {
         let file = format!("{}.{}", asset.stem, asset.extension);
         fs::write(output.join(&file), &asset.bytes)?;
-        let url = url(asset);
+        let url = url(asset.stem, asset.extension, &asset.bytes);
         writeln!(
             generated,
             "pub const {constant}: Asset = Asset {{ url: {url:?}, content_type: {content_type:?}, \
@@ -189,7 +189,11 @@ fn main() -> Result<(), Box<dyn Error>> {
     }
     weatherstar(&manifest, output)?;
 
-    let constants: Vec<_> = assets.iter().map(|asset| asset.constant).collect();
+    let mut constants: Vec<_> = assets
+        .iter()
+        .map(|asset| asset.constant.to_owned())
+        .collect();
+    constants.extend(avatars(&manifest, output, &mut generated)?);
     writeln!(
         generated,
         "pub const ALL: &[Asset] = &[{}];",
@@ -246,15 +250,60 @@ fn weatherstar(manifest: &std::ffi::OsStr, output: &Path) -> Result<(), Box<dyn 
     Ok(())
 }
 
+/// The avatars players pick from (`vendor/avatars`), in the order `order.txt` offers them: each
+/// an animated GIF and its first frame as a PNG, under hashed URLs like every other asset.
+/// Writes `AVATARS` and returns the constants of its files, so `ALL` serves them.
+fn avatars(
+    manifest: &std::ffi::OsStr,
+    output: &Path,
+    generated: &mut String,
+) -> Result<Vec<String>, Box<dyn Error>> {
+    let root = Path::new(manifest).join("../../vendor/avatars");
+    let order = root.join("order.txt");
+    println!("cargo::rerun-if-changed={}", root.display());
+    println!("cargo::rerun-if-changed={}", order.display());
+    let mut constants = Vec::new();
+    let mut list = String::from("pub const AVATARS: &[Avatar] = &[\n");
+    for (index, id) in fs::read_to_string(&order)?
+        .lines()
+        .map(str::trim)
+        .filter(|id| !id.is_empty())
+        .enumerate()
+    {
+        let stem = format!("avatar-{id}");
+        let mut files = Vec::new();
+        for (extension, content_type) in [("gif", "image/gif"), ("png", "image/png")] {
+            let path = root.join(format!("{id}.{extension}"));
+            println!("cargo::rerun-if-changed={}", path.display());
+            let bytes = fs::read(&path)
+                .map_err(|error| format!("avatar {id}: {}: {error}", path.display()))?;
+            let file = format!("{stem}.{extension}");
+            fs::write(output.join(&file), &bytes)?;
+            let constant = format!("AVATAR_{index}_{}", extension.to_ascii_uppercase());
+            writeln!(
+                generated,
+                "pub const {constant}: Asset = Asset {{ url: {url:?}, content_type: {content_type:?}, \
+                 bytes: include_bytes!(concat!(env!(\"OUT_DIR\"), \"/{file}\")) }};",
+                url = url(&stem, extension, &bytes),
+            )?;
+            files.push(constant);
+        }
+        writeln!(
+            list,
+            "    Avatar {{ id: {id:?}, animated: {}, still: {} }},",
+            files[0], files[1]
+        )?;
+        constants.extend(files);
+    }
+    list.push_str("];\n");
+    generated.push_str(&list);
+    Ok(constants)
+}
+
 /// `/assets/<stem>.<first 16 hex digits of its SHA-256>.<extension>`.
-fn url(asset: &Asset) -> String {
-    let digest = hex::encode(Sha256::digest(&asset.bytes));
-    format!(
-        "/assets/{}.{}.{}",
-        asset.stem,
-        &digest[..16],
-        asset.extension
-    )
+fn url(stem: &str, extension: &str, bytes: &[u8]) -> String {
+    let digest = hex::encode(Sha256::digest(bytes));
+    format!("/assets/{stem}.{}.{extension}", &digest[..16])
 }
 
 fn collect(directory: &Path, files: &mut Vec<PathBuf>) -> io::Result<()> {
@@ -365,7 +414,7 @@ fn stylesheet(base: &Path, files: &[PathBuf], fonts: &[Asset]) -> Result<Vec<u8>
     for font in fonts {
         css = css.replace(
             &format!("\"font:{}\"", font.stem),
-            &format!("\"{}\"", url(font)),
+            &format!("\"{}\"", url(font.stem, font.extension, &font.bytes)),
         );
     }
     if let Some(at) = css.find("\"font:") {

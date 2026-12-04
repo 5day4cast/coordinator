@@ -68,6 +68,16 @@ pub fn navbar(network: &str, satchel: Option<&str>, songs: &[String], chat: bool
 
                     // Shown when logged in.
                     div class="buttons is-hidden" id="logoutContainer" {
+                        // The player as others see them, filled in by `showAccount`
+                        // (modals.js). It opens the Wallet page, where both are changed.
+                        a class="account-badge is-hidden" id="accountBadge" href="/payouts"
+                          hx-get="/payouts" hx-target="#main-content" hx-push-url="true" {
+                            span class="account-name" id="accountName" {}
+                            picture class="is-hidden" id="accountAvatar" {
+                                source media="(prefers-reduced-motion: reduce)";
+                                img alt="";
+                            }
+                        }
                         // Signs the player in to Satchel in its own tab (shared/satchel.js).
                         @if let Some(satchel) = satchel {
                             a class="button is-small is-ghost-line" id="openSatchelNavClick"

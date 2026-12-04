@@ -20,6 +20,15 @@ pub struct Asset {
     pub bytes: &'static [u8],
 }
 
+/// An avatar a player may pick (`vendor/avatars`): the animated icon, and its first frame for
+/// players who ask for reduced motion.
+pub struct Avatar {
+    /// What the account stores: the icon's file stem, so it never changes.
+    pub id: &'static str,
+    pub animated: Asset,
+    pub still: Asset,
+}
+
 include!(concat!(env!("OUT_DIR"), "/assets.rs"));
 
 const CACHE_POLICY: &str = "public, max-age=31536000, immutable";
@@ -28,6 +37,11 @@ const CACHE_POLICY: &str = "public, max-age=31536000, immutable";
 pub fn find(file: &str) -> Option<&'static Asset> {
     ALL.iter()
         .find(|asset| asset.url.strip_prefix("/assets/") == Some(file))
+}
+
+/// The avatar an account stores as `id`.
+pub fn avatar(id: &str) -> Option<&'static Avatar> {
+    AVATARS.iter().find(|avatar| avatar.id == id)
 }
 
 pub async fn serve_asset(Path(file): Path<String>, request: HeaderMap) -> Response {
