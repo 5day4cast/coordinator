@@ -3810,6 +3810,13 @@ impl Coordinator {
 
     /// Every competition as the public lists show it, with its queue: without its contract,
     /// signatures or transactions (see [`CompetitionStore::list_competitions`]).
+    pub async fn name_competition(&self, competition_id: Uuid, name: String) -> Result<(), Error> {
+        self.competition_store
+            .set_competition_name(competition_id, name)
+            .await
+            .map_err(Error::from)
+    }
+
     pub async fn list_competitions(&self) -> Result<Vec<Competition>, Error> {
         let mut competitions = self
             .competition_store

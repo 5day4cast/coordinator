@@ -741,8 +741,9 @@ impl CompetitionStore {
                     sqlx::query(
                         "INSERT INTO competitions
                             (id, created_at, event_submission, kind, parent_id, pool_index,
-                             escrow_funds_confirmed_at)
-                         VALUES (?, ?, ?, 'pool', ?, ?, ?)",
+                             escrow_funds_confirmed_at, name)
+                         VALUES (?, ?, ?, 'pool', ?, ?, ?,
+                                 (SELECT name FROM competitions WHERE id = ?))",
                     )
                     .bind(child)
                     .bind(&formed_at)
@@ -750,6 +751,7 @@ impl CompetitionStore {
                     .bind(&parent)
                     .bind(index)
                     .bind(&formed_at)
+                    .bind(&parent)
                     .execute(&mut *tx)
                     .await?;
                     sqlx::query("INSERT INTO automatic_payout_competitions(event_id) VALUES (?)")

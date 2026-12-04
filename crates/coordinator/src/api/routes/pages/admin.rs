@@ -14,7 +14,8 @@ use time::{OffsetDateTime, UtcOffset};
 use uuid::Uuid;
 
 use crate::{
-    api::admin_auth::AdminCsrf,
+    api::{admin_auth::AdminCsrf, routes::name_competition},
+    domain::COMPETITION_NAME_LENGTH,
     infra::{
         admin_weather::{Filters, Window},
         bitcoin::SendOptions,
@@ -233,6 +234,9 @@ pub async fn admin_wallet_outputs_fragment(State(state): State<Arc<AppState>>) -
 pub struct CreateCompetitionForm {
     pub history_days: Option<u32>,
     pub id: Uuid,
+    /// Shown in place of its cities; one is chosen from the stations' region when empty.
+    #[serde(default)]
+    pub name: Option<String>,
     pub signing_date: String,
     pub start_observation_date: String,
     pub end_observation_date: String,
@@ -332,6 +336,24 @@ pub async fn admin_create_competition_handler(
         }
     };
 
+    let name = form
+        .name
+        .as_deref()
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+        .map(str::to_owned);
+    if name
+        .as_ref()
+        .is_some_and(|name| name.chars().count() > COMPETITION_NAME_LENGTH)
+    {
+        return Html(
+            competition_error(&format!(
+                "Keep the name to {COMPETITION_NAME_LENGTH} characters"
+            ))
+            .into_string(),
+        );
+    }
+
     // Validate at least 1 location is selected
     if form.locations.is_empty() {
         return Html(competition_error("At least 1 location must be selected").into_string());
@@ -412,6 +434,7 @@ pub async fn admin_create_competition_handler(
         return match state.coordinator.create_queued_competition(request).await {
             Ok(competition) => {
                 state.leaderboards.warm(&competition);
+                name_competition(&state, &competition, name).await;
                 Html(competition_success(&competition.id).into_string())
             }
             Err(e) => Html(competition_error(&e.to_string()).into_string()),
@@ -463,6 +486,7 @@ pub async fn admin_create_competition_handler(
         Ok(competition) => {
             // Its entry form reads forecasts from the cache; fill it before anyone opens it.
             state.leaderboards.warm(&competition);
+            name_competition(&state, &competition, name).await;
             Html(competition_success(&competition.id).into_string())
         }
         Err(e) => Html(competition_error(&e.to_string()).into_string()),

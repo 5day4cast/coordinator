@@ -16,6 +16,8 @@ mod coordinator;
 mod coordinator_fee;
 mod eligible_payouts;
 mod lease_store;
+mod names;
+pub use names::{competition_name, COMPETITION_NAME_LENGTH};
 mod ledger;
 mod list_api;
 #[cfg(test)]
@@ -1231,6 +1233,9 @@ pub struct Competition {
     /// When every pool a queued competition formed had finished.
     #[serde(default, with = "time::serde::rfc3339::option")]
     pub pools_finished_at: Option<OffsetDateTime>,
+    /// Shown in place of its cities; none for competitions from before names.
+    #[serde(default)]
+    pub name: Option<String>,
     /// A queued competition's settings, entries and pools. Not stored on the row; the
     /// coordinator fills it in for the API.
     #[serde(flatten)]
@@ -1334,6 +1339,8 @@ pub struct ExtendCompetition {
         skip_serializing_if = "Option::is_none"
     )]
     pub pools_finished_at: Option<OffsetDateTime>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
     /// A queued competition's `pool_rules`, `entries`, `max_entries`, `stake_sats` and `pools`.
     #[serde(flatten, skip_serializing_if = "Option::is_none")]
     pub queue: Option<QueueSummary>,
@@ -1392,6 +1399,7 @@ impl From<Competition> for ExtendCompetition {
             pool_index: competition.pool_index,
             pools_formed_at: competition.pools_formed_at,
             pools_finished_at: competition.pools_finished_at,
+            name: competition.name,
             queue: competition.queue,
             kickoff_check: competition.kickoff_check,
             min_players_now: competition.min_players_now,
@@ -1793,6 +1801,7 @@ impl Competition {
             pool_index: None,
             pools_formed_at: None,
             pools_finished_at: None,
+            name: None,
             queue: None,
             kickoff_check: None,
             min_players_now: None,
@@ -2164,6 +2173,7 @@ impl FromRow<'_, SqliteRow> for Competition {
                         })
                 })
                 .transpose()?,
+            name: queued::optional_column::<String>(row, "name")?,
             queue: None,
             kickoff_check: None,
             min_players_now: None,

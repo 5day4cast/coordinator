@@ -1536,7 +1536,8 @@ impl CompetitionStore {
                 competitions.parent_id as parent_id,
                 competitions.pool_index as pool_index,
                 competitions.pools_formed_at as pools_formed_at,
-                competitions.pools_finished_at as pools_finished_at
+                competitions.pools_finished_at as pools_finished_at,
+                competitions.name as name
             FROM competitions
             LEFT JOIN payout_stats ON competitions.id = payout_stats.event_id
             LEFT JOIN entries ON entries.event_id = competitions.id
@@ -1658,6 +1659,7 @@ impl CompetitionStore {
                 competitions.pool_index AS pool_index,
                 competitions.pools_formed_at AS pools_formed_at,
                 competitions.pools_finished_at AS pools_finished_at,
+                competitions.name AS name,
                 competitions.contract_parameters IS NOT NULL AS has_contract
             FROM competitions
             LEFT JOIN entry_counts ON entry_counts.event_id = competitions.id
@@ -1688,6 +1690,23 @@ impl CompetitionStore {
             }
         }
         Ok(competitions)
+    }
+
+    pub async fn set_competition_name(
+        &self,
+        competition_id: Uuid,
+        name: String,
+    ) -> Result<(), DatabaseWriteError> {
+        self.db_connection
+            .execute_write(move |pool| async move {
+                sqlx::query("UPDATE competitions SET name = ? WHERE id = ?")
+                    .bind(name)
+                    .bind(competition_id.to_string())
+                    .execute(&pool)
+                    .await?;
+                Ok(())
+            })
+            .await
     }
 
     pub async fn get_competition(&self, competition_id: Uuid) -> Result<Competition, sqlx::Error> {
@@ -1756,7 +1775,8 @@ impl CompetitionStore {
                 competitions.parent_id as parent_id,
                 competitions.pool_index as pool_index,
                 competitions.pools_formed_at as pools_formed_at,
-                competitions.pools_finished_at as pools_finished_at
+                competitions.pools_finished_at as pools_finished_at,
+                competitions.name as name
             FROM competitions
             LEFT JOIN payout_stats ON competitions.id = payout_stats.event_id
             LEFT JOIN entries ON entries.event_id = competitions.id

@@ -451,6 +451,7 @@ fn competition(id: &str, phase: Phase, start: OffsetDateTime, entries: u64) -> C
         can_enter: phase == Phase::Upcoming,
         number_of_values_per_entry: 6,
         max_entries_per_player: 1,
+        name: Some("Jet Stream Tour".into()),
         locations: vec!["KORD".into(), "KJFK".into()],
         scoring_rules: ScoringRules::Lines,
         metrics: Metric::ALL.to_vec(),

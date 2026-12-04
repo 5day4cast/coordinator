@@ -53,6 +53,8 @@ pub struct CompetitionView {
     pub number_of_values_per_entry: usize,
     /// How many entries one player may make.
     pub max_entries_per_player: u32,
+    /// Shown in place of its cities; none for competitions from before names.
+    pub name: Option<String>,
     pub locations: Vec<String>,
     /// How the oracle scores the picks.
     pub scoring_rules: ScoringRules,
@@ -143,6 +145,7 @@ impl CompetitionView {
             can_enter,
             number_of_values_per_entry: event.number_of_values_per_entry,
             max_entries_per_player: event.max_entries_per_player,
+            name: competition.name.clone(),
             locations: event.locations.clone(),
             scoring_rules: event.scoring_rules(),
             metrics: event.metrics(),
@@ -1251,7 +1254,9 @@ fn featured_card(competition: &CompetitionView, lobby: &Lobby, now: OffsetDateTi
                             " · " (queue.pools.len()) " pools"
                         }
                     }
-                    @if !cities.is_empty() {
+                    @if let Some(name) = &competition.name {
+                        p class="featured-cities" { (name) }
+                    } @else if !cities.is_empty() {
                         p class="featured-cities" { (cities.join(" · ")) }
                     }
                     dl class="featured-facts" {
@@ -1432,7 +1437,9 @@ fn contest_card(competition: &CompetitionView, cities: &[&str], now: OffsetDateT
                         b { (format::competition_duration(competition.start, competition.end)) }
                     }
                 }
-                @if !cities.is_empty() {
+                @if let Some(name) = &competition.name {
+                    span class="card-cities" { (name) }
+                } @else if !cities.is_empty() {
                     span class="card-cities" { (cities.join(" · ")) }
                 }
                 span class="cell-entries" {
@@ -1500,6 +1507,7 @@ pub(crate) mod tests {
             can_enter: phase == Phase::Upcoming,
             number_of_values_per_entry: 9,
             max_entries_per_player: 1,
+            name: None,
             locations: vec!["KPWM".into()],
             scoring_rules: ScoringRules::Fixed,
             metrics: Metric::ALL.to_vec(),
