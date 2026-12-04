@@ -466,33 +466,21 @@ impl UserStore {
         Ok(result == 1)
     }
 
-    /// The name each of `npubs` is known by: its leaderboard name, else its username. An
-    /// account with neither, and an npub with no account, are left out.
+    /// The name this account is known by: its leaderboard name, else its username. `None` for
+    /// an account with neither, and for an npub with no account.
     ///
-    /// One statement rather than two reads per key: with no leaderboard names set, a per-key
-    /// pair of lookups costs twice the round trips for the same answer.
-    pub async fn names_by_pubkey(
-        &self,
-        npubs: &[String],
-    ) -> Result<std::collections::HashMap<String, String>, Error> {
-        if npubs.is_empty() {
-            return Ok(std::collections::HashMap::new());
-        }
-        let placeholders = vec!["?"; npubs.len()].join(",");
-        let mut query = sqlx::query_as::<_, (String, Option<String>, Option<String>)>(&format!(
-            "SELECT nostr_pubkey, display_name, username FROM user
-             WHERE nostr_pubkey IN ({placeholders})"
-        ));
-        for npub in npubs {
-            query = query.bind(npub);
-        }
-        let rows = query.fetch_all(self.db_connection.read()).await?;
-        Ok(rows
-            .into_iter()
-            .filter_map(|(npub, display_name, username)| {
-                display_name.or(username).map(|name| (npub, name))
-            })
-            .collect())
+    /// Both columns in one statement, rather than a lookup each: with no leaderboard name set,
+    /// which is every account until a player picks one, asking separately costs twice the round
+    /// trips for the same answer. The SQL stays a literal, so there is no dynamic statement to
+    /// audit; a caller resolving many keys calls this once per key, bounded by
+    /// `MAX_NAME_LOOKUPS`.
+    pub async fn name_by_pubkey(&self, nostr_pubkey: &str) -> Result<Option<String>, Error> {
+        let row: Option<(Option<String>, Option<String>)> =
+            sqlx::query_as("SELECT display_name, username FROM user WHERE nostr_pubkey = ?")
+                .bind(nostr_pubkey)
+                .fetch_optional(self.db_connection.read())
+                .await?;
+        Ok(row.and_then(|(display_name, username)| display_name.or(username)))
     }
 
     /// Whether another account already shows as `username` through its leaderboard name. The

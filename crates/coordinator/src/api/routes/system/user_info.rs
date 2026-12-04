@@ -616,14 +616,14 @@ pub async fn lookup_player_names(
     // for the purpose does not.
     state.users_info.login(asking).await?;
 
-    let keys = lookup_keys(&body.pubkeys)?;
-    let npubs: Vec<String> = keys.iter().map(|(_, npub)| npub.clone()).collect();
-    let by_npub = state.users_info.names_by_pubkey(&npubs).await?;
-    // Back to the hex the request used, which is what the page's events carry.
-    let names = keys
-        .into_iter()
-        .filter_map(|(hex, npub)| by_npub.get(&npub).map(|name| (hex, name.clone())))
-        .collect();
+    let mut names = HashMap::new();
+    for (hex, npub) in lookup_keys(&body.pubkeys)? {
+        // One read per distinct key, both name columns at once. Keyed by the hex
+        // the request used, which is what the page's events carry.
+        if let Some(name) = state.users_info.name_by_pubkey(&npub).await? {
+            names.insert(hex, name);
+        }
+    }
     Ok((StatusCode::OK, Json(NameLookupResponse { names })))
 }
 

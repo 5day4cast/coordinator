@@ -93,13 +93,10 @@ impl UserInfo {
         self.user_store.username_exists(username).await
     }
 
-    /// The name each of `npubs` is known by: its leaderboard name, else its username. An
-    /// account with neither, and an npub with no account, are left out.
-    pub async fn names_by_pubkey(
-        &self,
-        npubs: &[String],
-    ) -> Result<std::collections::HashMap<String, String>, Error> {
-        self.user_store.names_by_pubkey(npubs).await
+    /// The name this account is known by: its leaderboard name, else its username. `None` for
+    /// an account with neither, and for an npub with no account.
+    pub async fn name_by_pubkey(&self, nostr_pubkey: &str) -> Result<Option<String>, Error> {
+        self.user_store.name_by_pubkey(nostr_pubkey).await
     }
 
     /// Whether another account already shows as `username` through its leaderboard name. A
