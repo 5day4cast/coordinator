@@ -16,9 +16,11 @@ function resetLoginModal() {
     ?.click();
 }
 
-// The avatar checked in the picker whose radios are named `name`, or null for "None".
+// The avatar checked in the picker whose radios are named `name`, or undefined for "None".
+// Undefined drops the field from the JSON, which a rolled-back server that refuses unknown
+// fields would otherwise reject.
 function pickedAvatar(name) {
-  return document.querySelector(`input[name="${name}"]:checked`)?.value || null;
+  return document.querySelector(`input[name="${name}"]:checked`)?.value || undefined;
 }
 
 // The header's name and avatar for the logged-in player, from the server's
