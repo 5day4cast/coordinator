@@ -11,6 +11,7 @@ function initApp() {
   setupSatchel();
   setupFeedback();
   setupMainnetSignup();
+  setupWatch();
 
   const body = document.body;
   // Not on window: it holds the signer once someone logs in.

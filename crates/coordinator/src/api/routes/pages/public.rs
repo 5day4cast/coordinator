@@ -65,6 +65,7 @@ use crate::{
             },
             help::{help_page, help_page_with_terms},
             payouts::payouts_page,
+            watch::watch_page,
         },
     },
 };
@@ -161,6 +162,7 @@ pub(super) fn page(
                 Some(_) => RecoveryHelp::FileAndRelays,
             },
             satchel_url: state.satchel_url.as_deref(),
+            chat_relay: state.chat_relay_url.as_deref(),
             feedback: state.feedback.enabled,
             mainnet_signup: state.mainnet_signup.enabled,
             songs: &songs(state),
@@ -642,6 +644,33 @@ pub async fn payouts_fragment(
         state.satchel_url.as_deref(),
     );
     page(&headers, &state, title, content, Caching::Private)
+}
+
+/// The one room the watch party opens today. It reaches the page as `data-room` and the chat
+/// relay indexes it from each message's `h` tag, so a per-competition room needs no new kind
+/// and no migration: pass `competition:<id>` here instead.
+const WATCH_ROOM: &str = "lobby";
+
+/// The Watch party: players' chat, carried by the chat relay (requires auth; signed-out
+/// visitors get the log-in prompt). The relay holds and serves every message, so this handler
+/// renders the page alone and never connects. Logging in is required because the names above
+/// the messages come from a signed lookup; without one the page could show only npubs.
+pub async fn watch_fragment(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    MaybeAuth(auth): MaybeAuth,
+) -> Response {
+    let title = "Watch party · 5day4cast";
+    if auth.is_none() {
+        return signed_out(&headers, &state, title, "/watch", "the watch party");
+    }
+    page(
+        &headers,
+        &state,
+        title,
+        watch_page(WATCH_ROOM),
+        Caching::Private,
+    )
 }
 
 /// How it works: the rules and scoring the competition pages leave out.

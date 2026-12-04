@@ -3,7 +3,8 @@
 // is shared by the bundle's scripts but not reachable from window: a script
 // injected into the page could not pick up the signer and sign what it likes.
 const session = {
-  // NostrClientWrapper, DlcWallet, LoginCredentials and SignerType.
+  // NostrClientWrapper, DlcWallet, LoginCredentials, SignerType, and the chat
+  // helpers the Watch party uses.
   wasm: null,
   // Signs for the logged-in account.
   nostrClient: null,
@@ -48,6 +49,10 @@ function initWasm() {
           DlcWallet: wasm.DlcWallet,
           LoginCredentials: wasm.LoginCredentials,
           SignerType: wasm.SignerType,
+          // The Watch party checks each relay event and bounds its own input.
+          readChatMessage: wasm.readChatMessage,
+          maxChatMessageChars: wasm.maxChatMessageChars,
+          chatMessageKind: wasm.chatMessageKind,
         };
         session.nostrClient = new wasm.NostrClientWrapper();
       })

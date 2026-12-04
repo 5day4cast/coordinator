@@ -68,6 +68,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         wasm_version: "offline-fixture",
         recovery: coordinator::templates::components::RecoveryHelp::FileAndRelays,
         satchel_url: None,
+        chat_relay: None,
         feedback: false,
         mainnet_signup: true,
         songs: &[],

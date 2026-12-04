@@ -5,7 +5,9 @@ mod types;
 #[cfg(target_arch = "wasm32")]
 mod wasm;
 
-pub use core::NostrClientCore;
+pub use core::{
+    read_chat_message, ChatMessage, NostrClientCore, CHAT_MESSAGE_KIND, MAX_CHAT_MESSAGE_CHARS,
+};
 pub use login::{stretch, LoginError, LoginKeys};
 pub use types::{CustomSigner, SignerType};
 

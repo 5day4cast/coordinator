@@ -9,8 +9,9 @@ use blake2::{
     Blake2bMac,
 };
 use log::{debug, error, info};
-use nostr::{Event, ToBech32};
+use nostr::{Event, PublicKey, ToBech32};
 use serde::{Deserialize, Serialize};
+use std::collections::{BTreeSet, HashMap};
 use std::sync::{Arc, LazyLock};
 
 use crate::{
@@ -528,6 +529,91 @@ fn checked_display_name(name: &str, username: Option<&str>) -> Result<Option<Str
     Ok(Some(name))
 }
 
+/// Most pubkeys one name lookup resolves. The watch party asks only for the
+/// authors of the messages on screen.
+const MAX_NAME_LOOKUPS: usize = 100;
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct NameLookupPayload {
+    /// x-only public keys, 64 lowercase hex digits each, as signed events carry them.
+    pub pubkeys: Vec<String>,
+}
+
+#[derive(Serialize)]
+pub struct NameLookupResponse {
+    /// Each pubkey that has a name, keyed by the hex the request used. A pubkey
+    /// with no name is left out, and the page shows its npub instead.
+    pub names: HashMap<String, String>,
+}
+
+/// Names for the authors of the watch party's chat messages. Signed with an
+/// account's Nostr key, so only a player resolves names.
+///
+/// CAUTION: this returns `display_name`, then the account's login `username`.
+/// Two other places keep a login username private: `checked_display_name`
+/// refuses a leaderboard name that equals it, and `Leaderboards::player_names`
+/// shows a pubkey instead. `/api/v1/users/username/login` takes a username as a
+/// credential, so publishing one names a login target. The owner chose this
+/// order on 3 December 2026. To keep usernames private, delete the
+/// `get_username_by_pubkey` fallback below; the page then shows an npub.
+pub async fn lookup_player_names(
+    State(state): State<Arc<AppState>>,
+    AuthedJson { body, .. }: AuthedJson<NameLookupPayload>,
+) -> Result<impl IntoResponse, ApiError> {
+    let mut names = HashMap::new();
+    for (hex, npub) in lookup_keys(&body.pubkeys)? {
+        let display_name = state
+            .users_info
+            .get_display_name_by_pubkey(&npub)
+            .await
+            .ok()
+            .flatten();
+        let name = match display_name {
+            Some(name) => Some(name),
+            None => state
+                .users_info
+                .get_username_by_pubkey(&npub)
+                .await
+                .ok()
+                .flatten(),
+        };
+        if let Some(name) = name {
+            names.insert(hex, name);
+        }
+    }
+    Ok((StatusCode::OK, Json(NameLookupResponse { names })))
+}
+
+/// The keys a name lookup should resolve, as (hex, `npub`) pairs: each distinct
+/// key once, however often it repeats among the messages on screen, and a key
+/// that is not 64 hex digits of a curve point dropped rather than refused, so
+/// one unreadable author does not cost the page every other name. A request for
+/// more than [`MAX_NAME_LOOKUPS`] keys is refused, so this is not a way to read
+/// the account table in bulk.
+fn lookup_keys(pubkeys: &[String]) -> Result<Vec<(String, String)>, domain::Error> {
+    if pubkeys.len() > MAX_NAME_LOOKUPS {
+        return Err(domain::Error::BadRequest(format!(
+            "Ask for at most {MAX_NAME_LOOKUPS} names at a time"
+        )));
+    }
+    Ok(pubkeys
+        .iter()
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .filter_map(|hex| {
+            let pubkey = PublicKey::from_hex(hex).ok()?;
+            // `from_hex` parses 32 bytes and checks no curve, as the comment in
+            // coordinator-wasm's `nostr/types.rs` records. No account can hold a
+            // key that is not a point, so refuse it here rather than ask the
+            // database for a name it cannot have.
+            pubkey.xonly().ok()?;
+            let npub = pubkey.to_bech32().unwrap_or_else(|never| match never {});
+            Some((hex.clone(), npub))
+        })
+        .collect())
+}
+
 /// Set or clear the name the player shows on leaderboards. Signed with the account's Nostr key.
 pub async fn set_display_name(
     State(state): State<Arc<AppState>>,
@@ -934,6 +1020,62 @@ mod address_check_tests {
         assert!(
             refused.contains("mock-wallet.dev took too long to answer for slow@mock-wallet.dev"),
             "{refused}"
+        );
+    }
+}
+
+#[cfg(test)]
+mod name_lookup_tests {
+    use super::*;
+
+    /// Two valid x-only keys: the curve generator and the point 2G.
+    const ALICE: &str = "79be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798";
+    const BOB: &str = "c6047f9441ed7d6d3045406e95c07cd85c778e4b8cef3ca7abac09b95c709ee5";
+
+    #[test]
+    fn a_repeated_author_is_resolved_once() {
+        let asked = vec![ALICE.to_owned(), BOB.to_owned(), ALICE.to_owned()];
+        let keys = lookup_keys(&asked).unwrap();
+        assert_eq!(keys.len(), 2, "{keys:?}");
+        let hexes: Vec<&str> = keys.iter().map(|(hex, _)| hex.as_str()).collect();
+        assert!(hexes.contains(&ALICE) && hexes.contains(&BOB));
+        // Each key is paired with the npub the account table is keyed by.
+        for (hex, npub) in &keys {
+            assert!(npub.starts_with("npub1"), "{npub}");
+            assert_eq!(
+                npub,
+                &PublicKey::from_hex(hex).unwrap().to_bech32().unwrap()
+            );
+        }
+    }
+
+    #[test]
+    fn an_unreadable_key_costs_the_page_no_other_name() {
+        let asked = vec![
+            "not a key".to_owned(),
+            ALICE.to_owned(),
+            // Right length and valid hex, but not a point on the curve.
+            "f".repeat(64),
+            // An npub, where the events carry hex.
+            "npub1w0rand0m".to_owned(),
+            String::new(),
+        ];
+        let keys = lookup_keys(&asked).unwrap();
+        assert_eq!(
+            keys.iter().map(|(hex, _)| hex.as_str()).collect::<Vec<_>>(),
+            [ALICE]
+        );
+    }
+
+    #[test]
+    fn a_bulk_request_is_refused() {
+        let under = vec![ALICE.to_owned(); MAX_NAME_LOOKUPS];
+        assert!(lookup_keys(&under).is_ok());
+        let over = vec![ALICE.to_owned(); MAX_NAME_LOOKUPS + 1];
+        let error = lookup_keys(&over).unwrap_err();
+        assert!(
+            matches!(&error, domain::Error::BadRequest(message) if message.contains("at most")),
+            "{error:?}"
         );
     }
 }

@@ -1,5 +1,6 @@
 use super::{core::NostrClientCore, stretch, LoginKeys, NostrError, SignerType};
 use ::nostr::{JsonUtil, ToBech32};
+use serde::Serialize;
 use wasm_bindgen::prelude::*;
 use zeroize::{Zeroize, Zeroizing};
 
@@ -86,6 +87,17 @@ impl NostrClientWrapper {
         Ok(self.inner.sign_challenge(challenge).await?.as_json())
     }
 
+    /// Signed event JSON for one watch-party chat message in `room`. The page
+    /// publishes it to the chat relay; this client opens no connection.
+    #[wasm_bindgen(js_name = "signChatMessage")]
+    pub async fn sign_chat_message(&self, room: &str, message: &str) -> Result<String, JsValue> {
+        Ok(self
+            .inner
+            .chat_message_event(room, message)
+            .await?
+            .as_json())
+    }
+
     /// Signed event JSON that signs the player in to another app (the Satchel wallet) by a
     /// form POST to its handoff `url`, suggesting `name` as the username of a new account.
     #[wasm_bindgen(js_name = "signHandoff")]
@@ -135,6 +147,33 @@ impl LoginCredentials {
     pub fn auth_key(&self) -> String {
         self.inner.auth_key_hex()
     }
+}
+
+/// One watch-party chat message from the relay's event JSON, as
+/// `{ id, pubkey, npub, created_at, content }`. It throws when the signature,
+/// the kind or the room does not hold, so the page never shows a message the
+/// named player did not sign, and never shows one from another room.
+#[wasm_bindgen(js_name = "readChatMessage")]
+pub fn read_chat_message(json: &str, room: &str) -> Result<JsValue, JsValue> {
+    let message = super::read_chat_message(json, room)?;
+    // JSON-compatible, so `created_at` arrives as a number and not a BigInt.
+    message
+        .serialize(&serde_wasm_bindgen::Serializer::json_compatible())
+        .map_err(|error| JsValue::from_str(&error.to_string()))
+}
+
+/// The chat message kind, so the page's relay subscription asks for the kind
+/// `readChatMessage` accepts and the two cannot drift apart.
+#[wasm_bindgen(js_name = "chatMessageKind")]
+pub fn chat_message_kind() -> u16 {
+    super::CHAT_MESSAGE_KIND
+}
+
+/// Longest chat message the watch party sends, in characters, so the page counts
+/// down to the same limit the signer enforces.
+#[wasm_bindgen(js_name = "maxChatMessageChars")]
+pub fn max_chat_message_chars() -> usize {
+    super::MAX_CHAT_MESSAGE_CHARS
 }
 
 /// scrypt(password) salted with the username, for `LoginCredentials.fromStretched`.

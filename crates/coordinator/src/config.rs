@@ -1767,6 +1767,13 @@ pub struct UISettings {
     /// mainnet.
     #[serde(default)]
     pub satchel_url: Option<String>,
+    /// Optional chat relay for the watch party, as a `wss://` address such as
+    /// `wss://5day4cast.com/chat-relay`. Pages open it from the browser and publish each
+    /// player's own signed message. Without it the watch party says chat is off. This is a
+    /// relay of its own: chat must never fill the relay holding recovery records, which stops
+    /// storing them at its size cap.
+    #[serde(default)]
+    pub chat_relay_url: Option<String>,
     /// Optional songs for the site's music button, which players' browsers stream from its `url`.
     #[serde(default)]
     pub music: Option<MusicSettings>,
@@ -1808,6 +1815,7 @@ impl Default for UISettings {
             remote_url: String::from("http://127.0.0.1:9990"),
             ui_dir: String::from("./crates/public_ui"),
             satchel_url: None,
+            chat_relay_url: None,
             music: None,
         }
     }
@@ -1819,6 +1827,9 @@ impl UISettings {
     pub fn validate(&self, network: Network) -> Result<(), anyhow::Error> {
         if let Some(music) = &self.music {
             music.validate()?;
+        }
+        if let Some(url) = &self.chat_relay_url {
+            chat_relay_address(url)?;
         }
         let Some(url) = &self.satchel_url else {
             return Ok(());
@@ -1836,6 +1847,41 @@ impl UISettings {
             .as_deref()
             .and_then(|url| satchel_origin(url).ok())
     }
+
+    /// The chat relay as the browser opens it; `None` when none is configured, or it is not
+    /// valid (see [`Self::validate`]).
+    pub fn chat_relay(&self) -> Option<String> {
+        self.chat_relay_url
+            .as_deref()
+            .and_then(|url| chat_relay_address(url).ok())
+    }
+}
+
+/// `url` as the browser opens the chat relay: a `wss://` address, or `ws://` on a loopback host
+/// for local development. It keeps its path, since the relay takes one path on a shared name.
+/// Credentials, a query and a fragment are refused.
+fn chat_relay_address(url: &str) -> Result<String, anyhow::Error> {
+    let parsed = reqwest::Url::parse(url)
+        .map_err(|error| anyhow!("ui_settings.chat_relay_url {url:?} is not a URL: {error}"))?;
+    let loopback = parsed
+        .host_str()
+        .is_some_and(|host| host == "localhost" || host == "127.0.0.1" || host == "[::1]");
+    let secure = parsed.scheme() == "wss" || (parsed.scheme() == "ws" && loopback);
+    if !secure || parsed.host_str().is_none() {
+        anyhow::bail!(
+            "ui_settings.chat_relay_url must be a wss:// address, or ws:// on a loopback host, not {url:?}"
+        );
+    }
+    if !parsed.username().is_empty()
+        || parsed.password().is_some()
+        || parsed.query().is_some()
+        || parsed.fragment().is_some()
+    {
+        anyhow::bail!(
+            "ui_settings.chat_relay_url must carry no credentials, query or fragment: {url:?}"
+        );
+    }
+    Ok(parsed.as_str().trim_end_matches('/').to_owned())
 }
 
 /// `url` as a bare `https://` origin: no credentials, path, query or fragment.
