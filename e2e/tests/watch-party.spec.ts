@@ -1,0 +1,88 @@
+import { test, expect, Page } from "@playwright/test";
+
+// The Watch party, signed in. v2.28.0 shipped this page with /watch missing
+// from AUTH_REQUIRED in shared/htmx_auth.js, so htmx sent the request
+// unsigned, the server answered 401, and HTMX_CONFIG's noSwap for 4xx swapped
+// nothing: the page stayed blank and players read it as their log-in not
+// having taken. Every unit test and both agent reviews passed. Only a browser
+// signed in and opening the tab catches that, which is what this does.
+
+function uniqueUsername(): string {
+  return `watch${Date.now()}${Math.random().toString(36).slice(2, 6)}`;
+}
+
+async function registerWithUsername(
+  page: Page,
+  username: string,
+  password: string,
+): Promise<void> {
+  // The wallet loads on demand (normally when a log-in dialog opens).
+  await page.evaluate(() => window.initWasm());
+
+  await page.locator("#registerNavClick").click();
+  await expect(page.locator("#registerModal")).toHaveClass(/is-active/);
+  await page.locator(".tabs li[data-target='registerUsername']").click();
+
+  await page.locator("#registerUsernameInput").fill(username);
+  await page.locator("#registerPassword").fill(password);
+  await page.locator("#registerPasswordConfirm").fill(password);
+  await page.locator("#registerLightningAddress").fill(`${username}@mock-wallet.dev`);
+  await page.locator("#usernameRegisterStep1Button").click();
+
+  await expect(page.locator("#usernameNsecDisplay")).toHaveValue(/^nsec1/, {
+    timeout: 15000,
+  });
+  await page.locator("#usernameNsecSavedCheckbox").check();
+  await page.locator("#usernameRegisterStep2Button").click();
+
+  await expect(page.locator("#logoutContainer")).toBeVisible({ timeout: 10000 });
+}
+
+test("a signed-in player opening the Watch party gets the page, not a blank one", async ({
+  page,
+}) => {
+  const refused: string[] = [];
+  page.on("response", (response) => {
+    const url = new URL(response.url());
+    if (url.pathname === "/watch" && response.status() === 401) {
+      refused.push(`${response.status()} ${url.pathname}`);
+    }
+  });
+
+  await page.goto("/");
+  const username = uniqueUsername();
+  await registerWithUsername(page, username, "testPassword123!");
+
+  await page.locator("#watchPartyNavClick").click();
+
+  // The page itself, not the log-in prompt the signed-out answer renders.
+  await expect(page.locator("#watch")).toBeVisible({ timeout: 10000 });
+  await expect(page.locator("#watchMessages")).toBeVisible();
+  await expect(page.locator("#watchForm")).toBeVisible();
+  await expect(page.locator(".sign-in-required")).toHaveCount(0);
+
+  // The exact failure of v2.28.0: an unsigned request htmx refuses to swap.
+  expect(refused, "GET /watch answered 401, so htmx swapped nothing").toEqual([]);
+
+  // The room reaches the script, which is what the relay subscription filters on.
+  await expect(page.locator("#watch")).toHaveAttribute("data-room", "lobby");
+});
+
+test("the Watch party tab appears only when a chat relay is configured", async ({ page }) => {
+  await page.goto("/");
+  const configured = await page.evaluate(() => Boolean(document.body.dataset.chatRelay));
+  const tab = page.locator("#watchPartyNavClick");
+  if (configured) {
+    await expect(tab).toHaveCount(1);
+    await expect(page.locator(".site-nav")).toHaveAttribute("data-tabs", "5");
+  } else {
+    await expect(tab).toHaveCount(0);
+    await expect(page.locator(".site-nav")).toHaveAttribute("data-tabs", "4");
+  }
+});
+
+test("a signed-out visitor is asked to log in rather than shown the chat", async ({ page }) => {
+  await page.goto("/watch");
+  await expect(page.locator(".sign-in-required")).toBeVisible({ timeout: 10000 });
+  await expect(page.locator("#watchMessages")).toHaveCount(0);
+});
