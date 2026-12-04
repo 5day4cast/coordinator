@@ -346,6 +346,9 @@ pub struct AppState {
     /// Address of the watch party's chat relay, when one is configured. Pages open it from the
     /// browser; the coordinator itself never connects.
     pub chat_relay_url: Option<String>,
+    /// Relays a Nostr-extension sign-up reads its own profile from, for the name it arrives
+    /// with. Read from the browser; the coordinator itself never connects.
+    pub profile_relays: Vec<String>,
     /// The songs the music button plays, when configured.
     pub music: Option<crate::infra::music::Music>,
     pub network: String,
@@ -983,6 +986,7 @@ pub async fn build_app(
     }
     let satchel_url = config.ui_settings.satchel_origin();
     let chat_relay_url = config.ui_settings.chat_relay();
+    let profile_relays = config.ui_settings.profile_relays();
     let music = match &config.ui_settings.music {
         Some(music) => Some(crate::infra::music::Music::new(Url::parse(&music.url)?)),
         None => None,
@@ -1007,6 +1011,7 @@ pub async fn build_app(
         ark_explorer_url: config.ark_settings.explorer_url.clone().unwrap_or_default(),
         satchel_url,
         chat_relay_url,
+        profile_relays,
         music,
         oracle_url: config.coordinator_settings.oracle_url,
         keymeld_public_url: config
@@ -1297,16 +1302,21 @@ pub fn app(app_state: Arc<AppState>, api: &APISettings) -> Result<Router, anyhow
     // the player's Satchel address and post the Satchel sign-in form, when it is configured.
     // The songs play from their own site.
     let satchel = app_state.satchel_url.as_deref().unwrap_or_default();
-    // The watch party opens the chat relay's WebSocket from the page.
+    // The watch party opens the chat relay's WebSocket from the page, and a
+    // Nostr-extension sign-up reads its own profile from the profile relays.
     let chat_relay = app_state.chat_relay_url.as_deref().unwrap_or_default();
+    let connect: Vec<&str> = [
+        app_state.remote_url.as_str(),
+        app_state.oracle_url.as_str(),
+        app_state.keymeld_public_url.as_deref().unwrap_or_default(),
+        satchel,
+        chat_relay,
+    ]
+    .into_iter()
+    .chain(app_state.profile_relays.iter().map(String::as_str))
+    .collect();
     let public_headers = Arc::new(PublicHeaders::new(
-        &[
-            app_state.remote_url.as_str(),
-            app_state.oracle_url.as_str(),
-            app_state.keymeld_public_url.as_deref().unwrap_or_default(),
-            satchel,
-            chat_relay,
-        ],
+        &connect,
         &[satchel],
         &[app_state
             .music
@@ -3245,6 +3255,7 @@ mod startup_tests {
                         encrypted_bitcoin_private_key: format!("earlier key {i}"),
                         network: "regtest".into(),
                         lightning_address: "player@mock-wallet.dev".into(),
+                        display_name: None,
                     },
                 )
                 .await

@@ -268,6 +268,34 @@ mod tests {
         assert!(!without.contains("wss:"), "{without}");
     }
 
+    /// A Nostr-extension sign-up reads its own profile from the configured relays, so each
+    /// joins connect-src beside the chat relay. A CSP cannot be chosen per player, which is
+    /// why the list is configured rather than taken from the extension.
+    #[test]
+    fn each_profile_relay_joins_connect_src() {
+        let policy = content_security_policy(
+            &[
+                "https://5day4cast.com",
+                "wss://5day4cast.com/chat-relay",
+                "wss://relay.damus.io",
+                "wss://nos.lol/",
+            ],
+            &[],
+            &[],
+        );
+        let expected = [
+            "connect-src 'self'",
+            "https://5day4cast.com",
+            "wss://5day4cast.com",
+            "wss://relay.damus.io",
+            "wss://nos.lol;",
+        ]
+        .join(" ");
+        assert!(policy.contains(&expected), "{policy}");
+        // The chat relay and a profile relay on the same host collapse to one source.
+        assert_eq!(policy.matches("wss://5day4cast.com").count(), 1);
+    }
+
     /// Pages post the Satchel sign-in form and look up the player's Satchel address, so its
     /// origin is allowed for both, and only when it is configured.
     #[test]

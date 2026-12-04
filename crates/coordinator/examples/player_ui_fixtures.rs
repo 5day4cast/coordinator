@@ -405,6 +405,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         satchel_url: None,
         // Set, so the fixtures show the Watch party tab and its five-tab navbar.
         chat_relay: Some("wss://relay.example/chat-relay"),
+        profile_relays: &[],
         feedback: false,
         mainnet_signup: true,
         songs: &["https://songs.example/Song.mp3".to_owned()],

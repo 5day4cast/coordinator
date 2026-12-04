@@ -21,6 +21,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         recovery: RecoveryHelp::FileAndRelays,
         satchel_url: None,
         chat_relay: None,
+        profile_relays: &[],
         feedback: true,
         mainnet_signup: true,
         songs: &[],

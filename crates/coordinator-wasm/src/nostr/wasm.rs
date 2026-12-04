@@ -67,6 +67,13 @@ impl NostrClientWrapper {
             .unwrap_or_else(|never| match never {}))
     }
 
+    /// The signer's public key as 64 hex digits, the form relay filters and signed
+    /// events carry. `getPublicKey` returns the `npub` that pages show.
+    #[wasm_bindgen(js_name = "getPublicKeyHex")]
+    pub async fn get_public_key_hex(&self) -> Result<String, JsValue> {
+        Ok(self.inner.public_key().await?.to_hex())
+    }
+
     /// NIP-98 header. Pass the exact request body string (or null) that will be sent.
     #[wasm_bindgen(js_name = "getAuthHeader")]
     pub async fn get_auth_header(
@@ -160,6 +167,14 @@ pub fn read_chat_message(json: &str, room: &str) -> Result<JsValue, JsValue> {
     message
         .serialize(&serde_wasm_bindgen::Serializer::json_compatible())
         .map_err(|error| JsValue::from_str(&error.to_string()))
+}
+
+/// The name in a kind 0 profile event for `pubkey`, or null when the profile
+/// carries none. It throws when the event's signature, kind or author does not
+/// hold, so a relay cannot name a Nostr-extension sign-up after somebody else.
+#[wasm_bindgen(js_name = "readProfileName")]
+pub fn read_profile_name(json: &str, pubkey: &str) -> Result<Option<String>, JsValue> {
+    Ok(super::read_profile_name(json, pubkey)?)
 }
 
 /// The chat message kind, so the page's relay subscription asks for the kind

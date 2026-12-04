@@ -594,6 +594,7 @@ mod tests {
             encrypted_bitcoin_private_key: "encrypted_key_123".to_string(),
             network: "testnet".to_string(),
             lightning_address: "tester@mock-wallet.dev".to_string(),
+            display_name: None,
         };
 
         let user = store
@@ -624,6 +625,7 @@ mod tests {
             encrypted_bitcoin_private_key: "encrypted_key_123".to_string(),
             network: "testnet".to_string(),
             lightning_address: "tester@mock-wallet.dev".to_string(),
+            display_name: None,
         };
 
         assert!(!store.user_exists("test_pubkey").await.unwrap());
@@ -644,6 +646,7 @@ mod tests {
             encrypted_bitcoin_private_key: "encrypted_key_123".to_string(),
             network: "testnet".to_string(),
             lightning_address: "tester@mock-wallet.dev".to_string(),
+            display_name: None,
         };
 
         store
@@ -655,6 +658,7 @@ mod tests {
             encrypted_bitcoin_private_key: "new_encrypted_key_456".to_string(),
             network: "mainnet".to_string(),
             lightning_address: "tester@mock-wallet.dev".to_string(),
+            display_name: None,
         };
 
         let updated_user = store
@@ -677,6 +681,7 @@ mod tests {
                 encrypted_bitcoin_private_key: format!("key_{}", i),
                 network: "testnet".to_string(),
                 lightning_address: "tester@mock-wallet.dev".to_string(),
+                display_name: None,
             };
             store
                 .register_user(format!("pubkey_{}", i), payload)
@@ -699,11 +704,13 @@ mod tests {
             encrypted_bitcoin_private_key: "testnet_key".to_string(),
             network: "testnet".to_string(),
             lightning_address: "tester@mock-wallet.dev".to_string(),
+            display_name: None,
         };
         let mainnet_payload = RegisterPayload {
             encrypted_bitcoin_private_key: "mainnet_key".to_string(),
             network: "mainnet".to_string(),
             lightning_address: "tester@mock-wallet.dev".to_string(),
+            display_name: None,
         };
 
         store
@@ -733,6 +740,7 @@ mod tests {
                 encrypted_bitcoin_private_key: format!("key_{}", i),
                 network: "testnet".to_string(),
                 lightning_address: "tester@mock-wallet.dev".to_string(),
+                display_name: None,
             };
             store
                 .register_user(format!("pubkey_{}", i), payload)
@@ -752,6 +760,7 @@ mod tests {
                 encrypted_bitcoin_private_key: format!("key_{}", i),
                 network: "testnet".to_string(),
                 lightning_address: "tester@mock-wallet.dev".to_string(),
+                display_name: None,
             };
             store
                 .register_user(format!("pubkey_{}", i), payload)
@@ -799,6 +808,7 @@ mod tests {
             encrypted_bitcoin_private_key: "encrypted_key_123".to_string(),
             network: "testnet".to_string(),
             lightning_address: "tester@mock-wallet.dev".to_string(),
+            display_name: None,
         };
 
         store

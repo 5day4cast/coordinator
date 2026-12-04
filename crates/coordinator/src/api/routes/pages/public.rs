@@ -163,6 +163,7 @@ pub(super) fn page(
             },
             satchel_url: state.satchel_url.as_deref(),
             chat_relay: state.chat_relay_url.as_deref(),
+            profile_relays: &state.profile_relays,
             feedback: state.feedback.enabled,
             mainnet_signup: state.mainnet_signup.enabled,
             songs: &songs(state),

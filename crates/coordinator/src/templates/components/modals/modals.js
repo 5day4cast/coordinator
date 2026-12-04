@@ -801,12 +801,19 @@ class AuthManager {
     const wallet = session.wasm.DlcWallet.create(session.nostrClient, this.network);
     try {
       const payload = await wallet.encryptedBackup();
+      // This account has no username to be known by, so it arrives with the name
+      // its own Nostr profile carries, when the profile relays hold one. A null
+      // leaves it showing as its npub until it picks a leaderboard name.
+      const displayName = await readSignupProfileName(
+        await session.nostrClient.getPublicKeyHex(),
+      );
       const response = await sendWithSignupPow(
         document.getElementById("extensionRegisterButton"),
         (proof) =>
           this.authorizedClient.post(`${this.apiBase}/api/v1/users/register`, {
             ...payload,
             lightning_address: lightningAddress,
+            ...(displayName ? { display_name: displayName } : {}),
             ...proof,
           }),
       );

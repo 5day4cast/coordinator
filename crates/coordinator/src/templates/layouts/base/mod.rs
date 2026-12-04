@@ -45,6 +45,9 @@ pub struct PageConfig<'a> {
     /// Address of the watch party's chat relay, when configured: the navbar shows the Watch
     /// party tab, and `pages/watch.js` opens this relay from the page.
     pub chat_relay: Option<&'a str>,
+    /// Relays a Nostr-extension sign-up reads its own profile from
+    /// (`shared/nostr_profile.js`). Empty reads no profile.
+    pub profile_relays: &'a [String],
     /// The footer links to the feedback form, when it is on.
     pub feedback: bool,
     pub mainnet_signup: bool,
@@ -80,7 +83,8 @@ pub fn base(config: &PageConfig, content: Markup) -> Markup {
             body data-api-base=(config.api_base) data-oracle-base=(config.oracle_base)
                  data-network=(config.network) data-wasm-version=(config.wasm_version)
                  data-login-worker=(LOGIN_WORKER_JS.url) data-satchel-url=[config.satchel_url]
-                 data-chat-relay=[config.chat_relay] {
+                 data-chat-relay=[config.chat_relay]
+                 data-profile-relays=(config.profile_relays.join(" ")) {
                 // Shown while a navigation is loading (see base.css).
                 div class="page-loading" aria-hidden="true" {}
                 // NOAA's satellite loop behind the page; shared/page.js starts it.
@@ -153,6 +157,7 @@ mod tests {
             recovery: RecoveryHelp::FileAndRelays,
             satchel_url,
             chat_relay: None,
+            profile_relays: &[],
             feedback: false,
             mainnet_signup: true,
             songs: &[],
@@ -217,6 +222,7 @@ mod tests {
             recovery: RecoveryHelp::FileAndRelays,
             satchel_url: None,
             chat_relay: None,
+            profile_relays: &[],
             feedback: true,
             mainnet_signup: true,
             songs: &[],

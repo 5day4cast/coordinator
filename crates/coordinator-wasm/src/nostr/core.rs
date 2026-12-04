@@ -1,4 +1,5 @@
 use super::{login::LoginKeys, CustomSigner, NostrError, SignerType};
+use ::nostr::nips::nip01::Metadata;
 use ::nostr::{
     hashes::{sha256::Hash as Sha256Hash, Hash},
     prelude::*,
@@ -187,6 +188,37 @@ pub fn read_chat_message(json: &str, room: &str) -> Result<ChatMessage, NostrErr
         created_at: event.created_at.as_secs(),
         content: content.to_owned(),
     })
+}
+
+/// The name in `json`, a kind 0 profile event, when it holds: a valid signature,
+/// kind 0, and `pubkey` as its author. NIP-24's `display_name` is preferred over
+/// NIP-01's `name`, as clients show it. Returns `None` when the profile carries
+/// neither, and an error when the event does not hold up.
+///
+/// A new Nostr-extension account has no username to be known by, so its own
+/// profile is the only name it arrives with. The author check means a relay
+/// cannot hand the page somebody else's profile for the key signing up.
+pub fn read_profile_name(json: &str, pubkey: &str) -> Result<Option<String>, NostrError> {
+    let author = PublicKey::from_hex(pubkey).map_err(|_| NostrError::InvalidRequest("pubkey"))?;
+    let event = Event::from_json(json).map_err(|_| NostrError::InvalidRequest("profile event"))?;
+    event
+        .verify()
+        .map_err(|_| NostrError::InvalidRequest("profile event signature"))?;
+    if event.kind != Kind::Metadata {
+        return Err(NostrError::InvalidRequest("profile event kind"));
+    }
+    if event.pubkey != author {
+        return Err(NostrError::InvalidRequest("profile event author"));
+    }
+    let metadata: Metadata =
+        serde_json::from_str(&event.content).map_err(|_| NostrError::InvalidRequest("profile"))?;
+    let name = metadata
+        .display_name
+        .into_iter()
+        .chain(metadata.name)
+        .map(|name| name.trim().to_owned())
+        .find(|name| !name.is_empty());
+    Ok(name)
 }
 
 /// A room name the chat relay can index: lowercase ASCII, digits, `:`, `-` and
@@ -449,6 +481,83 @@ mod tests {
         for json in ["", "{}", "not json", r#"{"kind":9}"#] {
             assert!(read_chat_message(json, "lobby").is_err(), "{json:?}");
         }
+    }
+
+    fn profile(secret: u8, content: &str) -> (String, String) {
+        let keys = Keys::parse(&format!("{:064x}", secret)).unwrap();
+        let event = EventBuilder::new(Kind::Metadata, content)
+            .sign_with_keys(&keys)
+            .unwrap();
+        (event.as_json(), keys.public_key().to_hex())
+    }
+
+    #[test]
+    fn a_profile_name_prefers_display_name_over_name() {
+        let (json, pubkey) = profile(
+            7,
+            r#"{"name":"stormy","display_name":"Storm Chaser","about":"hi"}"#,
+        );
+        assert_eq!(
+            read_profile_name(&json, &pubkey).unwrap(),
+            Some("Storm Chaser".to_owned())
+        );
+    }
+
+    #[test]
+    fn a_profile_falls_back_to_name_and_then_to_nothing() {
+        let (json, pubkey) = profile(8, r#"{"name":"stormy"}"#);
+        assert_eq!(
+            read_profile_name(&json, &pubkey).unwrap(),
+            Some("stormy".to_owned())
+        );
+        // An empty or blank entry counts as absent, as does a profile with neither.
+        for content in [
+            r#"{"name":"","display_name":""}"#,
+            r#"{"display_name":"   ","name":"\t"}"#,
+            r#"{"about":"no name here"}"#,
+            "{}",
+        ] {
+            let (json, pubkey) = profile(8, content);
+            assert_eq!(
+                read_profile_name(&json, &pubkey).unwrap(),
+                None,
+                "{content}"
+            );
+        }
+    }
+
+    #[test]
+    fn another_keys_profile_is_refused() {
+        let (json, _) = profile(9, r#"{"display_name":"Somebody Else"}"#);
+        let stranger = Keys::parse(&format!("{:064x}", 10)).unwrap().public_key();
+        assert!(read_profile_name(&json, &stranger.to_hex()).is_err());
+    }
+
+    #[test]
+    fn a_tampered_or_wrong_kind_profile_is_refused() {
+        let (json, pubkey) = profile(11, r#"{"display_name":"Storm Chaser"}"#);
+        let mut tampered: serde_json::Value = serde_json::from_str(&json).unwrap();
+        tampered["content"] = serde_json::Value::String(r#"{"display_name":"Admin"}"#.to_owned());
+        assert!(read_profile_name(&tampered.to_string(), &pubkey).is_err());
+
+        // A note, not a profile.
+        let keys = Keys::parse(&format!("{:064x}", 11)).unwrap();
+        let note = EventBuilder::new(Kind::TextNote, r#"{"display_name":"Storm"}"#)
+            .sign_with_keys(&keys)
+            .unwrap();
+        assert!(read_profile_name(&note.as_json(), &pubkey).is_err());
+    }
+
+    #[test]
+    fn malformed_profiles_and_pubkeys_are_refused() {
+        let (json, pubkey) = profile(12, r#"{"display_name":"Storm Chaser"}"#);
+        // Content that is not an object at all.
+        let (bad_content, bad_pubkey) = profile(12, "not json");
+        assert!(read_profile_name(&bad_content, &bad_pubkey).is_err());
+        for broken in ["", "{}", "not json"] {
+            assert!(read_profile_name(broken, &pubkey).is_err(), "{broken}");
+        }
+        assert!(read_profile_name(&json, "not a pubkey").is_err());
     }
 
     #[test]

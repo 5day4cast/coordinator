@@ -53,6 +53,8 @@ function initWasm() {
           readChatMessage: wasm.readChatMessage,
           maxChatMessageChars: wasm.maxChatMessageChars,
           chatMessageKind: wasm.chatMessageKind,
+          // A Nostr-extension sign-up's own profile name (shared/nostr_profile.js).
+          readProfileName: wasm.readProfileName,
         };
         session.nostrClient = new wasm.NostrClientWrapper();
       })

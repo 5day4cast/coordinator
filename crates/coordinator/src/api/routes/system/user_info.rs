@@ -135,6 +135,13 @@ pub struct RegisterPayload {
     pub network: String,
     /// LUD-16 address winnings are paid to.
     pub lightning_address: String,
+    /// The name this account's own Nostr profile carries, read by the page from
+    /// `ui_settings.profile_relays` (`shared/nostr_profile.js`). A Nostr-extension
+    /// account has no username to be known by, so this is the name it arrives
+    /// with. Best effort: a name this site cannot accept, or one another account
+    /// already holds, is dropped and never fails the sign-up.
+    #[serde(default)]
+    pub display_name: Option<String>,
 }
 
 /// What a Nostr-extension sign-up sends: the account and its proof of work.
@@ -248,12 +255,30 @@ pub async fn register(
     debug!("registering user: {}", pubkey);
     spend_signup_pow(&state, &pow).await?;
     let address = checked_lightning_address(&state, &body.lightning_address).await?;
+    // The profile name the page read, when this site can accept its shape. An
+    // unusable one is dropped here rather than refused, so a sign-up never fails
+    // over a name the player did not type.
+    let profile_name = body
+        .display_name
+        .as_deref()
+        .and_then(|name| checked_display_name(name).ok())
+        .flatten();
     let body = RegisterPayload {
         lightning_address: address.to_string(),
+        display_name: None,
         ..body
     };
-    match state.users_info.register(pubkey, body).await {
-        Ok(user_info) => Ok((StatusCode::CREATED, Json(user_info))),
+    match state.users_info.register(pubkey.clone(), body).await {
+        Ok(user_info) => {
+            // After the account exists, so a name another player already holds
+            // leaves a working account rather than failing the sign-up.
+            if let Some(name) = profile_name {
+                if let Err(error) = state.users_info.set_display_name(&pubkey, Some(name)).await {
+                    debug!("the profile name of {pubkey} was not taken up: {error}");
+                }
+            }
+            Ok((StatusCode::CREATED, Json(user_info)))
+        }
         Err(e) => {
             error!("failed to register: {}", e);
             Err(ApiError::from(e))
