@@ -29,6 +29,8 @@ const watchChat = {
   seen: new Set(),
   // Pubkey hex to the name shown, or null when the coordinator knows none.
   names: new Map(),
+  // Pubkey hex to the avatar's { animated, still } images, for authors who picked one.
+  avatars: new Map(),
   // Pubkeys seen whose name has not been looked up yet.
   unresolved: new Set(),
   lookingUp: false,
@@ -72,6 +74,22 @@ function watchShortNpub(npub) {
 function watchNameFor(message) {
   const name = watchChat.names.get(message.pubkey);
   return name || watchShortNpub(message.npub);
+}
+
+// The author's avatar, shown after their name as the header shows the player's
+// own. The still frame stands in for players who ask for reduced motion.
+function watchAvatar(avatar) {
+  const picture = document.createElement("picture");
+  picture.className = "watch-avatar";
+  const still = document.createElement("source");
+  still.media = "(prefers-reduced-motion: reduce)";
+  still.srcset = avatar.still;
+  const image = document.createElement("img");
+  image.src = avatar.animated;
+  // The name beside it already says who this is.
+  image.alt = "";
+  picture.append(still, image);
+  return picture;
 }
 
 // Oldest first. The relay's first answer holds the newest messages in no
@@ -120,7 +138,10 @@ function watchShow(message) {
 
   const head = document.createElement("div");
   head.className = "watch-head";
-  head.append(who, when);
+  head.append(who);
+  const avatar = watchChat.avatars.get(message.pubkey);
+  if (avatar) head.append(watchAvatar(avatar));
+  head.append(when);
   item.append(head, said);
   watchPlace(list, item, message.created_at);
 
@@ -132,7 +153,7 @@ function watchShow(message) {
   if (atBottom) list.scrollTop = list.scrollHeight;
 }
 
-// Every name on screen, once the coordinator answers.
+// Every name and avatar on screen, once the coordinator answers.
 function watchRenameAll() {
   const elements = watchElements();
   if (!elements?.list) return;
@@ -140,6 +161,10 @@ function watchRenameAll() {
     const name = watchChat.names.get(item.dataset.pubkey);
     const who = item.querySelector(".watch-who");
     if (name && who) who.textContent = name;
+    const avatar = watchChat.avatars.get(item.dataset.pubkey);
+    if (avatar && who && !item.querySelector(".watch-avatar")) {
+      who.after(watchAvatar(avatar));
+    }
   }
 }
 
@@ -164,11 +189,12 @@ async function watchResolveNames() {
       `${document.body.dataset.apiBase}/api/v1/users/names`,
       { pubkeys: asking },
     );
-    const { names } = await response.json();
+    const { names, avatars } = await response.json();
     for (const pubkey of asking) {
       // A pubkey the coordinator knows no name for is remembered as such, so it
       // is not asked for again.
       watchChat.names.set(pubkey, names?.[pubkey] ?? null);
+      if (avatars?.[pubkey]) watchChat.avatars.set(pubkey, avatars[pubkey]);
       watchChat.unresolved.delete(pubkey);
     }
     resolved = true;
@@ -424,10 +450,249 @@ function watchStop() {
   watchChat.sent.clear();
 }
 
+// The room around the chat: up to four WeatherStar 4000+ monitors, this site's own copy
+// (vendor/ws4kp, served from /weatherstar/), each tuned to a city and a channel. How many
+// show, the scan lines, whether the chat shows and each tuning are kept in this browser.
+
+const ROOM_KEY = "watch-room";
+
+// Every WeatherStar screen. A monitor's address names each one on or off, since an unnamed one
+// falls back to what WeatherStar last saved in this browser, which every frame of it shares.
+const ROOM_DISPLAYS = [
+  "hazards",
+  "current-weather",
+  "latest-observations",
+  "hourly",
+  "hourly-graph",
+  "travel",
+  "regional-forecast",
+  "local-forecast",
+  "extended-forecast",
+  "almanac",
+  "climate",
+  "spc-outlook",
+  "radar",
+  "future-radar",
+];
+
+// What a monitor can show: the screens it loops through. Radar, the severe weather outlook and
+// climate fetch from sites WeatherStar's CSP does not allow (api/public_headers.rs).
+const ROOM_CHANNELS = {
+  full: {
+    label: "Full forecast",
+    displays: [
+      "hazards",
+      "current-weather",
+      "latest-observations",
+      "hourly-graph",
+      "local-forecast",
+      "extended-forecast",
+      "regional-forecast",
+      "almanac",
+    ],
+  },
+  current: { label: "Current conditions", displays: ["current-weather", "latest-observations"] },
+  extended: { label: "Extended forecast", displays: ["local-forecast", "extended-forecast"] },
+  // The graph draws from the hourly screen's data, so it needs that screen on too.
+  hourly: { label: "Hourly forecast", displays: ["hourly", "hourly-graph"] },
+  regional: { label: "Regional and travel", displays: ["regional-forecast", "travel"] },
+};
+
+// Each monitor's channel until the player tunes it.
+const ROOM_DEFAULT_CHANNELS = ["full", "current", "extended", "hourly"];
+
+// A double tap is two taps this close together, in milliseconds.
+const ROOM_DOUBLE_TAP_MS = 350;
+// How long a tap shows a monitor's fullscreen button, in milliseconds.
+const ROOM_CONTROLS_MS = 3_000;
+
+// Rooms already wired, as htmx swaps a new one in on each visit.
+const roomsWired = new WeakSet();
+
+// The saved setup, with any city or channel no longer offered set back to the default: a city
+// leaves the tuners when its competitions end.
+function roomLoad(cities) {
+  let saved = {};
+  try {
+    saved = JSON.parse(localStorage.getItem(ROOM_KEY)) ?? {};
+  } catch (_) {
+    // Nothing saved, or storage is off.
+  }
+  return {
+    screens: [1, 2, 4].includes(saved.screens) ? saved.screens : 1,
+    scanLines: saved.scanLines === true,
+    chat: saved.chat !== false,
+    monitors: ROOM_DEFAULT_CHANNELS.map((channel, index) => {
+      const monitor = saved.monitors?.[index];
+      return {
+        city: cities.includes(monitor?.city) ? monitor.city : cities[index % cities.length],
+        channel: Object.hasOwn(ROOM_CHANNELS, monitor?.channel ?? "") ? monitor.channel : channel,
+      };
+    }),
+  };
+}
+
+function roomSave(state) {
+  try {
+    localStorage.setItem(ROOM_KEY, JSON.stringify(state));
+  } catch (_) {
+    // Storage is off, so the setup lasts this visit only.
+  }
+}
+
+// WeatherStar in kiosk mode at a 4:3 picture, for the city `place` (a tuner option) and the
+// screens of `channel`.
+function roomWeatherstarUrl(place, channel, scanLines) {
+  const shown = ROOM_CHANNELS[channel].displays;
+  const query = new URLSearchParams({
+    kiosk: "true",
+    viewMode: "standard",
+    units: "us",
+    scanLines: String(scanLines),
+  });
+  for (const display of ROOM_DISPLAYS) query.set(display, String(shown.includes(display)));
+  query.set(
+    "latLon",
+    JSON.stringify({ lat: Number(place.dataset.lat), lon: Number(place.dataset.lon) }),
+  );
+  return `/weatherstar/?${query}`;
+}
+
+function roomRenderMonitor(monitor, tuned, shown, scanLines) {
+  monitor.hidden = !shown;
+  const city = monitor.querySelector("select[name=city]");
+  city.value = tuned.city;
+  monitor.querySelector("select[name=channel]").value = tuned.channel;
+  monitor.querySelector(".plate-city").textContent = tuned.city;
+  monitor.querySelector(".plate-channel").textContent = ROOM_CHANNELS[tuned.channel].label;
+  // A monitor that is off unloads, rather than play unseen.
+  const frame = monitor.querySelector("iframe");
+  const src = shown
+    ? roomWeatherstarUrl(city.selectedOptions[0], tuned.channel, scanLines)
+    : "about:blank";
+  if (frame.dataset.src !== src) {
+    frame.dataset.src = src;
+    frame.src = src;
+  }
+}
+
+function roomRender(room, state) {
+  room.querySelector(".wall").dataset.screens = String(state.screens);
+  room.classList.toggle("hide-chat", !state.chat);
+  for (const button of room.querySelectorAll("[data-set-screens]")) {
+    const pressed = Number(button.dataset.setScreens) === state.screens;
+    button.setAttribute("aria-pressed", String(pressed));
+  }
+  room.querySelector("#roomScanLines").checked = state.scanLines;
+  room.querySelector("#roomChatShow").hidden = state.chat;
+  // One screen's own plate carries its fullscreen button instead.
+  room.querySelector("#roomFullscreen").hidden = state.screens === 1;
+  room.querySelectorAll(".monitor").forEach((monitor, index) => {
+    roomRenderMonitor(monitor, state.monitors[index], index < state.screens, state.scanLines);
+  });
+}
+
+function roomShowFullscreen(room, on) {
+  room.classList.toggle("is-fullscreen", on);
+  for (const label of room.querySelectorAll(".fullscreen-label")) {
+    label.textContent = on ? "Exit fullscreen" : "Fullscreen";
+  }
+}
+
+// iPhones cannot put a page element fullscreen, so there the class alone fills the window.
+function roomToggleFullscreen(room) {
+  const on = !room.classList.contains("is-fullscreen");
+  roomShowFullscreen(room, on);
+  if (!document.fullscreenEnabled) return;
+  if (on) room.requestFullscreen().catch(() => {});
+  else if (document.fullscreenElement) document.exitFullscreen();
+}
+
+function roomWireMonitor(room, monitor, index, state, update) {
+  const channel = monitor.querySelector("select[name=channel]");
+  for (const [id, { label }] of Object.entries(ROOM_CHANNELS)) {
+    channel.append(new Option(label, id));
+  }
+  const city = monitor.querySelector("select[name=city]");
+  const tuner = monitor.querySelector(".tuner");
+  const tune = monitor.querySelector(".tune");
+  const showTuner = (open) => {
+    tuner.hidden = !open;
+    tune.setAttribute("aria-expanded", String(open));
+  };
+  tune.addEventListener("click", () => showTuner(tuner.hidden));
+  tuner.addEventListener("submit", (event) => {
+    event.preventDefault();
+    state.monitors[index] = { city: city.value, channel: channel.value };
+    showTuner(false);
+    update();
+  });
+
+  // A tap shows the fullscreen button for a moment, since a touch screen has no hover, and a
+  // double tap or double click goes in or out of fullscreen. Taps are timed here because
+  // iPhones do not reliably send dblclick.
+  let hideControls = null;
+  let lastTap = 0;
+  monitor.querySelector(".screen-tap").addEventListener("click", (event) => {
+    if (event.timeStamp - lastTap < ROOM_DOUBLE_TAP_MS) {
+      lastTap = 0;
+      roomToggleFullscreen(room);
+      return;
+    }
+    lastTap = event.timeStamp;
+    monitor.classList.add("show-controls");
+    clearTimeout(hideControls);
+    hideControls = setTimeout(() => monitor.classList.remove("show-controls"), ROOM_CONTROLS_MS);
+  });
+}
+
+function setupWatchRoom(room) {
+  if (roomsWired.has(room)) return;
+  roomsWired.add(room);
+  const cities = [...room.querySelector(".monitor select[name=city]").options].map(
+    (option) => option.value,
+  );
+  const state = roomLoad(cities);
+  const update = () => {
+    roomSave(state);
+    roomRender(room, state);
+  };
+
+  room.querySelectorAll(".monitor").forEach((monitor, index) => {
+    roomWireMonitor(room, monitor, index, state, update);
+  });
+  for (const button of room.querySelectorAll("[data-set-screens]")) {
+    button.addEventListener("click", () => {
+      state.screens = Number(button.dataset.setScreens);
+      update();
+    });
+  }
+  room.querySelector("#roomScanLines").addEventListener("change", (event) => {
+    state.scanLines = event.target.checked;
+    update();
+  });
+  for (const [id, shown] of [
+    ["roomChatHide", false],
+    ["roomChatShow", true],
+  ]) {
+    room.querySelector(`#${id}`).addEventListener("click", () => {
+      state.chat = shown;
+      update();
+    });
+  }
+  for (const button of room.querySelectorAll("[data-fullscreen]")) {
+    button.addEventListener("click", () => roomToggleFullscreen(room));
+  }
+  roomRender(room, state);
+}
+
 // htmx processes the page itself at start and every swapped-in element after,
-// so the chat starts when the Watch party arrives and stops when it leaves.
+// so the room and chat start when the Watch party arrives and the chat stops
+// when it leaves.
 function setupWatch() {
   const begin = () => {
+    const room = document.getElementById("watchRoom");
+    if (room) setupWatchRoom(room);
     const root = document.getElementById("watch");
     if (root && !watchChat.live) watchStart(root);
     // Already live and the page came back: htmx swapped in a new form, so wire
@@ -444,6 +709,11 @@ function setupWatch() {
     if (!root && watchChat.live) watchStop();
   };
   document.addEventListener("htmx:after:process", begin);
+  // Leaving fullscreen with Esc or the browser's own control, not the room's buttons.
+  document.addEventListener("fullscreenchange", () => {
+    const room = document.getElementById("watchRoom");
+    if (room && !document.fullscreenElement) roomShowFullscreen(room, false);
+  });
   // Logging in or out changes whether there is a signer to sign with
   // (components/modals/modals.js announces both).
   for (const event of ["fw:login", "fw:logout"]) {

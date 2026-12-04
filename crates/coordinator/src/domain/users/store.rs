@@ -509,21 +509,29 @@ impl UserStore {
         Ok(result == 1)
     }
 
-    /// The name this account is known by: its leaderboard name, else its username. `None` for
-    /// an account with neither, and for an npub with no account.
+    /// The name this account is known by, its leaderboard name else its username, and the
+    /// avatar shown after it. Each is `None` when the account has none, and both for an npub
+    /// with no account.
     ///
-    /// Both columns in one statement, rather than a lookup each: with no leaderboard name set,
-    /// which is every account until a player picks one, asking separately costs twice the round
+    /// All three columns in one statement, rather than a lookup each: with no leaderboard name
+    /// set, which is every account until a player picks one, asking separately costs more round
     /// trips for the same answer. The SQL stays a literal, so there is no dynamic statement to
     /// audit; a caller resolving many keys calls this once per key, bounded by
     /// `MAX_NAME_LOOKUPS`.
-    pub async fn name_by_pubkey(&self, nostr_pubkey: &str) -> Result<Option<String>, Error> {
-        let row: Option<(Option<String>, Option<String>)> =
-            sqlx::query_as("SELECT display_name, username FROM user WHERE nostr_pubkey = ?")
-                .bind(nostr_pubkey)
-                .fetch_optional(self.db_connection.read())
-                .await?;
-        Ok(row.and_then(|(display_name, username)| display_name.or(username)))
+    pub async fn name_and_avatar_by_pubkey(
+        &self,
+        nostr_pubkey: &str,
+    ) -> Result<(Option<String>, Option<String>), Error> {
+        let row: Option<(Option<String>, Option<String>, Option<String>)> = sqlx::query_as(
+            "SELECT display_name, username, avatar FROM user WHERE nostr_pubkey = ?",
+        )
+        .bind(nostr_pubkey)
+        .fetch_optional(self.db_connection.read())
+        .await?;
+        Ok(match row {
+            Some((display_name, username, avatar)) => (display_name.or(username), avatar),
+            None => (None, None),
+        })
     }
 
     /// Whether another account already shows as `username` through its leaderboard name. The
@@ -921,5 +929,42 @@ mod tests {
         let store = create_store(pool);
 
         store.ping().await.unwrap();
+    }
+
+    #[sqlx::test(migrations = "./migrations/users")]
+    async fn chat_reads_a_players_name_and_avatar_together(pool: SqlitePool) {
+        let store = create_store(pool);
+        let payload = RegisterPayload {
+            encrypted_bitcoin_private_key: "encrypted_key_123".to_string(),
+            network: "testnet".to_string(),
+            lightning_address: "tester@mock-wallet.dev".to_string(),
+            display_name: None,
+        };
+        store
+            .register_user("npub_named".to_string(), payload)
+            .await
+            .unwrap();
+        store
+            .update_display_name("npub_named", Some("Lake Effect".into()))
+            .await
+            .unwrap();
+        let named = || store.name_and_avatar_by_pubkey("npub_named");
+
+        assert_eq!(named().await.unwrap(), (Some("Lake Effect".into()), None));
+        store
+            .update_avatar("npub_named", Some("ccef-cc-snow".into()))
+            .await
+            .unwrap();
+        assert_eq!(
+            named().await.unwrap(),
+            (Some("Lake Effect".into()), Some("ccef-cc-snow".into()))
+        );
+        assert_eq!(
+            store
+                .name_and_avatar_by_pubkey("npub_unknown")
+                .await
+                .unwrap(),
+            (None, None)
+        );
     }
 }

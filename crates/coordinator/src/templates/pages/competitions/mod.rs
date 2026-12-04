@@ -919,15 +919,15 @@ impl Lobby {
 }
 
 /// WeatherStar 4000+ (`vendor/ws4kp`) in widescreen kiosk mode with its Current Conditions and
-/// Regional Forecast, opening on the first region its `scripts/custom.js` tours. Current
+/// Regional Forecast, touring the regions its `scripts/custom.js` lists (`tour=true`). Current
 /// Conditions also feeds the crawl along the bottom, which stays blank without it. Every screen is
 /// named on or off, since an unnamed one falls back to what the visitor's browser last saved.
 /// With its alerts screen off, WeatherStar 8.2.3 throws a few errors as it starts; the forecast
 /// plays regardless.
 const WEATHERSTAR_TOUR: &str = concat!(
-    "/weatherstar/?kiosk=true&viewMode=wide-enhanced&regional-forecast=true&hazards=false",
-    "&current-weather=true&latest-observations=false&hourly=false",
-    "&hourly-graph=false&travel=false&local-forecast=false&extended-forecast=false",
+    "/weatherstar/?kiosk=true&tour=true&viewMode=wide-enhanced",
+    "&regional-forecast=true&hazards=false&current-weather=true&latest-observations=false",
+    "&hourly=false&hourly-graph=false&travel=false&local-forecast=false&extended-forecast=false",
     "&almanac=false&spc-outlook=false&climate=false&radar=false&future-radar=false",
     "&latLon=%7B%22lat%22%3A41.9%2C%22lon%22%3A-87.6%7D",
 );
@@ -1066,7 +1066,7 @@ fn cancelled_toggle(sections: &Sections, options: &ListOptions) -> Markup {
 /// link. A queued competition stands for its pools, which its page links: a pool whose
 /// competition is listed isn't, and a queue split into pools is listed where its least advanced
 /// pool is, since it has no lifecycle of its own after the split.
-fn listed(competitions: &[CompetitionView]) -> Vec<CompetitionView> {
+pub(crate) fn listed(competitions: &[CompetitionView]) -> Vec<CompetitionView> {
     fn pools_of<'a>(
         competitions: &'a [CompetitionView],
         parent: &'a str,
