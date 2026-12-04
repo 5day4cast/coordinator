@@ -57,7 +57,8 @@ use crate::{
         layouts::base::{base, PageConfig},
         pages::{
             competitions::{
-                featured_id, lobby_page, shown_ids, CompetitionView, ListOptions, Lobby, Tab,
+                featured_id, listed, lobby_page, shown_ids, CompetitionView, ListOptions, Lobby,
+                Tab,
             },
             entries::{
                 entries_page, older_entries, sign_in_required, EntryRow, PaidRow, UnpaidRow,
@@ -65,7 +66,7 @@ use crate::{
             },
             help::{help_page, help_page_with_terms},
             payouts::payouts_page,
-            watch::watch_page,
+            watch::{watch_page, TuningCity, TuningGroup},
         },
     },
 };
@@ -669,9 +670,10 @@ pub async fn watch_fragment(
     // Nostr-extension account has neither and shows as an npub to everyone in the
     // room, so the page offers it the way to pick a name.
     let npub = npub(&pubkey);
-    let (display_name, username) = tokio::join!(
+    let (display_name, username, cities) = tokio::join!(
         state.users_info.get_display_name_by_pubkey(&npub),
         state.users_info.get_username_by_pubkey(&npub),
+        watch_cities(&state),
     );
     let named = |result: Result<Option<String>, _>| {
         result
@@ -685,9 +687,66 @@ pub async fn watch_fragment(
         &headers,
         &state,
         title,
-        watch_page(WATCH_ROOM, has_name),
+        watch_page(WATCH_ROOM, has_name, &cities),
         Caching::Private,
     )
+}
+
+/// The cities the Watch party's monitors tune to, when the oracle's stations are cached in time.
+async fn watch_cities(state: &AppState) -> Vec<TuningGroup> {
+    let now = now();
+    let (competitions, stations) = tokio::join!(
+        state.coordinator.list_competitions(),
+        state.leaderboards.stations(FIRST_READ_WAIT),
+    );
+    let competitions: Vec<CompetitionView> = match competitions {
+        Ok(competitions) => competitions
+            .iter()
+            .map(|competition| CompetitionView::new(competition, now))
+            .collect(),
+        Err(error) => {
+            warn!("the watch party could not list the competitions: {error}");
+            vec![]
+        }
+    };
+    let stations = stations_by_id(stations.value().map(Vec::as_slice).unwrap_or_default());
+    tuning_groups(&competitions, &stations)
+}
+
+/// The stations of each listed competition taking entries or being played, by competition. One
+/// with no name is labelled by its cities, as the lobby shows it.
+fn tuning_groups(competitions: &[CompetitionView], stations: &StationsById) -> Vec<TuningGroup> {
+    listed(competitions)
+        .into_iter()
+        .filter(|competition| {
+            matches!(
+                competition.phase,
+                Phase::Upcoming | Phase::Live | Phase::AwaitingResult
+            )
+        })
+        .filter_map(|competition| {
+            let cities: Vec<TuningCity> = competition
+                .locations
+                .iter()
+                .filter_map(|id| {
+                    let station = stations.get(id)?;
+                    Some(TuningCity {
+                        name: city_name(&station_name(stations, id)?),
+                        lat: station.latitude,
+                        lon: station.longitude,
+                    })
+                })
+                .collect();
+            if cities.is_empty() {
+                return None;
+            }
+            let label = competition.name.unwrap_or_else(|| {
+                let names: Vec<&str> = cities.iter().map(|city| city.name.as_str()).collect();
+                names.join(" · ")
+            });
+            Some(TuningGroup { label, cities })
+        })
+        .collect()
 }
 
 /// How it works: the rules and scoring the competition pages leave out.
@@ -1530,6 +1589,45 @@ mod account_page_tests {
 mod tests {
     use super::*;
     use crate::domain::leaderboard::{LeaderboardRow, Player, Standing};
+
+    #[test]
+    fn the_watch_party_tunes_to_the_cities_of_competitions_still_running() {
+        use crate::{infra::oracle_weather::Station, templates::pages::competitions::tests::view};
+        let station = |id: &str, name: &str, latitude, longitude| Station {
+            station_id: id.into(),
+            station_name: name.into(),
+            state: "NY".into(),
+            iata_id: String::new(),
+            elevation_m: None,
+            latitude,
+            longitude,
+        };
+        let stations = stations_by_id(&[
+            station("KBUF", "Buffalo/Greater Buffalo Intl", 42.94, -78.73),
+            station("KSYR", "Syracuse/Hancock Intl", 43.11, -76.10),
+        ]);
+        let mut named = view("a", Phase::Live, -5);
+        named.name = Some("Lake Effect".into());
+        // The oracle doesn't list KXXX, so it is left out.
+        named.locations = vec!["KBUF".into(), "KXXX".into()];
+        let mut unnamed = view("b", Phase::Upcoming, 60);
+        unnamed.locations = vec!["KBUF".into(), "KSYR".into()];
+        let mut scored = view("c", Phase::Scored, -60);
+        scored.name = Some("Over".into());
+        scored.locations = vec!["KSYR".into()];
+
+        let groups = tuning_groups(&[named, unnamed, scored], &stations);
+        let labels: Vec<&str> = groups.iter().map(|group| group.label.as_str()).collect();
+        assert_eq!(labels, ["Lake Effect", "Buffalo, NY · Syracuse, NY"]);
+        assert_eq!(
+            groups[0].cities,
+            [TuningCity {
+                name: "Buffalo, NY".into(),
+                lat: 42.94,
+                lon: -78.73,
+            }]
+        );
+    }
 
     #[test]
     fn owner_tags_are_stable_and_short() {

@@ -1,11 +1,5 @@
 /* The Watch party page: the room's messages in a scrolling column, with the box that sends
    one below it. */
-.watch-lead {
-  max-width: 48rem;
-  margin-bottom: 1.5rem;
-  color: var(--dim);
-}
-
 .watch-page .watch-card {
   display: grid;
   gap: 0.75rem;
@@ -56,6 +50,18 @@
   color: var(--stripe-a);
   /* A long name never pushes the time off the row. */
   overflow-wrap: anywhere;
+}
+
+.watch-avatar {
+  flex: none;
+  align-self: center;
+}
+
+.watch-avatar img {
+  display: block;
+  width: 1.5rem;
+  height: 1.5rem;
+  object-fit: contain;
 }
 
 .watch-when {
@@ -117,4 +123,516 @@ html.site .watch-input {
 .watch-said {
   max-height: 9rem;
   overflow-y: auto;
+}
+
+/* The room: its controls, the monitor wall and the chat. It is also what goes fullscreen. */
+#watchRoom {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 22rem;
+  grid-template-areas:
+    "bar bar"
+    "wall chat";
+  gap: 1rem;
+  align-items: start;
+}
+
+@media (max-width: 1023px) {
+  #watchRoom {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-areas: "bar" "wall" "chat";
+  }
+}
+
+.room-bar {
+  grid-area: bar;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem 1.25rem;
+  padding: 0.5rem 0.75rem;
+  background: var(--slab);
+  color: var(--card-ink);
+}
+
+.room-bar .bar-label {
+  margin-right: 0.35rem;
+  font-size: 0.8rem;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--stripe-a);
+}
+
+.segmented {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+}
+
+.segmented button,
+.bar-toggle,
+.room-bar .bar-button {
+  min-width: 2.1rem;
+  padding: 0.2rem 0.6rem;
+  border: 0;
+  background: var(--night);
+  color: var(--card-ink);
+  font-family: var(--font-display);
+  font-style: italic;
+  font-weight: 700;
+  cursor: pointer;
+  transform: skewX(-10deg);
+}
+
+.segmented button[aria-pressed="true"] {
+  background: var(--stripe-a);
+  color: #1b1b1b;
+}
+
+.room-bar .bar-actions {
+  display: inline-flex;
+  gap: 0.5rem;
+  margin-left: auto;
+}
+
+.room-bar .bar-button {
+  background: var(--stripe-b);
+  color: #1b1b1b;
+}
+
+.switch {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  cursor: pointer;
+}
+
+.switch input {
+  accent-color: var(--stripe-a);
+}
+
+/* The monitor wall: one, two side by side, or four in a square. */
+.wall {
+  --cols: 1;
+  --rows: 1;
+  grid-area: wall;
+  display: grid;
+  grid-template-columns: repeat(var(--cols), minmax(0, 1fr));
+  gap: 1rem;
+}
+
+.wall[data-screens="2"] {
+  --cols: 2;
+}
+
+.wall[data-screens="4"] {
+  --cols: 2;
+  --rows: 2;
+}
+
+/* A phone stacks the monitors so each stays big enough to read, and fits the bar on two
+   lines. */
+@media (max-width: 640px) {
+  .wall {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .room-bar {
+    gap: 0.5rem 0.6rem;
+  }
+}
+
+.monitor {
+  position: relative;
+  container-type: inline-size;
+  display: grid;
+  gap: 0.45rem;
+  margin: 0;
+}
+
+.monitor[hidden] {
+  display: none;
+}
+
+.screen {
+  position: relative;
+  aspect-ratio: 4 / 3;
+  overflow: hidden;
+  background: #000;
+}
+
+.screen iframe {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  border: 0;
+}
+
+.plate {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  min-width: 0;
+  padding: 0.3rem 0.6rem;
+  background: var(--slab);
+  color: var(--card-ink);
+  font-size: 0.85rem;
+}
+
+.plate-ch {
+  flex: none;
+  font-family: var(--font-display);
+  font-weight: 700;
+  color: var(--sats);
+}
+
+.plate-city {
+  overflow: hidden;
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.plate-channel {
+  overflow: hidden;
+  color: var(--stripe-a);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.tune,
+.plate-fullscreen {
+  flex: none;
+  padding: 0.1rem 0.7rem;
+  border: 0;
+  background: var(--stripe-a);
+  color: #1b1b1b;
+  font-family: var(--font-display);
+  font-style: italic;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  cursor: pointer;
+  transform: skewX(-10deg);
+  box-shadow: 0 2px 0 rgba(0, 0, 0, 0.35);
+}
+
+.tune {
+  margin-left: auto;
+}
+
+.tune::after {
+  content: " \25BE";
+}
+
+.tune:hover,
+.plate-fullscreen:hover {
+  filter: brightness(1.12);
+}
+
+.tune[aria-expanded="true"] {
+  background: var(--card-ink);
+}
+
+/* With one screen, its fullscreen button sits beside Tune. */
+.plate-fullscreen {
+  display: none;
+  align-items: center;
+  gap: 0.35rem;
+  background: var(--stripe-b);
+}
+
+.wall[data-screens="1"] .plate-fullscreen {
+  display: inline-flex;
+}
+
+.fs-icon {
+  width: 1.1em;
+  height: 1.1em;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2.5;
+}
+
+.icon-exit,
+#watchRoom.is-fullscreen .icon-enter {
+  display: none;
+}
+
+#watchRoom.is-fullscreen .icon-exit {
+  display: inline;
+}
+
+/* Each screen's corner fullscreen button shows on hover, or for a moment after a tap. */
+.screen-fullscreen {
+  position: absolute;
+  right: 0.5rem;
+  bottom: 0.5rem;
+  z-index: 2;
+  display: grid;
+  place-items: center;
+  width: 2.4rem;
+  height: 2.4rem;
+  padding: 0;
+  border: 0;
+  border-radius: 0.3rem;
+  background: rgba(5, 7, 15, 0.75);
+  color: #fff;
+  font-size: 1.3rem;
+  cursor: pointer;
+  opacity: 0;
+  visibility: hidden;
+  transition: opacity 0.15s, visibility 0.15s;
+}
+
+.screen-fullscreen:hover {
+  background: var(--stripe-b);
+  color: #1b1b1b;
+}
+
+.monitor.show-controls .screen-fullscreen {
+  opacity: 1;
+  visibility: visible;
+}
+
+@media (hover: hover) {
+  .screen:hover .screen-fullscreen {
+    opacity: 1;
+    visibility: visible;
+  }
+}
+
+/* WeatherStar runs as a kiosk, so taps and clicks go to this cover instead. It turns off double
+   tap zoom so a double tap reaches the page. */
+.screen-tap {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  touch-action: manipulation;
+}
+
+@media (hover: none) {
+  .screen-fullscreen {
+    width: 2.8rem;
+    height: 2.8rem;
+  }
+}
+
+/* The tuner opens over the picture, like a channel guide. */
+.tuner {
+  position: absolute;
+  inset: 2.6rem 0.5rem auto auto;
+  width: min(16rem, calc(100% - 1rem));
+  z-index: 3;
+  display: grid;
+  gap: 0.6rem;
+  padding: 0.9rem;
+  background: rgba(16, 24, 64, 0.94);
+  color: var(--card-ink);
+  border: 2px solid var(--stripe-a);
+}
+
+.tuner[hidden] {
+  display: none;
+}
+
+.tuner label {
+  display: grid;
+  gap: 0.2rem;
+  font-size: 0.8rem;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  color: var(--stripe-a);
+}
+
+.tuner select {
+  padding: 0.35rem;
+  font-size: 0.95rem;
+}
+
+.tuner button {
+  justify-self: end;
+  padding: 0.25rem 1rem;
+  border: 0;
+  background: var(--stripe-a);
+  color: #1b1b1b;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+/* One monitor fits the screen's height, so the whole set shows at once. */
+.wall[data-screens="1"] .monitor {
+  justify-self: center;
+  width: 100%;
+  max-width: calc((100vh - 7rem) * 4 / 3);
+}
+
+/* A small monitor's plate shows only the fullscreen icon, then drops what it is showing, then
+   its city. */
+@container (max-width: 18rem) {
+  .plate-channel {
+    display: none;
+  }
+}
+
+@container (max-width: 30rem) {
+  .plate-fullscreen .fullscreen-label {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+}
+
+@container (max-width: 11rem) {
+  .plate-city {
+    display: none;
+  }
+}
+
+/* The chat column, with its Hide button at the top. */
+#watchRoom .chat {
+  grid-area: chat;
+}
+
+.chat-head {
+  display: flex;
+  align-items: start;
+  gap: 0.5rem;
+}
+
+.chat-head .bar-toggle {
+  margin-left: auto;
+}
+
+/* Side by side, the chat runs as tall as the wall without setting the wall's height. */
+@media (min-width: 1024px) {
+  #watchRoom .chat {
+    display: flex;
+    flex-direction: column;
+    align-self: stretch;
+    min-height: 22rem;
+    contain: size;
+  }
+
+  #watchRoom .watch-messages {
+    flex: 1;
+    height: auto;
+    min-height: 0;
+  }
+}
+
+/* Fullscreen fills the window. iPhones cannot put a page element fullscreen, so there the
+   class does it alone. */
+#watchRoom.is-fullscreen {
+  position: fixed;
+  inset: 0;
+  z-index: 40;
+  grid-template-rows: auto minmax(0, 1fr);
+  height: 100dvh;
+  padding: 1rem;
+  overflow: hidden;
+  background: #05070f;
+}
+
+body:has(#watchRoom.is-fullscreen) {
+  overflow: hidden;
+}
+
+/* The wall measures itself, so the monitors fit whatever room the bar and chat leave. */
+#watchRoom.is-fullscreen .wall {
+  container-type: size;
+  grid-template-columns: repeat(var(--cols), auto);
+  align-content: center;
+  justify-content: center;
+  height: 100%;
+}
+
+#watchRoom.is-fullscreen .monitor {
+  width: min(
+    calc((100cqw - (var(--cols) - 1) * 1rem) / var(--cols)),
+    calc(((100cqh - (var(--rows) - 1) * 1rem) / var(--rows) - 2.6rem) * 4 / 3)
+  );
+}
+
+#watchRoom.is-fullscreen .chat {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+}
+
+#watchRoom.is-fullscreen .watch-messages {
+  flex: 1;
+  height: auto;
+  min-height: 0;
+}
+
+/* On a phone or tablet the fullscreen chat drops its title and sends from one line, so more
+   of the room shows. */
+@media (max-width: 1023px) {
+  #watchRoom.is-fullscreen .chat {
+    gap: 0.5rem;
+    padding: 0.6rem;
+  }
+
+  #watchRoom.is-fullscreen .chat .striped-title {
+    display: none;
+  }
+
+  #watchRoom.is-fullscreen .watch-form {
+    grid-template-columns: minmax(0, 1fr) auto;
+    align-items: center;
+  }
+
+  #watchRoom.is-fullscreen .watch-input {
+    height: 2.6rem;
+    min-height: 0;
+    resize: none;
+  }
+}
+
+/* A narrow screen held upright puts the chat under the monitors, and turned sideways beside
+   them. Upright, the monitors take the width they need and the chat gets the rest. */
+@media (max-width: 1023px) and (orientation: portrait) {
+  #watchRoom.is-fullscreen:not(.hide-chat) {
+    grid-template-rows: auto auto minmax(0, 1fr);
+  }
+
+  #watchRoom.is-fullscreen:not(.hide-chat) .wall {
+    container-type: inline-size;
+    height: auto;
+  }
+
+  #watchRoom.is-fullscreen:not(.hide-chat) .monitor {
+    width: min(
+      calc((100cqw - (var(--cols) - 1) * 1rem) / var(--cols)),
+      calc(((60dvh - (var(--rows) - 1) * 1rem) / var(--rows) - 2.6rem) * 4 / 3)
+    );
+  }
+}
+
+@media (max-width: 1023px) and (orientation: landscape) {
+  #watchRoom.is-fullscreen {
+    grid-template-columns: minmax(0, 1fr) 15rem;
+    grid-template-areas:
+      "bar bar"
+      "wall chat";
+  }
+}
+
+/* After the fullscreen rules, so hiding the chat wins there too. */
+#watchRoom.hide-chat {
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-areas: "bar" "wall";
+}
+
+#watchRoom.is-fullscreen.hide-chat {
+  grid-template-rows: auto minmax(0, 1fr);
+}
+
+#watchRoom.hide-chat .chat {
+  display: none;
 }

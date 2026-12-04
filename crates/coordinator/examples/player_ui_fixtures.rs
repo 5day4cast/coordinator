@@ -398,7 +398,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         ("leaderboard", PreEscaped(board_page)),
         ("picks", html! { (PreEscaped(scores)) (dialog) }),
         ("entries", entries),
-        ("watch", watch_page("lobby", false)),
+        ("watch", watch_page("lobby", false, &[])),
     ];
     let config = PageConfig {
         title: "Offline player UI QA",

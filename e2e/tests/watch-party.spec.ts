@@ -68,6 +68,41 @@ test("a signed-in player opening the Watch party gets the page, not a blank one"
   await expect(page.locator("#watch")).toHaveAttribute("data-room", "lobby");
 });
 
+test("the Watch party's monitors tune, multiply and keep the player's setup", async ({ page }) => {
+  await page.goto("/");
+  await registerWithUsername(page, uniqueUsername(), "testPassword123!");
+  await page.locator("#watchPartyNavClick").click();
+
+  const monitors = page.locator("#watchRoom .monitor");
+  const first = monitors.first();
+  // One WeatherStar to start, this site's own, in kiosk mode for a city the tuner offers.
+  await expect(monitors.filter({ visible: true })).toHaveCount(1);
+  const city = await first.locator("select[name=city]").inputValue();
+  await expect(first.locator(".plate-city")).toHaveText(city);
+  await expect(first.locator("iframe")).toHaveAttribute("src", /^\/weatherstar\/\?kiosk=true&/);
+  await expect(first.locator("iframe")).toHaveAttribute("src", /scanLines=false/);
+
+  await first.locator(".tune").click();
+  await first.locator("select[name=channel]").selectOption("hourly");
+  await first.getByRole("button", { name: "Tune in" }).click();
+  await expect(first.locator(".plate-channel")).toHaveText("Hourly forecast");
+  await expect(first.locator("iframe")).toHaveAttribute("src", /hourly-graph=true&travel=false/);
+
+  await page.locator("[data-set-screens='4']").click();
+  await expect(monitors.filter({ visible: true })).toHaveCount(4);
+  await page.locator("#roomChatHide").click();
+  await expect(page.locator("#watchRoom .chat")).toBeHidden();
+  await expect(page.locator("#roomChatShow")).toBeVisible();
+
+  // The setup outlasts leaving the room.
+  await page.locator("#allCompetitionsNavClick").click();
+  await expect(page.locator("#watchRoom")).toHaveCount(0);
+  await page.locator("#watchPartyNavClick").click();
+  await expect(monitors.filter({ visible: true })).toHaveCount(4, { timeout: 10000 });
+  await expect(first.locator(".plate-channel")).toHaveText("Hourly forecast");
+  await expect(page.locator("#watchRoom .chat")).toBeHidden();
+});
+
 test("the Watch party tab appears only when a chat relay is configured", async ({ page }) => {
   await page.goto("/");
   const configured = await page.evaluate(() => Boolean(document.body.dataset.chatRelay));

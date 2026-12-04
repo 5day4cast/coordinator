@@ -135,26 +135,25 @@ pub struct AvatarImages {
 /// account can't be read, which never fails the request it rides on: the header just stays
 /// without it.
 async fn account_badge(state: &AppState, npub: &str) -> Option<AccountBadge> {
-    let (name, avatar) = tokio::join!(
-        state.users_info.name_by_pubkey(npub),
-        state.users_info.get_avatar_by_pubkey(npub),
-    );
-    let (name, avatar) = match (name, avatar) {
-        (Ok(name), Ok(avatar)) => (name, avatar),
-        (Err(error), _) | (_, Err(error)) => {
+    let (name, avatar) = match state.users_info.name_and_avatar_by_pubkey(npub).await {
+        Ok(found) => found,
+        Err(error) => {
             error!("the header's name and avatar for {npub} were not read: {error}");
             return None;
         }
     };
     Some(AccountBadge {
         name: name.unwrap_or_else(|| short_npub(npub)),
-        avatar: avatar
-            .as_deref()
-            .and_then(assets::avatar)
-            .map(|avatar| AvatarImages {
-                animated: avatar.animated.url,
-                still: avatar.still.url,
-            }),
+        avatar: avatar_images(avatar.as_deref()),
+    })
+}
+
+/// The images for the avatar an account stores as `id`. `None` for none, and for an id no
+/// longer among `assets::AVATARS`.
+fn avatar_images(id: Option<&str>) -> Option<AvatarImages> {
+    id.and_then(assets::avatar).map(|avatar| AvatarImages {
+        animated: avatar.animated.url,
+        still: avatar.still.url,
     })
 }
 
@@ -655,9 +654,11 @@ pub struct NameLookupResponse {
     /// Each pubkey that has a name, keyed by the hex the request used. A pubkey
     /// with no name is left out, and the page shows its npub instead.
     pub names: HashMap<String, String>,
+    /// Each pubkey that picked an avatar, keyed the same way. The page shows it after the name.
+    pub avatars: HashMap<String, AvatarImages>,
 }
 
-/// Names for the authors of the watch party's chat messages, so a reader
+/// Names and avatars for the authors of the watch party's chat messages, so a reader
 /// recognizes who they are playing against.
 ///
 /// The name is the leaderboard name the player chose, else their username. The
@@ -688,14 +689,19 @@ pub async fn lookup_player_names(
     state.users_info.login(asking).await?;
 
     let mut names = HashMap::new();
+    let mut avatars = HashMap::new();
     for (hex, npub) in lookup_keys(&body.pubkeys)? {
-        // One read per distinct key, both name columns at once. Keyed by the hex
+        // One read per distinct key, the name and avatar at once. Keyed by the hex
         // the request used, which is what the page's events carry.
-        if let Some(name) = state.users_info.name_by_pubkey(&npub).await? {
+        let (name, avatar) = state.users_info.name_and_avatar_by_pubkey(&npub).await?;
+        if let Some(avatar) = avatar_images(avatar.as_deref()) {
+            avatars.insert(hex.clone(), avatar);
+        }
+        if let Some(name) = name {
             names.insert(hex, name);
         }
     }
-    Ok((StatusCode::OK, Json(NameLookupResponse { names })))
+    Ok((StatusCode::OK, Json(NameLookupResponse { names, avatars })))
 }
 
 /// The keys a name lookup should resolve, as (hex, `npub`) pairs: each distinct
