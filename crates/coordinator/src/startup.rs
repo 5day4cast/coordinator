@@ -17,13 +17,14 @@ use crate::{
         get_contract_parameters, get_entries, get_estimated_fee_rates, get_next_address,
         get_outputs, get_paid_tickets, get_ticket_refund, get_ticket_status, get_unpaid_tickets,
         health, hourly_forecast_fragment, leaderboard_fragment, leaderboard_rows_fragment, login,
-        login_username, not_found, operator_approve_owed_winner_sweep, operator_competition,
-        operator_competitions, operator_delete_competition, operator_owed_winners,
-        operator_payout_holds, operator_release_payout_hold, operator_settle_owed_winner,
-        operator_write_off_refunds, payouts_fragment, public_page_handler, register,
-        register_ticket, register_username, request_competition_ticket, send_to_address,
-        set_display_name, set_lightning_address, signup_pow_challenge, submit_final_signatures,
-        submit_public_nonces, submit_ticket_payout, ticket_status_fragment,
+        login_username, lookup_player_names, not_found, operator_approve_owed_winner_sweep,
+        operator_competition, operator_competitions, operator_delete_competition,
+        operator_owed_winners, operator_payout_holds, operator_release_payout_hold,
+        operator_settle_owed_winner, operator_write_off_refunds, payouts_fragment,
+        public_page_handler, register, register_ticket, register_username,
+        request_competition_ticket, send_to_address, set_display_name, set_lightning_address,
+        signup_pow_challenge, submit_final_signatures, submit_public_nonces, submit_ticket_payout,
+        ticket_status_fragment,
     },
     config::Settings,
     domain::{
@@ -342,6 +343,12 @@ pub struct AppState {
     pub ark_explorer_url: String,
     /// Origin of the Satchel test-network wallet pages offer, when one is configured.
     pub satchel_url: Option<String>,
+    /// Address of the watch party's chat relay, when one is configured. Pages open it from the
+    /// browser; the coordinator itself never connects.
+    pub chat_relay_url: Option<String>,
+    /// Relays a Nostr-extension sign-up reads its own profile from, for the name it arrives
+    /// with. Read from the browser; the coordinator itself never connects.
+    pub profile_relays: Vec<String>,
     /// The songs the music button plays, when configured.
     pub music: Option<crate::infra::music::Music>,
     pub network: String,
@@ -978,6 +985,8 @@ pub async fn build_app(
         );
     }
     let satchel_url = config.ui_settings.satchel_origin();
+    let chat_relay_url = config.ui_settings.chat_relay();
+    let profile_relays = config.ui_settings.profile_relays();
     let music = match &config.ui_settings.music {
         Some(music) => Some(crate::infra::music::Music::new(Url::parse(&music.url)?)),
         None => None,
@@ -1001,6 +1010,8 @@ pub async fn build_app(
             .unwrap_or_default(),
         ark_explorer_url: config.ark_settings.explorer_url.clone().unwrap_or_default(),
         satchel_url,
+        chat_relay_url,
+        profile_relays,
         music,
         oracle_url: config.coordinator_settings.oracle_url,
         keymeld_public_url: config
@@ -1090,6 +1101,7 @@ pub fn app(app_state: Arc<AppState>, api: &APISettings) -> Result<Router, anyhow
         .route("/username/register", post(register_username))
         .route("/lightning-address", post(set_lightning_address))
         .route("/display-name", post(set_display_name))
+        .route("/names", post(lookup_player_names))
         .route("/username/login", post(login_username))
         .route("/username/change-password", post(change_password))
         .route("/username/forgot-password", post(forgot_password_challenge))
@@ -1156,6 +1168,7 @@ pub fn app(app_state: Arc<AppState>, api: &APISettings) -> Result<Router, anyhow
             get(crate::api::routes::own_entry_detail_fragment),
         )
         .route("/payouts", get(payouts_fragment))
+        .route("/watch", get(crate::api::routes::watch_fragment))
         .route("/help", get(crate::api::routes::help_fragment));
 
     let api_routes = Router::new()
@@ -1289,13 +1302,21 @@ pub fn app(app_state: Arc<AppState>, api: &APISettings) -> Result<Router, anyhow
     // the player's Satchel address and post the Satchel sign-in form, when it is configured.
     // The songs play from their own site.
     let satchel = app_state.satchel_url.as_deref().unwrap_or_default();
+    // The watch party opens the chat relay's WebSocket from the page, and a
+    // Nostr-extension sign-up reads its own profile from the profile relays.
+    let chat_relay = app_state.chat_relay_url.as_deref().unwrap_or_default();
+    let connect: Vec<&str> = [
+        app_state.remote_url.as_str(),
+        app_state.oracle_url.as_str(),
+        app_state.keymeld_public_url.as_deref().unwrap_or_default(),
+        satchel,
+        chat_relay,
+    ]
+    .into_iter()
+    .chain(app_state.profile_relays.iter().map(String::as_str))
+    .collect();
     let public_headers = Arc::new(PublicHeaders::new(
-        &[
-            app_state.remote_url.as_str(),
-            app_state.oracle_url.as_str(),
-            app_state.keymeld_public_url.as_deref().unwrap_or_default(),
-            satchel,
-        ],
+        &connect,
         &[satchel],
         &[app_state
             .music
@@ -1886,7 +1907,14 @@ mod startup_tests {
         Arc::get_mut(&mut test.state).unwrap().keymeld_public_url =
             Some("https://keymeld.example.net/enclaves".into());
         let public = test.public();
-        for path in ["/", "/competitions", "/entries", "/payouts", "/help"] {
+        for path in [
+            "/",
+            "/competitions",
+            "/entries",
+            "/payouts",
+            "/watch",
+            "/help",
+        ] {
             for (kind, headers) in [
                 ("page", &[][..]),
                 ("fragment", &[("hx-request", "true")][..]),
@@ -1894,7 +1922,7 @@ mod startup_tests {
             ] {
                 let (status, response_headers, body) =
                     send(&public, request("GET", path, headers, "")).await;
-                let account = path == "/entries" || path == "/payouts";
+                let account = path == "/entries" || path == "/payouts" || path == "/watch";
                 assert_eq!(
                     status,
                     if account && kind == "fragment" {
@@ -3227,6 +3255,7 @@ mod startup_tests {
                         encrypted_bitcoin_private_key: format!("earlier key {i}"),
                         network: "regtest".into(),
                         lightning_address: "player@mock-wallet.dev".into(),
+                        display_name: None,
                     },
                 )
                 .await

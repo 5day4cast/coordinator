@@ -1767,6 +1767,23 @@ pub struct UISettings {
     /// mainnet.
     #[serde(default)]
     pub satchel_url: Option<String>,
+    /// Optional chat relay for the watch party, as a `wss://` address such as
+    /// `wss://5day4cast.com/chat-relay`. Pages open it from the browser and publish each
+    /// player's own signed message. Without it the watch party says chat is off. This is a
+    /// relay of its own: chat must never fill the relay holding recovery records, which stops
+    /// storing them at its size cap.
+    #[serde(default)]
+    pub chat_relay_url: Option<String>,
+    /// Relays a Nostr-extension sign-up's own profile (kind 0) is read from, so the player
+    /// arrives with the name their other Nostr clients show. A username sign-up needs none: its
+    /// username is the name it is known by. Empty reads no profile, and such an account shows
+    /// as its npub until it sets a leaderboard name.
+    ///
+    /// These must be public relays that carry profiles. This site's own relays do not: the
+    /// recovery relay stores kinds 5 and 30078, and the chat relay kinds 5 and 9. Each is added
+    /// to the pages' `connect-src`, so keep the list short.
+    #[serde(default)]
+    pub profile_relays: Vec<String>,
     /// Optional songs for the site's music button, which players' browsers stream from its `url`.
     #[serde(default)]
     pub music: Option<MusicSettings>,
@@ -1808,6 +1825,8 @@ impl Default for UISettings {
             remote_url: String::from("http://127.0.0.1:9990"),
             ui_dir: String::from("./crates/public_ui"),
             satchel_url: None,
+            chat_relay_url: None,
+            profile_relays: Vec::new(),
             music: None,
         }
     }
@@ -1819,6 +1838,12 @@ impl UISettings {
     pub fn validate(&self, network: Network) -> Result<(), anyhow::Error> {
         if let Some(music) = &self.music {
             music.validate()?;
+        }
+        if let Some(url) = &self.chat_relay_url {
+            chat_relay_address(url)?;
+        }
+        for url in &self.profile_relays {
+            relay_address("ui_settings.profile_relays", url)?;
         }
         let Some(url) = &self.satchel_url else {
             return Ok(());
@@ -1836,6 +1861,53 @@ impl UISettings {
             .as_deref()
             .and_then(|url| satchel_origin(url).ok())
     }
+
+    /// The chat relay as the browser opens it; `None` when none is configured, or it is not
+    /// valid (see [`Self::validate`]).
+    pub fn chat_relay(&self) -> Option<String> {
+        self.chat_relay_url
+            .as_deref()
+            .and_then(|url| chat_relay_address(url).ok())
+    }
+
+    /// The relays a sign-up's profile is read from, as the browser opens them. An invalid entry
+    /// is left out rather than failing the others (see [`Self::validate`]).
+    pub fn profile_relays(&self) -> Vec<String> {
+        self.profile_relays
+            .iter()
+            .filter_map(|url| relay_address("ui_settings.profile_relays", url).ok())
+            .collect()
+    }
+}
+
+/// `url` as the browser opens the chat relay (see [`relay_address`]).
+fn chat_relay_address(url: &str) -> Result<String, anyhow::Error> {
+    relay_address("ui_settings.chat_relay_url", url)
+}
+
+/// `url` as the browser opens a relay: a `wss://` address, or `ws://` on a loopback host for
+/// local development. It keeps its path, since a relay may take one path on a shared name.
+/// Credentials, a query and a fragment are refused. `setting` names it in any error.
+fn relay_address(setting: &str, url: &str) -> Result<String, anyhow::Error> {
+    let parsed = reqwest::Url::parse(url)
+        .map_err(|error| anyhow!("{setting} {url:?} is not a URL: {error}"))?;
+    let loopback = parsed
+        .host_str()
+        .is_some_and(|host| host == "localhost" || host == "127.0.0.1" || host == "[::1]");
+    let secure = parsed.scheme() == "wss" || (parsed.scheme() == "ws" && loopback);
+    if !secure || parsed.host_str().is_none() {
+        anyhow::bail!(
+            "{setting} must be a wss:// address, or ws:// on a loopback host, not {url:?}"
+        );
+    }
+    if !parsed.username().is_empty()
+        || parsed.password().is_some()
+        || parsed.query().is_some()
+        || parsed.fragment().is_some()
+    {
+        anyhow::bail!("{setting} must carry no credentials, query or fragment: {url:?}");
+    }
+    Ok(parsed.as_str().trim_end_matches('/').to_owned())
 }
 
 /// `url` as a bare `https://` origin: no credentials, path, query or fragment.

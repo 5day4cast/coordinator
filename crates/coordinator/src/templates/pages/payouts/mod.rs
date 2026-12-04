@@ -12,6 +12,7 @@ pub fn payouts_page(
     payouts: &[EligiblePayout],
     lightning_address: Option<&str>,
     display_name: Option<&str>,
+    username: Option<&str>,
     recovery_file: bool,
     satchel: Option<&str>,
 ) -> Markup {
@@ -27,7 +28,7 @@ pub fn payouts_page(
                     }
                     section class="wallet-card" {
                         h2 class="striped-title" { "Leaderboard name" }
-                        (display_name_panel(display_name))
+                        (display_name_panel(display_name, username))
                     }
                     @if recovery_file {
                         section class="wallet-card" {
@@ -158,15 +159,27 @@ fn lightning_address_panel(lightning_address: Option<&str>, satchel: Option<&str
     }
 }
 
-/// The name the player shows on leaderboards, with a field to set or clear it (`payouts.js`).
-/// Without one they show as their short npub.
-fn display_name_panel(display_name: Option<&str>) -> Markup {
+/// The name the player shows on leaderboards and in the Watch party's chat, with a field to
+/// set or clear it (`payouts.js`).
+///
+/// `username` is the account's own, when it has one: a player who chose no leaderboard name is
+/// known by it, this site's public handle, so the panel must not claim they show as an npub.
+/// A Nostr-extension account has neither and does show as its npub.
+fn display_name_panel(display_name: Option<&str>, username: Option<&str>) -> Markup {
     html! {
         div id="displayNamePanel" data-telemetry="off" {
             p id="displayName" {
-                @match display_name {
-                    Some(name) => { "You show as " strong { (name) } " on leaderboards." }
-                    None => { "You show as your short npub on leaderboards." }
+                @match (display_name, username) {
+                    (Some(name), _) => {
+                        "You show as " strong { (name) } " on leaderboards and in chat."
+                    }
+                    (None, Some(username)) => {
+                        "You show as your username, " strong { (username) }
+                        ", on leaderboards and in chat."
+                    }
+                    (None, None) => {
+                        "You show as your short npub on leaderboards and in chat."
+                    }
                 }
             }
             div class="field has-addons" {
@@ -182,8 +195,8 @@ fn display_name_panel(display_name: Option<&str>) -> Markup {
                 }
             }
             p class="help" {
-                "3 to 24 letters, numbers or spaces. Leave it empty to stay anonymous. "
-                "Your login username stays private, so pick something else."
+                "3 to 24 letters, numbers or spaces. Shown on leaderboards and in the "
+                "Watch party chat. Leave it empty to keep the name above."
             }
             p class="help is-danger" id="displayNameError" role="alert" {}
         }
@@ -237,8 +250,15 @@ mod tests {
             allow_invoice_fallback: true,
             escrow_enabled: true,
         };
-        let html =
-            payouts_page(&[payout], Some("freya@lnurl.example"), None, false, None).into_string();
+        let html = payouts_page(
+            &[payout],
+            Some("freya@lnurl.example"),
+            None,
+            None,
+            false,
+            None,
+        )
+        .into_string();
         // The page's CSP allows no inline script, handlers included.
         assert!(!html.contains("onclick"));
         assert!(html.contains(r#"data-payout-action="invoice""#));
@@ -266,11 +286,11 @@ mod tests {
             allow_invoice_fallback: false,
             escrow_enabled: false,
         };
-        let closed = payouts_page(&[payout.clone()], None, None, false, None).into_string();
+        let closed = payouts_page(&[payout.clone()], None, None, None, false, None).into_string();
         assert!(!closed.contains("Legacy recovery"));
         payout.status = "Awaiting invoice".into();
         payout.allow_invoice_fallback = true;
-        assert!(payouts_page(&[payout], None, None, false, None)
+        assert!(payouts_page(&[payout], None, None, None, false, None)
             .into_string()
             .contains("Legacy recovery"));
     }
@@ -288,12 +308,13 @@ mod tests {
     #[test]
     fn satchel_is_offered_under_the_address_field_only_when_configured() {
         for address in [None, Some("freya@lnurl.example")] {
-            let html = payouts_page(&[], address, None, false, None).into_string();
+            let html = payouts_page(&[], address, None, None, false, None).into_string();
             assert!(!html.contains("Satchel"), "{address:?}");
 
             let html = payouts_page(
                 &[],
                 address,
+                None,
                 None,
                 false,
                 Some("https://wallet.5day4cast.com"),

@@ -1,15 +1,42 @@
 use super::{login::LoginKeys, CustomSigner, NostrError, SignerType};
+use ::nostr::nips::nip01::Metadata;
 use ::nostr::{
     hashes::{sha256::Hash as Sha256Hash, Hash},
     prelude::*,
     Event, EventBuilder, Keys, Kind, PublicKey, SecretKey,
 };
 use base64::{engine::general_purpose::STANDARD as BASE64, Engine};
+use serde::Serialize;
 use std::str::FromStr;
 use zeroize::Zeroizing;
 
 #[cfg(target_arch = "wasm32")]
 use nostr_browser_signer::BrowserSigner;
+
+/// The watch party's chat message kind: NIP-29 names kind 9 a group chat
+/// message, and carries its group in an `h` tag. The chat relay accepts this
+/// kind and kind 5 only.
+pub const CHAT_MESSAGE_KIND: u16 = 9;
+
+/// Longest chat message, in characters. The chat relay bounds an event's bytes
+/// as well, so it refuses a client that ignores this.
+pub const MAX_CHAT_MESSAGE_CHARS: usize = 1000;
+
+/// Longest room name, in characters.
+const MAX_CHAT_ROOM_CHARS: usize = 64;
+
+/// How far ahead of this browser's clock a chat message may be stamped. The chat
+/// relay refuses an event further ahead than its own `reject_future_seconds`, but
+/// this gate must not depend on a relay's configuration: an unbounded
+/// `created_at` reaches `new Date(...).toISOString()` on the page, which throws
+/// above about 8.64e15 ms, and a far-future stamp would sort a message to the
+/// bottom of every reader's view where the on-screen limit never prunes it.
+const MAX_CHAT_FUTURE_SECS: u64 = 15 * 60;
+
+/// Earliest a chat message may be stamped: 2024-01-01. Nothing older can be a
+/// message in this room, and it keeps a stamp of 0 from sorting to the top for
+/// good.
+const MIN_CHAT_CREATED_AT: u64 = 1_704_067_200;
 
 /// The user's Nostr identity: signs NIP-98 HTTP auth and encrypts wallet
 /// backups to itself. It makes no relay connections.
@@ -103,6 +130,127 @@ impl NostrClientCore {
         }
         Ok(builder.sign(self.signer()?).await?)
     }
+
+    /// The watch party's chat message: kind 9, with `room` in an `h` tag, as
+    /// NIP-29 group messages carry their group. The tag holds the room, so
+    /// per-competition rooms need no new kind and no migration. The page
+    /// publishes the signed event to the chat relay; this client opens no
+    /// connection.
+    pub async fn chat_message_event(&self, room: &str, message: &str) -> Result<Event, NostrError> {
+        let room = chat_room(room)?;
+        let message = message.trim();
+        if message.is_empty() || message.chars().count() > MAX_CHAT_MESSAGE_CHARS {
+            return Err(NostrError::InvalidRequest("chat message"));
+        }
+        Ok(EventBuilder::new(Kind::Custom(CHAT_MESSAGE_KIND), message)
+            .tag(Tag::custom(TagKind::h(), [room]))
+            .sign(self.signer()?)
+            .await?)
+    }
+}
+
+/// One chat message the watch party may show, read from an event the relay sent.
+#[derive(Debug, Clone, Serialize)]
+pub struct ChatMessage {
+    /// Event id, hex: the page keys messages by it, so a relay that sends one
+    /// twice does not show it twice.
+    pub id: String,
+    /// The author's x-only public key, hex, as the name lookup takes it.
+    pub pubkey: String,
+    /// The author's `npub`, shown when the coordinator knows no name for them.
+    pub npub: String,
+    /// Seconds since the epoch, as the author's own clock stated.
+    pub created_at: u64,
+    /// The message text.
+    pub content: String,
+}
+
+/// The chat message in `json`, when it holds: a valid signature over its own id,
+/// kind 9, and `room` in its `h` tag. Returns an error otherwise, so a relay
+/// cannot attribute a message to a player who did not sign it, and cannot move
+/// a message into a room it was not sent to.
+pub fn read_chat_message(json: &str, room: &str) -> Result<ChatMessage, NostrError> {
+    let room = chat_room(room)?;
+    let event = Event::from_json(json).map_err(|_| NostrError::InvalidRequest("chat event"))?;
+    // Checks the id against the event's own fields, and the signature over it.
+    event
+        .verify()
+        .map_err(|_| NostrError::InvalidRequest("chat event signature"))?;
+    if event.kind != Kind::Custom(CHAT_MESSAGE_KIND) {
+        return Err(NostrError::InvalidRequest("chat event kind"));
+    }
+    let in_room = event
+        .tags
+        .iter()
+        .map(Tag::as_slice)
+        .any(|tag| tag.len() > 1 && tag[0] == "h" && tag[1] == room);
+    if !in_room {
+        return Err(NostrError::InvalidRequest("chat event room"));
+    }
+    let content = event.content.trim();
+    if content.is_empty() || content.chars().count() > MAX_CHAT_MESSAGE_CHARS {
+        return Err(NostrError::InvalidRequest("chat event content"));
+    }
+    let created_at = event.created_at.as_secs();
+    let now = Timestamp::now().as_secs();
+    if created_at < MIN_CHAT_CREATED_AT || created_at > now.saturating_add(MAX_CHAT_FUTURE_SECS) {
+        return Err(NostrError::InvalidRequest("chat event time"));
+    }
+    Ok(ChatMessage {
+        id: event.id.to_hex(),
+        pubkey: event.pubkey.to_hex(),
+        npub: event
+            .pubkey
+            .to_bech32()
+            .unwrap_or_else(|never| match never {}),
+        created_at,
+        content: content.to_owned(),
+    })
+}
+
+/// The name in `json`, a kind 0 profile event, when it holds: a valid signature,
+/// kind 0, and `pubkey` as its author. NIP-24's `display_name` is preferred over
+/// NIP-01's `name`, as clients show it. Returns `None` when the profile carries
+/// neither, and an error when the event does not hold up.
+///
+/// A new Nostr-extension account has no username to be known by, so its own
+/// profile is the only name it arrives with. The author check means a relay
+/// cannot hand the page somebody else's profile for the key signing up.
+pub fn read_profile_name(json: &str, pubkey: &str) -> Result<Option<String>, NostrError> {
+    let author = PublicKey::from_hex(pubkey).map_err(|_| NostrError::InvalidRequest("pubkey"))?;
+    let event = Event::from_json(json).map_err(|_| NostrError::InvalidRequest("profile event"))?;
+    event
+        .verify()
+        .map_err(|_| NostrError::InvalidRequest("profile event signature"))?;
+    if event.kind != Kind::Metadata {
+        return Err(NostrError::InvalidRequest("profile event kind"));
+    }
+    if event.pubkey != author {
+        return Err(NostrError::InvalidRequest("profile event author"));
+    }
+    let metadata: Metadata =
+        serde_json::from_str(&event.content).map_err(|_| NostrError::InvalidRequest("profile"))?;
+    let name = metadata
+        .display_name
+        .into_iter()
+        .chain(metadata.name)
+        .map(|name| name.trim().to_owned())
+        .find(|name| !name.is_empty());
+    Ok(name)
+}
+
+/// A room name the chat relay can index: lowercase ASCII, digits, `:`, `-` and
+/// `_`, such as `lobby` or `competition:<uuid>`. Anything else is refused, so a
+/// room name cannot carry a second tag value or whitespace.
+fn chat_room(room: &str) -> Result<&str, NostrError> {
+    let shaped = !room.is_empty()
+        && room.chars().count() <= MAX_CHAT_ROOM_CHARS
+        && room
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, ':' | '-' | '_'));
+    shaped
+        .then_some(room)
+        .ok_or(NostrError::InvalidRequest("chat room"))
 }
 
 fn auth_event_builder(
@@ -210,6 +358,249 @@ mod tests {
                 None => assert!(named.is_empty()),
             }
         }
+    }
+
+    /// Polls a local signer's future to completion; it performs no I/O.
+    fn signed<T>(future: impl Future<Output = T>) -> T {
+        let mut future = std::pin::pin!(future);
+        match future
+            .as_mut()
+            .poll(&mut Context::from_waker(Waker::noop()))
+        {
+            Poll::Ready(value) => value,
+            Poll::Pending => panic!("local signing unexpectedly waited for I/O"),
+        }
+    }
+
+    fn local_client() -> NostrClientCore {
+        NostrClientCore {
+            signer: Some(CustomSigner::Keys(Keys::generate())),
+        }
+    }
+
+    #[test]
+    fn chat_messages_carry_the_room_in_an_h_tag() {
+        let client = local_client();
+        let event = signed(client.chat_message_event("lobby", "  snow in Denver  ")).unwrap();
+        event.verify().unwrap();
+        assert_eq!(event.kind, Kind::Custom(CHAT_MESSAGE_KIND));
+        // The content is trimmed, so a message of spaces cannot pass as text.
+        assert_eq!(event.content, "snow in Denver");
+        let rooms: Vec<&[String]> = event
+            .tags
+            .iter()
+            .map(Tag::as_slice)
+            .filter(|tag| tag[0] == "h")
+            .collect();
+        assert_eq!(rooms, [&["h".to_owned(), "lobby".to_owned()][..]]);
+    }
+
+    #[test]
+    fn a_competition_room_needs_no_new_kind() {
+        let client = local_client();
+        let room = "competition:0193f3a0-0000-7000-8000-000000000000";
+        let event = signed(client.chat_message_event(room, "good luck")).unwrap();
+        event.verify().unwrap();
+        assert_eq!(event.kind, Kind::Custom(CHAT_MESSAGE_KIND));
+        assert!(event
+            .tags
+            .iter()
+            .map(Tag::as_slice)
+            .any(|tag| tag == ["h".to_owned(), room.to_owned()]));
+    }
+
+    #[test]
+    fn empty_and_oversized_chat_messages_are_refused() {
+        let client = local_client();
+        for message in ["", "   ", "\n\t "] {
+            assert!(signed(client.chat_message_event("lobby", message)).is_err());
+        }
+        let longest = "a".repeat(MAX_CHAT_MESSAGE_CHARS);
+        assert!(signed(client.chat_message_event("lobby", &longest)).is_ok());
+        let too_long = "a".repeat(MAX_CHAT_MESSAGE_CHARS + 1);
+        assert!(signed(client.chat_message_event("lobby", &too_long)).is_err());
+    }
+
+    #[test]
+    fn a_room_name_cannot_carry_whitespace_or_upper_case() {
+        let client = local_client();
+        for room in [
+            "",
+            "Lobby",
+            "lobby room",
+            "lobby\n",
+            "lobby\"]",
+            "competition/1",
+            &"a".repeat(MAX_CHAT_ROOM_CHARS + 1),
+        ] {
+            assert!(
+                signed(client.chat_message_event(room, "hello")).is_err(),
+                "{room:?} was accepted as a room"
+            );
+        }
+        assert!(signed(client.chat_message_event(&"a".repeat(MAX_CHAT_ROOM_CHARS), "hi")).is_ok());
+    }
+
+    #[test]
+    fn a_signed_chat_message_reads_back_with_its_author() {
+        let keys = Keys::generate();
+        let pubkey = keys.public_key();
+        let client = NostrClientCore {
+            signer: Some(CustomSigner::Keys(keys)),
+        };
+        let event = signed(client.chat_message_event("lobby", "hail in Boulder")).unwrap();
+        let message = read_chat_message(&event.as_json(), "lobby").unwrap();
+        assert_eq!(message.pubkey, pubkey.to_hex());
+        assert_eq!(message.npub, pubkey.to_bech32().unwrap());
+        assert_eq!(message.content, "hail in Boulder");
+        assert_eq!(message.id, event.id.to_hex());
+    }
+
+    #[test]
+    fn a_message_stamped_outside_the_window_is_refused() {
+        let keys = Keys::generate();
+        let now = Timestamp::now().as_secs();
+        let message = |created_at: u64| {
+            EventBuilder::new(Kind::Custom(CHAT_MESSAGE_KIND), "hello")
+                .tag(Tag::custom(TagKind::h(), ["lobby"]))
+                .custom_created_at(Timestamp::from(created_at))
+                .sign_with_keys(&keys)
+                .unwrap()
+                .as_json()
+        };
+        // Inside the window: now, and a clock a few minutes fast.
+        assert!(read_chat_message(&message(now), "lobby").is_ok());
+        assert!(read_chat_message(&message(now + 60), "lobby").is_ok());
+        // A stamp the page would turn into an Invalid Date, and one that would
+        // pin the message below every other for good.
+        for refused in [0, 1, MIN_CHAT_CREATED_AT - 1, now + 3600, u64::MAX / 2] {
+            assert!(
+                read_chat_message(&message(refused), "lobby").is_err(),
+                "{refused} was accepted"
+            );
+        }
+    }
+
+    #[test]
+    fn a_message_from_another_room_is_refused() {
+        let client = local_client();
+        let event = signed(client.chat_message_event("lobby", "hello")).unwrap();
+        let json = event.as_json();
+        assert!(read_chat_message(&json, "lobby").is_ok());
+        assert!(read_chat_message(&json, "competition:1").is_err());
+    }
+
+    #[test]
+    fn a_tampered_message_is_refused() {
+        let client = local_client();
+        let event = signed(client.chat_message_event("lobby", "sell your picks")).unwrap();
+        let mut json: serde_json::Value = serde_json::from_str(&event.as_json()).unwrap();
+        // A relay that rewrites the text keeps the author's key and signature.
+        json["content"] = serde_json::Value::String("buy my picks".to_owned());
+        assert!(read_chat_message(&json.to_string(), "lobby").is_err());
+    }
+
+    #[test]
+    fn a_message_of_another_kind_is_refused() {
+        let keys = Keys::generate();
+        let note = EventBuilder::new(Kind::TextNote, "hello")
+            .tag(Tag::custom(TagKind::h(), ["lobby"]))
+            .sign_with_keys(&keys)
+            .unwrap();
+        assert!(read_chat_message(&note.as_json(), "lobby").is_err());
+    }
+
+    #[test]
+    fn a_message_without_a_room_tag_is_refused() {
+        let keys = Keys::generate();
+        let orphan = EventBuilder::new(Kind::Custom(CHAT_MESSAGE_KIND), "hello")
+            .sign_with_keys(&keys)
+            .unwrap();
+        assert!(read_chat_message(&orphan.as_json(), "lobby").is_err());
+    }
+
+    #[test]
+    fn malformed_relay_payloads_are_refused() {
+        for json in ["", "{}", "not json", r#"{"kind":9}"#] {
+            assert!(read_chat_message(json, "lobby").is_err(), "{json:?}");
+        }
+    }
+
+    fn profile(secret: u8, content: &str) -> (String, String) {
+        let keys = Keys::parse(&format!("{:064x}", secret)).unwrap();
+        let event = EventBuilder::new(Kind::Metadata, content)
+            .sign_with_keys(&keys)
+            .unwrap();
+        (event.as_json(), keys.public_key().to_hex())
+    }
+
+    #[test]
+    fn a_profile_name_prefers_display_name_over_name() {
+        let (json, pubkey) = profile(
+            7,
+            r#"{"name":"stormy","display_name":"Storm Chaser","about":"hi"}"#,
+        );
+        assert_eq!(
+            read_profile_name(&json, &pubkey).unwrap(),
+            Some("Storm Chaser".to_owned())
+        );
+    }
+
+    #[test]
+    fn a_profile_falls_back_to_name_and_then_to_nothing() {
+        let (json, pubkey) = profile(8, r#"{"name":"stormy"}"#);
+        assert_eq!(
+            read_profile_name(&json, &pubkey).unwrap(),
+            Some("stormy".to_owned())
+        );
+        // An empty or blank entry counts as absent, as does a profile with neither.
+        for content in [
+            r#"{"name":"","display_name":""}"#,
+            r#"{"display_name":"   ","name":"\t"}"#,
+            r#"{"about":"no name here"}"#,
+            "{}",
+        ] {
+            let (json, pubkey) = profile(8, content);
+            assert_eq!(
+                read_profile_name(&json, &pubkey).unwrap(),
+                None,
+                "{content}"
+            );
+        }
+    }
+
+    #[test]
+    fn another_keys_profile_is_refused() {
+        let (json, _) = profile(9, r#"{"display_name":"Somebody Else"}"#);
+        let stranger = Keys::parse(&format!("{:064x}", 10)).unwrap().public_key();
+        assert!(read_profile_name(&json, &stranger.to_hex()).is_err());
+    }
+
+    #[test]
+    fn a_tampered_or_wrong_kind_profile_is_refused() {
+        let (json, pubkey) = profile(11, r#"{"display_name":"Storm Chaser"}"#);
+        let mut tampered: serde_json::Value = serde_json::from_str(&json).unwrap();
+        tampered["content"] = serde_json::Value::String(r#"{"display_name":"Admin"}"#.to_owned());
+        assert!(read_profile_name(&tampered.to_string(), &pubkey).is_err());
+
+        // A note, not a profile.
+        let keys = Keys::parse(&format!("{:064x}", 11)).unwrap();
+        let note = EventBuilder::new(Kind::TextNote, r#"{"display_name":"Storm"}"#)
+            .sign_with_keys(&keys)
+            .unwrap();
+        assert!(read_profile_name(&note.as_json(), &pubkey).is_err());
+    }
+
+    #[test]
+    fn malformed_profiles_and_pubkeys_are_refused() {
+        let (json, pubkey) = profile(12, r#"{"display_name":"Storm Chaser"}"#);
+        // Content that is not an object at all.
+        let (bad_content, bad_pubkey) = profile(12, "not json");
+        assert!(read_profile_name(&bad_content, &bad_pubkey).is_err());
+        for broken in ["", "{}", "not json"] {
+            assert!(read_profile_name(broken, &pubkey).is_err(), "{broken}");
+        }
+        assert!(read_profile_name(&json, "not a pubkey").is_err());
     }
 
     #[test]

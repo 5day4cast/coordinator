@@ -1,5 +1,6 @@
 use super::{core::NostrClientCore, stretch, LoginKeys, NostrError, SignerType};
 use ::nostr::{JsonUtil, ToBech32};
+use serde::Serialize;
 use wasm_bindgen::prelude::*;
 use zeroize::{Zeroize, Zeroizing};
 
@@ -66,6 +67,13 @@ impl NostrClientWrapper {
             .unwrap_or_else(|never| match never {}))
     }
 
+    /// The signer's public key as 64 hex digits, the form relay filters and signed
+    /// events carry. `getPublicKey` returns the `npub` that pages show.
+    #[wasm_bindgen(js_name = "getPublicKeyHex")]
+    pub async fn get_public_key_hex(&self) -> Result<String, JsValue> {
+        Ok(self.inner.public_key().await?.to_hex())
+    }
+
     /// NIP-98 header. Pass the exact request body string (or null) that will be sent.
     #[wasm_bindgen(js_name = "getAuthHeader")]
     pub async fn get_auth_header(
@@ -84,6 +92,17 @@ impl NostrClientWrapper {
     #[wasm_bindgen(js_name = "signChallenge")]
     pub async fn sign_challenge(&self, challenge: &str) -> Result<String, JsValue> {
         Ok(self.inner.sign_challenge(challenge).await?.as_json())
+    }
+
+    /// Signed event JSON for one watch-party chat message in `room`. The page
+    /// publishes it to the chat relay; this client opens no connection.
+    #[wasm_bindgen(js_name = "signChatMessage")]
+    pub async fn sign_chat_message(&self, room: &str, message: &str) -> Result<String, JsValue> {
+        Ok(self
+            .inner
+            .chat_message_event(room, message)
+            .await?
+            .as_json())
     }
 
     /// Signed event JSON that signs the player in to another app (the Satchel wallet) by a
@@ -135,6 +154,41 @@ impl LoginCredentials {
     pub fn auth_key(&self) -> String {
         self.inner.auth_key_hex()
     }
+}
+
+/// One watch-party chat message from the relay's event JSON, as
+/// `{ id, pubkey, npub, created_at, content }`. It throws when the signature,
+/// the kind or the room does not hold, so the page never shows a message the
+/// named player did not sign, and never shows one from another room.
+#[wasm_bindgen(js_name = "readChatMessage")]
+pub fn read_chat_message(json: &str, room: &str) -> Result<JsValue, JsValue> {
+    let message = super::read_chat_message(json, room)?;
+    // JSON-compatible, so `created_at` arrives as a number and not a BigInt.
+    message
+        .serialize(&serde_wasm_bindgen::Serializer::json_compatible())
+        .map_err(|error| JsValue::from_str(&error.to_string()))
+}
+
+/// The name in a kind 0 profile event for `pubkey`, or null when the profile
+/// carries none. It throws when the event's signature, kind or author does not
+/// hold, so a relay cannot name a Nostr-extension sign-up after somebody else.
+#[wasm_bindgen(js_name = "readProfileName")]
+pub fn read_profile_name(json: &str, pubkey: &str) -> Result<Option<String>, JsValue> {
+    Ok(super::read_profile_name(json, pubkey)?)
+}
+
+/// The chat message kind, so the page's relay subscription asks for the kind
+/// `readChatMessage` accepts and the two cannot drift apart.
+#[wasm_bindgen(js_name = "chatMessageKind")]
+pub fn chat_message_kind() -> u16 {
+    super::CHAT_MESSAGE_KIND
+}
+
+/// Longest chat message the watch party sends, in characters, so the page counts
+/// down to the same limit the signer enforces.
+#[wasm_bindgen(js_name = "maxChatMessageChars")]
+pub fn max_chat_message_chars() -> usize {
+    super::MAX_CHAT_MESSAGE_CHARS
 }
 
 /// scrypt(password) salted with the username, for `LoginCredentials.fromStretched`.

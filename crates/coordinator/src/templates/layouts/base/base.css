@@ -360,12 +360,22 @@ html.site .site-account .button.is-ghost-line:hover {
     border-top: 1px solid var(--line);
   }
 
+  /* The Watch party tab, when a chat relay is configured. */
+  .site-nav[data-tabs="5"] {
+    grid-template-columns: repeat(5, 1fr);
+  }
+
   .site-nav-link {
     flex-direction: column;
     justify-content: center;
     gap: 0.1rem;
     padding: 0.4rem 0 0.35rem;
     font-size: clamp(0.8rem, 3.6vw, 0.95rem);
+  }
+
+  /* Five tabs leave less width, so the longest labels stay on one line. */
+  .site-nav[data-tabs="5"] .site-nav-link {
+    font-size: clamp(0.65rem, 2.9vw, 0.9rem);
   }
 
   .site-nav-link[aria-current="page"] {

@@ -9,8 +9,9 @@ use blake2::{
     Blake2bMac,
 };
 use log::{debug, error, info};
-use nostr::{Event, ToBech32};
+use nostr::{Event, PublicKey, ToBech32};
 use serde::{Deserialize, Serialize};
+use std::collections::{BTreeSet, HashMap};
 use std::sync::{Arc, LazyLock};
 
 use crate::{
@@ -134,6 +135,13 @@ pub struct RegisterPayload {
     pub network: String,
     /// LUD-16 address winnings are paid to.
     pub lightning_address: String,
+    /// The name this account's own Nostr profile carries, read by the page from
+    /// `ui_settings.profile_relays` (`shared/nostr_profile.js`). A Nostr-extension
+    /// account has no username to be known by, so this is the name it arrives
+    /// with. Best effort: a name this site cannot accept, or one another account
+    /// already holds, is dropped and never fails the sign-up.
+    #[serde(default)]
+    pub display_name: Option<String>,
 }
 
 /// What a Nostr-extension sign-up sends: the account and its proof of work.
@@ -247,12 +255,30 @@ pub async fn register(
     debug!("registering user: {}", pubkey);
     spend_signup_pow(&state, &pow).await?;
     let address = checked_lightning_address(&state, &body.lightning_address).await?;
+    // The profile name the page read, when this site can accept its shape. An
+    // unusable one is dropped here rather than refused, so a sign-up never fails
+    // over a name the player did not type.
+    let profile_name = body
+        .display_name
+        .as_deref()
+        .and_then(|name| checked_display_name(name).ok())
+        .flatten();
     let body = RegisterPayload {
         lightning_address: address.to_string(),
+        display_name: None,
         ..body
     };
-    match state.users_info.register(pubkey, body).await {
-        Ok(user_info) => Ok((StatusCode::CREATED, Json(user_info))),
+    match state.users_info.register(pubkey.clone(), body).await {
+        Ok(user_info) => {
+            // After the account exists, so a name another player already holds
+            // leaves a working account rather than failing the sign-up.
+            if let Some(name) = profile_name {
+                if let Err(error) = state.users_info.set_display_name(&pubkey, Some(name)).await {
+                    debug!("the profile name of {pubkey} was not taken up: {error}");
+                }
+            }
+            Ok((StatusCode::CREATED, Json(user_info)))
+        }
         Err(e) => {
             error!("failed to register: {}", e);
             Err(ApiError::from(e))
@@ -356,6 +382,19 @@ pub async fn register_username(
         }
         Err(domain::Error::NotFound(_)) => {}
         Err(e) => return Err(ApiError::from(e)),
+    }
+
+    // A username is the name players see when an account sets no leaderboard name, so it may
+    // not be one another account already shows as. Without this, a sign-up could take a
+    // player's leaderboard name as its username and appear as them.
+    if state
+        .users_info
+        .display_name_held(&body.username, &nostr_pubkey)
+        .await?
+    {
+        return Err(ApiError::from(domain::Error::BadRequest(
+            "Username is already taken".to_string(),
+        )));
     }
 
     let password_hash = hash_auth_key_blocking(body.auth_key).await?;
@@ -500,9 +539,13 @@ pub struct DisplayNameResponse {
 }
 
 /// A leaderboard name, its spaces tidied: 3 to 24 ASCII letters, digits, spaces, `_`, `-` or
-/// `.`, starting with a letter or digit. It can't look like the npub other players show as, or
-/// be the account's own login username, which stays private. Blank means none.
-fn checked_display_name(name: &str, username: Option<&str>) -> Result<Option<String>, String> {
+/// `.`, starting with a letter or digit. It can't look like the npub other players show as.
+/// Blank means none, and the player is then known by their username.
+///
+/// A name equal to the account's own username is allowed: the username is this site's public
+/// handle (see [`lookup_player_names`]), so there is nothing to keep private by refusing it.
+/// Another account's name is still refused, by `UserInfo::set_display_name`.
+fn checked_display_name(name: &str) -> Result<Option<String>, String> {
     let name = name.split_whitespace().collect::<Vec<_>>().join(" ");
     if name.is_empty() {
         return Ok(None);
@@ -522,10 +565,96 @@ fn checked_display_name(name: &str, username: Option<&str>) -> Result<Option<Str
     if name.to_ascii_lowercase().starts_with("npub") {
         return Err("A leaderboard name can't start with npub".to_string());
     }
-    if username.is_some_and(|username| username.eq_ignore_ascii_case(&name)) {
-        return Err("Pick a name other than your login username, which stays private".to_string());
-    }
     Ok(Some(name))
+}
+
+/// Most pubkeys one name lookup resolves. The watch party asks only for the
+/// authors of the messages on screen.
+const MAX_NAME_LOOKUPS: usize = 100;
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct NameLookupPayload {
+    /// x-only public keys, 64 lowercase hex digits each, as signed events carry them.
+    pub pubkeys: Vec<String>,
+}
+
+#[derive(Serialize)]
+pub struct NameLookupResponse {
+    /// Each pubkey that has a name, keyed by the hex the request used. A pubkey
+    /// with no name is left out, and the page shows its npub instead.
+    pub names: HashMap<String, String>,
+}
+
+/// Names for the authors of the watch party's chat messages, so a reader
+/// recognizes who they are playing against.
+///
+/// The name is the leaderboard name the player chose, else their username. The
+/// username is this site's public handle, not a secret: a player who chose no
+/// leaderboard name is known by it, here and on the leaderboard
+/// (`Leaderboards::player_names`). The owner decided this on 3 December 2026,
+/// which is why `checked_display_name` no longer refuses a leaderboard name
+/// equal to the username.
+///
+/// The request is signed with a Nostr key and the signer must hold an account:
+/// `NostrAuth` proves control of a key alone, and anyone can make a key, so
+/// without the account check this would map any npub to its 5day4cast name for
+/// the whole internet. That mapping is the username half of
+/// `/api/v1/users/username/login`'s credential pair, so keep the check.
+///
+/// A Nostr-extension account with no leaderboard name has neither and is left
+/// out; the page shows its npub.
+pub async fn lookup_player_names(
+    State(state): State<Arc<AppState>>,
+    AuthedJson {
+        auth: NostrAuth { pubkey, .. },
+        body,
+    }: AuthedJson<NameLookupPayload>,
+) -> Result<impl IntoResponse, ApiError> {
+    let asking = pubkey.to_bech32().unwrap_or_else(|never| match never {});
+    // A signature proves a key, not an account. Players resolve names; a key made
+    // for the purpose does not.
+    state.users_info.login(asking).await?;
+
+    let mut names = HashMap::new();
+    for (hex, npub) in lookup_keys(&body.pubkeys)? {
+        // One read per distinct key, both name columns at once. Keyed by the hex
+        // the request used, which is what the page's events carry.
+        if let Some(name) = state.users_info.name_by_pubkey(&npub).await? {
+            names.insert(hex, name);
+        }
+    }
+    Ok((StatusCode::OK, Json(NameLookupResponse { names })))
+}
+
+/// The keys a name lookup should resolve, as (hex, `npub`) pairs: each distinct
+/// key once, however often it repeats among the messages on screen, and a key
+/// that is not 64 hex digits of a curve point dropped rather than refused, so
+/// one unreadable author does not cost the page every other name. A request for
+/// more than [`MAX_NAME_LOOKUPS`] keys is refused, so this is not a way to read
+/// the account table in bulk.
+fn lookup_keys(pubkeys: &[String]) -> Result<Vec<(String, String)>, domain::Error> {
+    if pubkeys.len() > MAX_NAME_LOOKUPS {
+        return Err(domain::Error::BadRequest(format!(
+            "Ask for at most {MAX_NAME_LOOKUPS} names at a time"
+        )));
+    }
+    Ok(pubkeys
+        .iter()
+        .map(|hex| hex.to_ascii_lowercase())
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .filter_map(|hex| {
+            let pubkey = PublicKey::from_hex(&hex).ok()?;
+            // `from_hex` parses 32 bytes and checks no curve, as the comment in
+            // coordinator-wasm's `nostr/types.rs` records. No account can hold a
+            // key that is not a point, so refuse it here rather than ask the
+            // database for a name it cannot have.
+            pubkey.xonly().ok()?;
+            let npub = pubkey.to_bech32().unwrap_or_else(|never| match never {});
+            Some((hex, npub))
+        })
+        .collect())
 }
 
 /// Set or clear the name the player shows on leaderboards. Signed with the account's Nostr key.
@@ -537,15 +666,8 @@ pub async fn set_display_name(
     }: AuthedJson<DisplayNamePayload>,
 ) -> Result<impl IntoResponse, ApiError> {
     let nostr_pubkey = pubkey.to_bech32().unwrap_or_else(|never| match never {});
-    let username = state
-        .users_info
-        .get_username_by_pubkey(&nostr_pubkey)
-        .await?;
-    let display_name = checked_display_name(
-        body.display_name.as_deref().unwrap_or_default(),
-        username.as_deref(),
-    )
-    .map_err(|message| ApiError::from(domain::Error::BadRequest(message)))?;
+    let display_name = checked_display_name(body.display_name.as_deref().unwrap_or_default())
+        .map_err(|message| ApiError::from(domain::Error::BadRequest(message)))?;
     state
         .users_info
         .set_display_name(&nostr_pubkey, display_name.clone())
@@ -797,25 +919,24 @@ mod display_name_tests {
     use super::*;
 
     #[test]
-    fn a_leaderboard_name_is_short_plain_and_never_the_login() {
+    fn a_leaderboard_name_is_short_and_plain() {
         assert_eq!(
-            checked_display_name("  Storm   Chaser ", None),
+            checked_display_name("  Storm   Chaser "),
             Ok(Some("Storm Chaser".to_string()))
         );
-        assert_eq!(checked_display_name("   ", Some("alice")), Ok(None));
-        for refused in [
-            "ab",
-            "a".repeat(25).as_str(),
-            "_lead",
-            "café",
-            "Npub1abc",
-            "Alice",
-        ] {
-            assert!(
-                checked_display_name(refused, Some("alice")).is_err(),
-                "{refused}"
-            );
+        // Blank clears it; the player is then known by their username.
+        assert_eq!(checked_display_name("   "), Ok(None));
+        for refused in ["ab", "a".repeat(25).as_str(), "_lead", "café", "Npub1abc"] {
+            assert!(checked_display_name(refused).is_err(), "{refused}");
         }
+    }
+
+    /// The username is this site's public handle, so a player may make it their
+    /// leaderboard name. Taking *another* account's name is still refused, by
+    /// `UserInfo::set_display_name`.
+    #[test]
+    fn a_player_may_use_their_own_username_as_their_name() {
+        assert_eq!(checked_display_name("alice"), Ok(Some("alice".to_string())));
     }
 }
 
@@ -934,6 +1055,62 @@ mod address_check_tests {
         assert!(
             refused.contains("mock-wallet.dev took too long to answer for slow@mock-wallet.dev"),
             "{refused}"
+        );
+    }
+}
+
+#[cfg(test)]
+mod name_lookup_tests {
+    use super::*;
+
+    /// Two valid x-only keys: the curve generator and the point 2G.
+    const ALICE: &str = "79be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798";
+    const BOB: &str = "c6047f9441ed7d6d3045406e95c07cd85c778e4b8cef3ca7abac09b95c709ee5";
+
+    #[test]
+    fn a_repeated_author_is_resolved_once() {
+        let asked = vec![ALICE.to_owned(), BOB.to_owned(), ALICE.to_owned()];
+        let keys = lookup_keys(&asked).unwrap();
+        assert_eq!(keys.len(), 2, "{keys:?}");
+        let hexes: Vec<&str> = keys.iter().map(|(hex, _)| hex.as_str()).collect();
+        assert!(hexes.contains(&ALICE) && hexes.contains(&BOB));
+        // Each key is paired with the npub the account table is keyed by.
+        for (hex, npub) in &keys {
+            assert!(npub.starts_with("npub1"), "{npub}");
+            assert_eq!(
+                npub,
+                &PublicKey::from_hex(hex).unwrap().to_bech32().unwrap()
+            );
+        }
+    }
+
+    #[test]
+    fn an_unreadable_key_costs_the_page_no_other_name() {
+        let asked = vec![
+            "not a key".to_owned(),
+            ALICE.to_owned(),
+            // Right length and valid hex, but not a point on the curve.
+            "f".repeat(64),
+            // An npub, where the events carry hex.
+            "npub1w0rand0m".to_owned(),
+            String::new(),
+        ];
+        let keys = lookup_keys(&asked).unwrap();
+        assert_eq!(
+            keys.iter().map(|(hex, _)| hex.as_str()).collect::<Vec<_>>(),
+            [ALICE]
+        );
+    }
+
+    #[test]
+    fn a_bulk_request_is_refused() {
+        let under = vec![ALICE.to_owned(); MAX_NAME_LOOKUPS];
+        assert!(lookup_keys(&under).is_ok());
+        let over = vec![ALICE.to_owned(); MAX_NAME_LOOKUPS + 1];
+        let error = lookup_keys(&over).unwrap_err();
+        assert!(
+            matches!(&error, domain::Error::BadRequest(message) if message.contains("at most")),
+            "{error:?}"
         );
     }
 }

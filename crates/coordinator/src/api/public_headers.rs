@@ -63,9 +63,12 @@ const WEATHERSTAR_POLICY: &str = "default-src 'none'; script-src 'self'; style-s
     manifest-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'self'; \
     form-action 'none'";
 
+/// `url` as one CSP source. A `ws://` or `wss://` address serializes to its own scheme, which
+/// `connect-src` needs for the watch party's chat relay: `https:` does not cover a WebSocket.
 fn origin(url: &str) -> Option<String> {
     let url = reqwest::Url::parse(url).ok()?;
-    matches!(url.scheme(), "http" | "https").then(|| url.origin().ascii_serialization())
+    matches!(url.scheme(), "http" | "https" | "ws" | "wss")
+        .then(|| url.origin().ascii_serialization())
 }
 
 /// - scripts: this site's files only (and compiling the WASM wallet); no
@@ -76,7 +79,7 @@ fn origin(url: &str) -> Option<String> {
 ///   and `pow-worker`, which admits only the sign-up proof-of-work worker's
 ///   (components/modals/signup_pow.js); workers fall under `script-src`;
 /// - styles and fonts: this site's only (Bulma and the fonts are vendored); no inline styles;
-/// - connections: this site, the API, oracle and configured Keymeld gateway;
+/// - connections: this site, the API, oracle, configured Keymeld gateway and chat relay;
 /// - forms: this site, and the sites in `forms`;
 /// - audio and video: this site, and the sites in `media`.
 pub fn content_security_policy(connect: &[&str], forms: &[&str], media: &[&str]) -> String {
@@ -236,6 +239,61 @@ mod tests {
         let policy = content_security_policy(&["https://5day4cast.com"], &[], &songs);
         assert!(policy.contains("media-src 'self' https://songs.example;"));
         assert_eq!(policy.matches("songs.example").count(), 1);
+    }
+
+    /// The Watch party opens the chat relay's WebSocket from the page, so its `wss://` origin
+    /// joins connect-src. `https:` would not cover it, and the relay's path is not part of an
+    /// origin.
+    #[test]
+    fn the_chat_relay_is_allowed_as_a_websocket_origin() {
+        let relay = "wss://5day4cast.com/chat-relay";
+        let policy = content_security_policy(&["https://5day4cast.com", relay], &[], &[]);
+        assert!(
+            policy.contains("connect-src 'self' https://5day4cast.com wss://5day4cast.com;"),
+            "{policy}"
+        );
+        // Local development opens a ws:// relay.
+        let local =
+            content_security_policy(&["http://127.0.0.1:9990", "ws://127.0.0.1:7448/"], &[], &[]);
+        assert!(
+            local.contains("connect-src 'self' http://127.0.0.1:9990 ws://127.0.0.1:7448;"),
+            "{local}"
+        );
+        // Without one, nothing extra is allowed.
+        let without = content_security_policy(&["https://5day4cast.com", ""], &[], &[]);
+        assert!(
+            without.contains("connect-src 'self' https://5day4cast.com;"),
+            "{without}"
+        );
+        assert!(!without.contains("wss:"), "{without}");
+    }
+
+    /// A Nostr-extension sign-up reads its own profile from the configured relays, so each
+    /// joins connect-src beside the chat relay. A CSP cannot be chosen per player, which is
+    /// why the list is configured rather than taken from the extension.
+    #[test]
+    fn each_profile_relay_joins_connect_src() {
+        let policy = content_security_policy(
+            &[
+                "https://5day4cast.com",
+                "wss://5day4cast.com/chat-relay",
+                "wss://relay.damus.io",
+                "wss://nos.lol/",
+            ],
+            &[],
+            &[],
+        );
+        let expected = [
+            "connect-src 'self'",
+            "https://5day4cast.com",
+            "wss://5day4cast.com",
+            "wss://relay.damus.io",
+            "wss://nos.lol;",
+        ]
+        .join(" ");
+        assert!(policy.contains(&expected), "{policy}");
+        // The chat relay and a profile relay on the same host collapse to one source.
+        assert_eq!(policy.matches("wss://5day4cast.com").count(), 1);
     }
 
     /// Pages post the Satchel sign-in form and look up the player's Satchel address, so its

@@ -61,8 +61,9 @@ impl UserInfo {
             .await
     }
 
-    /// Sets the player's leaderboard name, or clears it with `None`. Another account's name,
-    /// in any case, is refused.
+    /// Sets the player's leaderboard name, or clears it with `None`. A name another account is
+    /// already known by is refused, whether that account holds it as a leaderboard name or as
+    /// its username: both are the one name players see.
     pub async fn set_display_name(
         &self,
         nostr_pubkey: &str,
@@ -90,6 +91,25 @@ impl UserInfo {
 
     pub async fn username_exists(&self, username: &str) -> Result<bool, Error> {
         self.user_store.username_exists(username).await
+    }
+
+    /// The name this account is known by: its leaderboard name, else its username. `None` for
+    /// an account with neither, and for an npub with no account.
+    pub async fn name_by_pubkey(&self, nostr_pubkey: &str) -> Result<Option<String>, Error> {
+        self.user_store.name_by_pubkey(nostr_pubkey).await
+    }
+
+    /// Whether another account already shows as `username` through its leaderboard name. A
+    /// username and a leaderboard name are one name to players, so a sign-up may not take one
+    /// another account is already known by.
+    pub async fn display_name_held(
+        &self,
+        username: &str,
+        nostr_pubkey: &str,
+    ) -> Result<bool, Error> {
+        self.user_store
+            .display_name_held(username, nostr_pubkey)
+            .await
     }
 
     pub async fn update_password(

@@ -31,8 +31,9 @@ pub fn network_banner(network: &str) -> Markup {
 /// pages with htmx; `htmx_auth.js` signs requests for account pages. On phones the same
 /// links become the tab bar along the bottom (base.css). `satchel` is the Satchel wallet's
 /// origin, when configured: the signed-in player's menu opens it. `songs` are what the music
-/// button plays.
-pub fn navbar(network: &str, satchel: Option<&str>, songs: &[String]) -> Markup {
+/// button plays. `chat` adds the Watch party tab, and is off without a chat relay, so the tab
+/// bar keeps four columns.
+pub fn navbar(network: &str, satchel: Option<&str>, songs: &[String], chat: bool) -> Markup {
     html! {
         header class="site-header" {
             (network_banner(network))
@@ -40,10 +41,13 @@ pub fn navbar(network: &str, satchel: Option<&str>, songs: &[String]) -> Markup 
                 a class="site-brand" href="/" hx-get="/" hx-target="#main-content"
                   hx-push-url="true" aria-label="5day4cast lobby" { (wordmark()) }
 
-                nav class="site-nav" aria-label="Main" {
+                nav class="site-nav" aria-label="Main" data-tabs=(if chat { "5" } else { "4" }) {
                     (nav_link("/competitions", "allCompetitionsNavClick", "Lobby", lobby_icon()))
                     (nav_link("/entries", "allEntriesNavClick", "My entries", ticket_icon()))
                     (nav_link("/payouts", "payoutsNavClick", "Wallet", wallet_icon()))
+                    @if chat {
+                        (nav_link("/watch", "watchPartyNavClick", "Watch party", chat_icon()))
+                    }
                     (nav_link("/help", "helpNavClick", "How to play", help_icon()))
                 }
 
@@ -108,6 +112,13 @@ fn lobby_icon() -> Markup {
         rect x="13.5" y="3.5" width="7" height="7" rx="1.5" {}
         rect x="3.5" y="13.5" width="7" height="7" rx="1.5" {}
         rect x="13.5" y="13.5" width="7" height="7" rx="1.5" {}
+    })
+}
+
+/// A speech bubble, for the watch party's chat.
+fn chat_icon() -> Markup {
+    icon(html! {
+        path d="M20.5 12.5a7.5 7.5 0 0 1-7.5 7.5 8.2 8.2 0 0 1-3.2-.6L4.5 21l1.3-4.1A7.4 7.4 0 0 1 5 12.5 7.5 7.5 0 0 1 12.5 5a7.5 7.5 0 0 1 8 7.5z" {}
     })
 }
 

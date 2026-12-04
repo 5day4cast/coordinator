@@ -42,6 +42,12 @@ pub struct PageConfig<'a> {
     /// Origin of the Satchel test-network wallet, when configured: the payment dialog and
     /// account menu link to it, and `shared/satchel.js` signs the player in there.
     pub satchel_url: Option<&'a str>,
+    /// Address of the watch party's chat relay, when configured: the navbar shows the Watch
+    /// party tab, and `pages/watch.js` opens this relay from the page.
+    pub chat_relay: Option<&'a str>,
+    /// Relays a Nostr-extension sign-up reads its own profile from
+    /// (`shared/nostr_profile.js`). Empty reads no profile.
+    pub profile_relays: &'a [String],
     /// The footer links to the feedback form, when it is on.
     pub feedback: bool,
     pub mainnet_signup: bool,
@@ -76,13 +82,20 @@ pub fn base(config: &PageConfig, content: Markup) -> Markup {
             }
             body data-api-base=(config.api_base) data-oracle-base=(config.oracle_base)
                  data-network=(config.network) data-wasm-version=(config.wasm_version)
-                 data-login-worker=(LOGIN_WORKER_JS.url) data-satchel-url=[config.satchel_url] {
+                 data-login-worker=(LOGIN_WORKER_JS.url) data-satchel-url=[config.satchel_url]
+                 data-chat-relay=[config.chat_relay]
+                 data-profile-relays=(config.profile_relays.join(" ")) {
                 // Shown while a navigation is loading (see base.css).
                 div class="page-loading" aria-hidden="true" {}
                 // NOAA's satellite loop behind the page; shared/page.js starts it.
                 video class="satellite" data-src=(SATELLITE_PATH) muted loop playsinline
                       disableremoteplayback aria-hidden="true" {}
-                (navbar(config.network, config.satchel_url, config.songs))
+                (navbar(
+                    config.network,
+                    config.satchel_url,
+                    config.songs,
+                    config.chat_relay.is_some(),
+                ))
 
                 section class="section site-main" {
                     // Back swaps in only the page content, fetched again
@@ -143,6 +156,8 @@ mod tests {
             wasm_version: "abc123",
             recovery: RecoveryHelp::FileAndRelays,
             satchel_url,
+            chat_relay: None,
+            profile_relays: &[],
             feedback: false,
             mainnet_signup: true,
             songs: &[],
@@ -206,6 +221,8 @@ mod tests {
             wasm_version: "abc123",
             recovery: RecoveryHelp::FileAndRelays,
             satchel_url: None,
+            chat_relay: None,
+            profile_relays: &[],
             feedback: true,
             mainnet_signup: true,
             songs: &[],

@@ -1,0 +1,120 @@
+/* The Watch party page: the room's messages in a scrolling column, with the box that sends
+   one below it. */
+.watch-lead {
+  max-width: 48rem;
+  margin-bottom: 1.5rem;
+  color: var(--dim);
+}
+
+.watch-page .watch-card {
+  display: grid;
+  gap: 0.75rem;
+  padding: 1.1rem 1.2rem;
+  background: var(--slab);
+  color: var(--card-ink);
+}
+
+.watch-status:empty {
+  display: none;
+}
+
+.watch-status {
+  margin-bottom: 0 !important;
+  font-size: 0.95rem;
+  color: var(--stripe-a);
+}
+
+/* A fixed height, so the page itself does not grow as the chat fills. */
+.watch-messages {
+  display: flex;
+  flex-direction: column;
+  gap: 0.6rem;
+  height: min(55vh, 28rem);
+  padding: 0.75rem;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  list-style: none;
+  background: var(--night);
+  border: 1px solid var(--line);
+}
+
+.watch-message {
+  display: grid;
+  gap: 0.15rem;
+}
+
+.watch-head {
+  display: flex;
+  align-items: baseline;
+  gap: 0.5rem;
+}
+
+.watch-who {
+  font-family: var(--font-display);
+  font-style: italic;
+  font-weight: 700;
+  color: var(--stripe-a);
+  /* A long name never pushes the time off the row. */
+  overflow-wrap: anywhere;
+}
+
+.watch-when {
+  flex: none;
+  font-size: 0.8rem;
+  color: var(--dim);
+}
+
+.watch-said {
+  margin-bottom: 0 !important;
+  color: var(--ink);
+  /* Someone else's client may send one unbroken run of characters. */
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
+.watch-form {
+  display: grid;
+  gap: 0.5rem;
+}
+
+html.site .watch-input {
+  background: var(--night);
+  color: var(--ink);
+  border-color: var(--line);
+  resize: vertical;
+}
+
+.watch-form-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 0.75rem;
+}
+
+.watch-remaining {
+  font-size: 0.85rem;
+  color: var(--dim);
+}
+
+@media (max-width: 768px) {
+  .watch-messages {
+    height: min(50vh, 22rem);
+  }
+}
+
+/* Shown to a player with no leaderboard name: everyone sees their npub. */
+.watch-anonymous {
+  max-width: 48rem;
+  margin-bottom: 1.25rem !important;
+  padding: 0.6rem 0.85rem;
+  background: var(--slab);
+  color: var(--card-ink);
+  border-left: 4px solid var(--stripe-a);
+}
+
+/* A message is bounded in characters, not in lines, so one made of newlines could
+   otherwise fill the whole box. It scrolls on its own instead. */
+.watch-said {
+  max-height: 9rem;
+  overflow-y: auto;
+}

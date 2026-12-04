@@ -31,7 +31,7 @@ use coordinator::{
                 lobby_page, CompetitionView, ListOptions, Lobby, PoolOf, Queue, QueueView,
             },
             entries::EntryRow,
-            entries_page, help_page,
+            entries_page, help_page, watch_page,
         },
         shared_map::{lat_lon_to_svg, StationPin},
     },
@@ -377,7 +377,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     };
     let entries = entries_page(&entry_rows, &totals, 31, None, explorers, &[], &[]);
 
-    let pages: [(&str, Markup); 7] = [
+    let pages: [(&str, Markup); 8] = [
         (
             "home",
             lobby_page(
@@ -393,6 +393,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         ("leaderboard", PreEscaped(board_page)),
         ("picks", html! { (PreEscaped(scores)) (dialog) }),
         ("entries", entries),
+        ("watch", watch_page("lobby", false)),
     ];
     let config = PageConfig {
         title: "Offline player UI QA",
@@ -402,6 +403,9 @@ fn main() -> Result<(), Box<dyn Error>> {
         wasm_version: "offline-fixture",
         recovery: coordinator::templates::components::RecoveryHelp::FileAndRelays,
         satchel_url: None,
+        // Set, so the fixtures show the Watch party tab and its five-tab navbar.
+        chat_relay: Some("wss://relay.example/chat-relay"),
+        profile_relays: &[],
         feedback: false,
         mainnet_signup: true,
         songs: &["https://songs.example/Song.mp3".to_owned()],

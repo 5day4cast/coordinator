@@ -272,6 +272,15 @@ impl UserStore {
     }
 
     /// Whether another account already shows `display_name`, ignoring case.
+    /// Whether another account is already known by `name`, as either its leaderboard name or
+    /// its username.
+    ///
+    /// Both columns feed the one name players see (`lookup_player_names`,
+    /// `Leaderboards::player_names`), so they are one uniqueness domain. Checking only
+    /// `display_name` would let an account take another's username as its leaderboard name and
+    /// appear as them, and would then hold that name against its owner, since the leaderboard
+    /// name index is unique. The comparison is case-insensitive in both columns, so `Alice`
+    /// cannot stand in for `alice`.
     pub async fn display_name_taken(
         &self,
         display_name: &str,
@@ -279,8 +288,10 @@ impl UserStore {
     ) -> Result<bool, Error> {
         let taken: i64 = sqlx::query_scalar(
             "SELECT EXISTS(SELECT 1 FROM user
-             WHERE display_name = ? COLLATE NOCASE AND nostr_pubkey != ?)",
+             WHERE (display_name = ? COLLATE NOCASE OR username = ? COLLATE NOCASE)
+               AND nostr_pubkey != ?)",
         )
+        .bind(display_name)
         .bind(display_name)
         .bind(nostr_pubkey)
         .fetch_one(self.db_connection.read())
@@ -455,6 +466,43 @@ impl UserStore {
         Ok(result == 1)
     }
 
+    /// The name this account is known by: its leaderboard name, else its username. `None` for
+    /// an account with neither, and for an npub with no account.
+    ///
+    /// Both columns in one statement, rather than a lookup each: with no leaderboard name set,
+    /// which is every account until a player picks one, asking separately costs twice the round
+    /// trips for the same answer. The SQL stays a literal, so there is no dynamic statement to
+    /// audit; a caller resolving many keys calls this once per key, bounded by
+    /// `MAX_NAME_LOOKUPS`.
+    pub async fn name_by_pubkey(&self, nostr_pubkey: &str) -> Result<Option<String>, Error> {
+        let row: Option<(Option<String>, Option<String>)> =
+            sqlx::query_as("SELECT display_name, username FROM user WHERE nostr_pubkey = ?")
+                .bind(nostr_pubkey)
+                .fetch_optional(self.db_connection.read())
+                .await?;
+        Ok(row.and_then(|(display_name, username)| display_name.or(username)))
+    }
+
+    /// Whether another account already shows as `username` through its leaderboard name. The
+    /// mirror of [`Self::display_name_taken`]: one name, one uniqueness domain, so a sign-up
+    /// cannot take a name another player is already known by.
+    pub async fn display_name_held(
+        &self,
+        username: &str,
+        nostr_pubkey: &str,
+    ) -> Result<bool, Error> {
+        let held: i64 = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM user
+             WHERE display_name = ? COLLATE NOCASE AND nostr_pubkey != ?)",
+        )
+        .bind(username)
+        .bind(nostr_pubkey)
+        .fetch_one(self.db_connection.read())
+        .await?;
+
+        Ok(held == 1)
+    }
+
     pub async fn update_password(
         &self,
         nostr_pubkey: &str,
@@ -594,6 +642,7 @@ mod tests {
             encrypted_bitcoin_private_key: "encrypted_key_123".to_string(),
             network: "testnet".to_string(),
             lightning_address: "tester@mock-wallet.dev".to_string(),
+            display_name: None,
         };
 
         let user = store
@@ -624,6 +673,7 @@ mod tests {
             encrypted_bitcoin_private_key: "encrypted_key_123".to_string(),
             network: "testnet".to_string(),
             lightning_address: "tester@mock-wallet.dev".to_string(),
+            display_name: None,
         };
 
         assert!(!store.user_exists("test_pubkey").await.unwrap());
@@ -644,6 +694,7 @@ mod tests {
             encrypted_bitcoin_private_key: "encrypted_key_123".to_string(),
             network: "testnet".to_string(),
             lightning_address: "tester@mock-wallet.dev".to_string(),
+            display_name: None,
         };
 
         store
@@ -655,6 +706,7 @@ mod tests {
             encrypted_bitcoin_private_key: "new_encrypted_key_456".to_string(),
             network: "mainnet".to_string(),
             lightning_address: "tester@mock-wallet.dev".to_string(),
+            display_name: None,
         };
 
         let updated_user = store
@@ -677,6 +729,7 @@ mod tests {
                 encrypted_bitcoin_private_key: format!("key_{}", i),
                 network: "testnet".to_string(),
                 lightning_address: "tester@mock-wallet.dev".to_string(),
+                display_name: None,
             };
             store
                 .register_user(format!("pubkey_{}", i), payload)
@@ -699,11 +752,13 @@ mod tests {
             encrypted_bitcoin_private_key: "testnet_key".to_string(),
             network: "testnet".to_string(),
             lightning_address: "tester@mock-wallet.dev".to_string(),
+            display_name: None,
         };
         let mainnet_payload = RegisterPayload {
             encrypted_bitcoin_private_key: "mainnet_key".to_string(),
             network: "mainnet".to_string(),
             lightning_address: "tester@mock-wallet.dev".to_string(),
+            display_name: None,
         };
 
         store
@@ -733,6 +788,7 @@ mod tests {
                 encrypted_bitcoin_private_key: format!("key_{}", i),
                 network: "testnet".to_string(),
                 lightning_address: "tester@mock-wallet.dev".to_string(),
+                display_name: None,
             };
             store
                 .register_user(format!("pubkey_{}", i), payload)
@@ -752,6 +808,7 @@ mod tests {
                 encrypted_bitcoin_private_key: format!("key_{}", i),
                 network: "testnet".to_string(),
                 lightning_address: "tester@mock-wallet.dev".to_string(),
+                display_name: None,
             };
             store
                 .register_user(format!("pubkey_{}", i), payload)
@@ -799,6 +856,7 @@ mod tests {
             encrypted_bitcoin_private_key: "encrypted_key_123".to_string(),
             network: "testnet".to_string(),
             lightning_address: "tester@mock-wallet.dev".to_string(),
+            display_name: None,
         };
 
         store

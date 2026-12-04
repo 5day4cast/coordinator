@@ -217,6 +217,40 @@ satchel_url = "https://wallet.5day4cast.com"
 
 For Helm, set `config.ui.satchelUrl`.
 
+### Watch party chat
+
+Players chat on a Nostr relay their browsers open directly. Set
+`ui_settings.chat_relay_url` to its address; with none set, the Watch party tab
+is hidden and `/watch` says chat is off.
+
+```toml
+[ui_settings]
+chat_relay_url = "wss://5day4cast.com/chat-relay"
+```
+
+This must not be the relay holding recovery records. That relay stops storing
+records at its size cap, and players recover funds from them, so chat volume must
+never share its database. For Helm, set `config.ui.chatRelayUrl`.
+
+### Names in chat and on leaderboards
+
+A player is shown by their leaderboard name, else their username. The username is
+this site's public handle, not a secret.
+
+A Nostr-extension account has no username, so its own Nostr profile supplies the
+name it arrives with. Set `ui_settings.profile_relays` to public relays that carry
+profiles; each entry joins the pages' `connect-src`, so keep the list short. With
+none set, such an account shows as its npub until it sets a leaderboard name.
+
+```toml
+[ui_settings]
+profile_relays = ["wss://relay.damus.io", "wss://nos.lol"]
+```
+
+Neither of this site's own relays can serve this: one stores kinds 5 and 30078,
+the other kinds 5 and 9, and a profile is kind 0. For Helm, set
+`config.ui.profileRelays`.
+
 ### Music
 
 Off by default. Set `ui_settings.music` to a public S3 folder of songs and every
