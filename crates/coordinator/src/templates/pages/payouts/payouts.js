@@ -404,7 +404,9 @@ function toggleLightningAddressForm() {
   else if (!touchScreen()) document.getElementById("payoutLightningAddress")?.focus();
 }
 
-// The leaderboard name: blank clears it, so the player shows as their short npub.
+// The leaderboard name: blank clears it, so the player is known by their username
+// again, or by their short npub when the account has none. The server re-renders
+// the panel, so the line above the field never goes stale.
 async function saveDisplayName() {
   const errorElement = document.getElementById("displayNameError");
   const button = document.getElementById("saveDisplayName");

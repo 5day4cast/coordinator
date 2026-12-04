@@ -631,7 +631,9 @@ pub async fn payouts_fragment(
     let payouts = payouts
         .inspect_err(|error| error!("failed to load payouts: {error}"))
         .unwrap_or_default();
-    let lightning_address = user.ok().and_then(|user| user.lightning_address);
+    let user = user.ok();
+    let username = user.as_ref().and_then(|user| user.username.clone());
+    let lightning_address = user.and_then(|user| user.lightning_address);
     let display_name = display_name
         .inspect_err(|error| error!("failed to load the leaderboard name: {error}"))
         .ok()
@@ -640,6 +642,7 @@ pub async fn payouts_fragment(
         &payouts,
         lightning_address.as_deref(),
         display_name.as_deref(),
+        username.as_deref(),
         state.recovery.is_some(),
         state.satchel_url.as_deref(),
     );
@@ -661,14 +664,30 @@ pub async fn watch_fragment(
     MaybeAuth(auth): MaybeAuth,
 ) -> Response {
     let title = "Watch party · 5day4cast";
-    if auth.is_none() {
+    let Some(NostrAuth { pubkey, .. }) = auth else {
         return signed_out(&headers, &state, title, "/watch", "the watch party");
-    }
+    };
+    // A player is known by their leaderboard name, else their username. A
+    // Nostr-extension account has neither and shows as an npub to everyone in the
+    // room, so the page offers it the way to pick a name.
+    let npub = npub(&pubkey);
+    let (display_name, username) = tokio::join!(
+        state.users_info.get_display_name_by_pubkey(&npub),
+        state.users_info.get_username_by_pubkey(&npub),
+    );
+    let named = |result: Result<Option<String>, _>| {
+        result
+            .inspect_err(|error| warn!("the watch party's name lookup failed: {error}"))
+            .ok()
+            .flatten()
+            .is_some()
+    };
+    let has_name = named(display_name) || named(username);
     page(
         &headers,
         &state,
         title,
-        watch_page(WATCH_ROOM),
+        watch_page(WATCH_ROOM, has_name),
         Caching::Private,
     )
 }

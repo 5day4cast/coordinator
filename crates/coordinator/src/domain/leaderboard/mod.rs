@@ -333,19 +333,26 @@ impl Leaderboards {
             if names.contains_key(&entry.pubkey) {
                 continue;
             }
-            // The name the player chose to show; a login username stays private.
-            let display_name = match nostr::PublicKey::from_hex(&entry.pubkey) {
+            // The name the player chose to show, else their username: this site's
+            // public handle, which the watch party's chat shows too, so one name
+            // identifies a player in both places. A Nostr-extension account has
+            // neither and shows as the start of its key.
+            let chosen = match nostr::PublicKey::from_hex(&entry.pubkey) {
                 Ok(pubkey) => {
                     let npub = pubkey.to_bech32().unwrap_or_else(|never| match never {});
-                    self.users
-                        .get_display_name_by_pubkey(&npub)
-                        .await
-                        .ok()
-                        .flatten()
+                    match self.users.get_display_name_by_pubkey(&npub).await {
+                        Ok(Some(name)) => Some(name),
+                        _ => self
+                            .users
+                            .get_username_by_pubkey(&npub)
+                            .await
+                            .ok()
+                            .flatten(),
+                    }
                 }
                 Err(_) => None,
             };
-            let name = display_name.unwrap_or_else(|| entry.pubkey.chars().take(8).collect());
+            let name = chosen.unwrap_or_else(|| entry.pubkey.chars().take(8).collect());
             names.insert(entry.pubkey.clone(), name);
         }
         names

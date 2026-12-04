@@ -49,17 +49,22 @@ test("the sign-up password's rules turn green as they are met", async ({ page })
   await expect(met).toHaveCount(5);
 });
 
-test("a player picks the name leaderboards show, never their login", async ({ page }) => {
+test("a player is known by their username until they pick another name", async ({ page }) => {
   await page.goto("/");
   const username = uniqueUsername();
   await registerWithUsername(page, username, "testPassword123!");
 
   await page.locator("#payoutsNavClick").click();
-  await expect(page.locator("#displayName")).toContainText("short npub");
+  // The username is this site's public handle, so a new account is already named.
+  await expect(page.locator("#displayName")).toContainText(
+    `You show as your username, ${username}`,
+  );
 
+  // Their own username is an allowed leaderboard name: nothing to keep private.
   await page.locator("#displayNameInput").fill(username);
   await page.locator("#saveDisplayName").click();
-  await expect(page.locator("#displayNameError")).toContainText("login username");
+  await expect(page.locator("#displayName")).toContainText(`You show as ${username}`);
+  await expect(page.locator("#displayNameError")).toBeEmpty();
 
   const name = `Storm ${username.slice(-6)}`;
   await page.locator("#displayNameInput").fill(name);

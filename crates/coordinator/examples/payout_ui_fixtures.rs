@@ -81,7 +81,14 @@ fn main() -> Result<(), Box<dyn Error>> {
             output.join(format!("{name}.html")),
             base(
                 &config,
-                payouts_page(rows, default_address, Some("Storm Chaser"), true, None),
+                payouts_page(
+                    rows,
+                    default_address,
+                    Some("Storm Chaser"),
+                    Some("stormy"),
+                    true,
+                    None,
+                ),
             )
             .into_string(),
         )?;

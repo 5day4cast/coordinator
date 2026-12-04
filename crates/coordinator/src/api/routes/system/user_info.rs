@@ -501,9 +501,13 @@ pub struct DisplayNameResponse {
 }
 
 /// A leaderboard name, its spaces tidied: 3 to 24 ASCII letters, digits, spaces, `_`, `-` or
-/// `.`, starting with a letter or digit. It can't look like the npub other players show as, or
-/// be the account's own login username, which stays private. Blank means none.
-fn checked_display_name(name: &str, username: Option<&str>) -> Result<Option<String>, String> {
+/// `.`, starting with a letter or digit. It can't look like the npub other players show as.
+/// Blank means none, and the player is then known by their username.
+///
+/// A name equal to the account's own username is allowed: the username is this site's public
+/// handle (see [`lookup_player_names`]), so there is nothing to keep private by refusing it.
+/// Another account's name is still refused, by `UserInfo::set_display_name`.
+fn checked_display_name(name: &str) -> Result<Option<String>, String> {
     let name = name.split_whitespace().collect::<Vec<_>>().join(" ");
     if name.is_empty() {
         return Ok(None);
@@ -522,9 +526,6 @@ fn checked_display_name(name: &str, username: Option<&str>) -> Result<Option<Str
     }
     if name.to_ascii_lowercase().starts_with("npub") {
         return Err("A leaderboard name can't start with npub".to_string());
-    }
-    if username.is_some_and(|username| username.eq_ignore_ascii_case(&name)) {
-        return Err("Pick a name other than your login username, which stays private".to_string());
     }
     Ok(Some(name))
 }
@@ -547,16 +548,22 @@ pub struct NameLookupResponse {
     pub names: HashMap<String, String>,
 }
 
-/// Names for the authors of the watch party's chat messages. Signed with an
-/// account's Nostr key, so only a player resolves names.
+/// Names for the authors of the watch party's chat messages, so a reader
+/// recognizes who they are playing against. Signed with an account's Nostr key,
+/// so only a player resolves names.
 ///
-/// CAUTION: this returns `display_name`, then the account's login `username`.
-/// Two other places keep a login username private: `checked_display_name`
-/// refuses a leaderboard name that equals it, and `Leaderboards::player_names`
-/// shows a pubkey instead. `/api/v1/users/username/login` takes a username as a
-/// credential, so publishing one names a login target. The owner chose this
-/// order on 3 December 2026. To keep usernames private, delete the
-/// `get_username_by_pubkey` fallback below; the page then shows an npub.
+/// The name is the leaderboard name the player chose, else their username. The
+/// username is this site's public handle, not a secret: a player who chose no
+/// leaderboard name is known by it, here and on the leaderboard
+/// (`Leaderboards::player_names`). The owner decided this on 3 December 2026,
+/// which is why `checked_display_name` no longer refuses a leaderboard name
+/// equal to the username.
+///
+/// SECURITY: `/api/v1/users/username/login` takes the username as half of its
+/// credential pair, so a public handle leaves the password as the only secret
+/// and makes accounts enumerable. The password is scrypt-stretched in the
+/// browser and the route is rate limited (`api.rate_limit.auth_per_second`).
+/// A Nostr-extension account has no username and shows as an npub.
 pub async fn lookup_player_names(
     State(state): State<Arc<AppState>>,
     AuthedJson { body, .. }: AuthedJson<NameLookupPayload>,
@@ -623,15 +630,8 @@ pub async fn set_display_name(
     }: AuthedJson<DisplayNamePayload>,
 ) -> Result<impl IntoResponse, ApiError> {
     let nostr_pubkey = pubkey.to_bech32().unwrap_or_else(|never| match never {});
-    let username = state
-        .users_info
-        .get_username_by_pubkey(&nostr_pubkey)
-        .await?;
-    let display_name = checked_display_name(
-        body.display_name.as_deref().unwrap_or_default(),
-        username.as_deref(),
-    )
-    .map_err(|message| ApiError::from(domain::Error::BadRequest(message)))?;
+    let display_name = checked_display_name(body.display_name.as_deref().unwrap_or_default())
+        .map_err(|message| ApiError::from(domain::Error::BadRequest(message)))?;
     state
         .users_info
         .set_display_name(&nostr_pubkey, display_name.clone())
@@ -883,25 +883,24 @@ mod display_name_tests {
     use super::*;
 
     #[test]
-    fn a_leaderboard_name_is_short_plain_and_never_the_login() {
+    fn a_leaderboard_name_is_short_and_plain() {
         assert_eq!(
-            checked_display_name("  Storm   Chaser ", None),
+            checked_display_name("  Storm   Chaser "),
             Ok(Some("Storm Chaser".to_string()))
         );
-        assert_eq!(checked_display_name("   ", Some("alice")), Ok(None));
-        for refused in [
-            "ab",
-            "a".repeat(25).as_str(),
-            "_lead",
-            "café",
-            "Npub1abc",
-            "Alice",
-        ] {
-            assert!(
-                checked_display_name(refused, Some("alice")).is_err(),
-                "{refused}"
-            );
+        // Blank clears it; the player is then known by their username.
+        assert_eq!(checked_display_name("   "), Ok(None));
+        for refused in ["ab", "a".repeat(25).as_str(), "_lead", "café", "Npub1abc"] {
+            assert!(checked_display_name(refused).is_err(), "{refused}");
         }
+    }
+
+    /// The username is this site's public handle, so a player may make it their
+    /// leaderboard name. Taking *another* account's name is still refused, by
+    /// `UserInfo::set_display_name`.
+    #[test]
+    fn a_player_may_use_their_own_username_as_their_name() {
+        assert_eq!(checked_display_name("alice"), Ok(Some("alice".to_string())));
     }
 }
 

@@ -101,3 +101,13 @@ html.site .watch-input {
     height: min(50vh, 22rem);
   }
 }
+
+/* Shown to a player with no leaderboard name: everyone sees their npub. */
+.watch-anonymous {
+  max-width: 48rem;
+  margin-bottom: 1.25rem !important;
+  padding: 0.6rem 0.85rem;
+  background: var(--slab);
+  color: var(--card-ink);
+  border-left: 4px solid var(--stripe-a);
+}
