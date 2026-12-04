@@ -25,6 +25,19 @@ pub const MAX_CHAT_MESSAGE_CHARS: usize = 1000;
 /// Longest room name, in characters.
 const MAX_CHAT_ROOM_CHARS: usize = 64;
 
+/// How far ahead of this browser's clock a chat message may be stamped. The chat
+/// relay refuses an event further ahead than its own `reject_future_seconds`, but
+/// this gate must not depend on a relay's configuration: an unbounded
+/// `created_at` reaches `new Date(...).toISOString()` on the page, which throws
+/// above about 8.64e15 ms, and a far-future stamp would sort a message to the
+/// bottom of every reader's view where the on-screen limit never prunes it.
+const MAX_CHAT_FUTURE_SECS: u64 = 15 * 60;
+
+/// Earliest a chat message may be stamped: 2024-01-01. Nothing older can be a
+/// message in this room, and it keeps a stamp of 0 from sorting to the top for
+/// good.
+const MIN_CHAT_CREATED_AT: u64 = 1_704_067_200;
+
 /// The user's Nostr identity: signs NIP-98 HTTP auth and encrypts wallet
 /// backups to itself. It makes no relay connections.
 #[derive(Clone, Default)]
@@ -178,6 +191,11 @@ pub fn read_chat_message(json: &str, room: &str) -> Result<ChatMessage, NostrErr
     if content.is_empty() || content.chars().count() > MAX_CHAT_MESSAGE_CHARS {
         return Err(NostrError::InvalidRequest("chat event content"));
     }
+    let created_at = event.created_at.as_secs();
+    let now = Timestamp::now().as_secs();
+    if created_at < MIN_CHAT_CREATED_AT || created_at > now.saturating_add(MAX_CHAT_FUTURE_SECS) {
+        return Err(NostrError::InvalidRequest("chat event time"));
+    }
     Ok(ChatMessage {
         id: event.id.to_hex(),
         pubkey: event.pubkey.to_hex(),
@@ -185,7 +203,7 @@ pub fn read_chat_message(json: &str, room: &str) -> Result<ChatMessage, NostrErr
             .pubkey
             .to_bech32()
             .unwrap_or_else(|never| match never {}),
-        created_at: event.created_at.as_secs(),
+        created_at,
         content: content.to_owned(),
     })
 }
@@ -436,6 +454,31 @@ mod tests {
         assert_eq!(message.npub, pubkey.to_bech32().unwrap());
         assert_eq!(message.content, "hail in Boulder");
         assert_eq!(message.id, event.id.to_hex());
+    }
+
+    #[test]
+    fn a_message_stamped_outside_the_window_is_refused() {
+        let keys = Keys::generate();
+        let now = Timestamp::now().as_secs();
+        let message = |created_at: u64| {
+            EventBuilder::new(Kind::Custom(CHAT_MESSAGE_KIND), "hello")
+                .tag(Tag::custom(TagKind::h(), ["lobby"]))
+                .custom_created_at(Timestamp::from(created_at))
+                .sign_with_keys(&keys)
+                .unwrap()
+                .as_json()
+        };
+        // Inside the window: now, and a clock a few minutes fast.
+        assert!(read_chat_message(&message(now), "lobby").is_ok());
+        assert!(read_chat_message(&message(now + 60), "lobby").is_ok());
+        // A stamp the page would turn into an Invalid Date, and one that would
+        // pin the message below every other for good.
+        for refused in [0, 1, MIN_CHAT_CREATED_AT - 1, now + 3600, u64::MAX / 2] {
+            assert!(
+                read_chat_message(&message(refused), "lobby").is_err(),
+                "{refused} was accepted"
+            );
+        }
     }
 
     #[test]

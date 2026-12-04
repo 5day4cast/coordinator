@@ -37,6 +37,12 @@ const watchChat = {
   limit: 1_000,
   // Set while watchStart runs, so one navigation opens one socket.
   starting: false,
+  // A pending name-lookup retry, and how long the next one waits.
+  namesRetry: null,
+  namesBackoff: WATCH_BACKOFF_MS,
+  // The form the submit listener is on, so a page swapped in while the module
+  // loaded is wired exactly once.
+  wired: null,
 };
 
 function watchElements() {
@@ -139,11 +145,19 @@ function watchRenameAll() {
 
 // Names for the authors on screen, in one signed request. A failure leaves the
 // npub showing, so chat keeps working when the lookup is unavailable.
+//
+// `/api/v1/users/names` shares a rate limiter with log-in and sign-up, keyed by
+// address, so a failure must never retry at once: that would spend the whole
+// bucket and lock the player, and anyone behind the same address, out of logging
+// in. A failed attempt waits, and only an attempt that resolved something asks
+// again straight away.
 async function watchResolveNames() {
   if (watchChat.lookingUp || watchChat.unresolved.size === 0) return;
   if (!session.nostrClient?.isSignerReady?.()) return;
+  if (watchChat.namesRetry) return;
   watchChat.lookingUp = true;
   const asking = [...watchChat.unresolved].slice(0, WATCH_NAMES_PER_LOOKUP);
+  let resolved = false;
   try {
     const client = new AuthorizedClient(session.nostrClient, document.body.dataset.apiBase);
     const response = await client.post(
@@ -157,11 +171,24 @@ async function watchResolveNames() {
       watchChat.names.set(pubkey, names?.[pubkey] ?? null);
       watchChat.unresolved.delete(pubkey);
     }
+    resolved = true;
+    watchChat.namesBackoff = WATCH_BACKOFF_MS;
     watchRenameAll();
   } catch (error) {
     console.warn("Resolving chat names failed:", error);
   } finally {
     watchChat.lookingUp = false;
+  }
+  if (!resolved) {
+    // Nothing was taken off `unresolved`, so asking again now would loop without
+    // end. Wait, lengthening the wait each time, and leave the npubs showing.
+    const wait = watchChat.namesBackoff;
+    watchChat.namesBackoff = Math.min(wait * 2, WATCH_BACKOFF_MAX_MS);
+    watchChat.namesRetry = setTimeout(() => {
+      watchChat.namesRetry = null;
+      watchResolveNames();
+    }, wait);
+    return;
   }
   // More authors may have arrived while this request was out.
   if (watchChat.unresolved.size > 0) watchResolveNames();
@@ -238,7 +265,9 @@ function watchConnect() {
       watchChat.backoff = WATCH_BACKOFF_MS;
       watchSay("");
       watchEnable(true);
-    } else if (verb === "OK") {
+    } else if (verb === "OK" && watchChat.sent.has(data[1])) {
+      // Only for a message this page published: otherwise a relay could print
+      // text of its own choosing into the page's status line.
       const text = watchChat.sent.get(data[1]);
       watchChat.sent.delete(data[1]);
       if (data[2] !== true) {
@@ -315,22 +344,33 @@ async function watchSendMessage(event) {
   }
 }
 
+// The form and its counter, bound to whatever is on screen now. Called after the
+// WASM module loads, and again on a later navigation, so it tracks the element
+// rather than a one-time flag: htmx replaces the form on every navigation, and a
+// listener left on a detached form would leave Send doing a native page GET with
+// the player's message in the query string.
+function watchWire(elements) {
+  if (!elements.form || watchChat.wired === elements.form) return;
+  elements.form.addEventListener("submit", watchSendMessage);
+  elements.input?.addEventListener("input", watchCountdown);
+  watchChat.wired = elements.form;
+}
+
 async function watchStart(root) {
   const relay = document.body.dataset.chatRelay;
-  const elements = watchElements();
-  if (!elements) return;
+  if (!watchElements()) return;
   // htmx processes several elements per navigation, and this function waits for
   // the WASM module, so without this two runs could open two sockets.
   if (watchChat.starting) return;
   watchChat.starting = true;
   try {
-    await watchOpen(root, elements, relay);
+    await watchOpen(root, relay);
   } finally {
     watchChat.starting = false;
   }
 }
 
-async function watchOpen(root, elements, relay) {
+async function watchOpen(root, relay) {
   watchChat.room = root.dataset.room || "lobby";
   if (!relay) {
     watchSay("Chat is off: this site has no chat relay configured.");
@@ -338,8 +378,6 @@ async function watchOpen(root, elements, relay) {
     return;
   }
   watchEnable(false);
-  elements.form?.addEventListener("submit", watchSendMessage);
-  elements.input?.addEventListener("input", watchCountdown);
 
   try {
     await initWasm();
@@ -347,15 +385,19 @@ async function watchOpen(root, elements, relay) {
     watchSay("Chat could not start: the signer failed to load.");
     return;
   }
+  // The page may have been navigated away from, or swapped for a new one, while
+  // the module loaded. Take the elements on screen now: a relay nobody is
+  // watching must not be opened, and the form that is showing must be the one
+  // that is wired.
+  const elements = watchElements();
+  if (!elements) return;
   watchChat.limit = session.wasm.maxChatMessageChars();
   if (elements.input) elements.input.maxLength = watchChat.limit;
+  watchWire(elements);
   watchCountdown();
   if (!session.nostrClient?.isSignerReady?.()) {
     watchSay("Log in to join the chat.");
   }
-  // The page may have been navigated away from while the module loaded; a relay
-  // nobody is watching must not be opened.
-  if (!document.getElementById("watch")) return;
   watchChat.live = true;
   watchChat.backoff = WATCH_BACKOFF_MS;
   watchConnect();
@@ -365,6 +407,11 @@ function watchStop() {
   watchChat.live = false;
   clearTimeout(watchChat.timer);
   watchChat.timer = null;
+  clearTimeout(watchChat.namesRetry);
+  watchChat.namesRetry = null;
+  watchChat.namesBackoff = WATCH_BACKOFF_MS;
+  // The form goes with the page, so the next one is wired afresh.
+  watchChat.wired = null;
   const socket = watchChat.socket;
   watchChat.socket = null;
   try {
@@ -383,6 +430,17 @@ function setupWatch() {
   const begin = () => {
     const root = document.getElementById("watch");
     if (root && !watchChat.live) watchStart(root);
+    // Already live and the page came back: htmx swapped in a new form, so wire
+    // that one. Nothing else restarts, since the socket is still good.
+    if (root && watchChat.live) {
+      const elements = watchElements();
+      if (elements) {
+        watchWire(elements);
+        if (elements.input) elements.input.maxLength = watchChat.limit;
+        watchCountdown();
+        watchEnable(Boolean(watchChat.socket));
+      }
+    }
     if (!root && watchChat.live) watchStop();
   };
   document.addEventListener("htmx:after:process", begin);

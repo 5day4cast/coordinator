@@ -272,6 +272,15 @@ impl UserStore {
     }
 
     /// Whether another account already shows `display_name`, ignoring case.
+    /// Whether another account is already known by `name`, as either its leaderboard name or
+    /// its username.
+    ///
+    /// Both columns feed the one name players see (`lookup_player_names`,
+    /// `Leaderboards::player_names`), so they are one uniqueness domain. Checking only
+    /// `display_name` would let an account take another's username as its leaderboard name and
+    /// appear as them, and would then hold that name against its owner, since the leaderboard
+    /// name index is unique. The comparison is case-insensitive in both columns, so `Alice`
+    /// cannot stand in for `alice`.
     pub async fn display_name_taken(
         &self,
         display_name: &str,
@@ -279,8 +288,10 @@ impl UserStore {
     ) -> Result<bool, Error> {
         let taken: i64 = sqlx::query_scalar(
             "SELECT EXISTS(SELECT 1 FROM user
-             WHERE display_name = ? COLLATE NOCASE AND nostr_pubkey != ?)",
+             WHERE (display_name = ? COLLATE NOCASE OR username = ? COLLATE NOCASE)
+               AND nostr_pubkey != ?)",
         )
+        .bind(display_name)
         .bind(display_name)
         .bind(nostr_pubkey)
         .fetch_one(self.db_connection.read())
@@ -453,6 +464,55 @@ impl UserStore {
                 .await?;
 
         Ok(result == 1)
+    }
+
+    /// The name each of `npubs` is known by: its leaderboard name, else its username. An
+    /// account with neither, and an npub with no account, are left out.
+    ///
+    /// One statement rather than two reads per key: with no leaderboard names set, a per-key
+    /// pair of lookups costs twice the round trips for the same answer.
+    pub async fn names_by_pubkey(
+        &self,
+        npubs: &[String],
+    ) -> Result<std::collections::HashMap<String, String>, Error> {
+        if npubs.is_empty() {
+            return Ok(std::collections::HashMap::new());
+        }
+        let placeholders = vec!["?"; npubs.len()].join(",");
+        let mut query = sqlx::query_as::<_, (String, Option<String>, Option<String>)>(&format!(
+            "SELECT nostr_pubkey, display_name, username FROM user
+             WHERE nostr_pubkey IN ({placeholders})"
+        ));
+        for npub in npubs {
+            query = query.bind(npub);
+        }
+        let rows = query.fetch_all(self.db_connection.read()).await?;
+        Ok(rows
+            .into_iter()
+            .filter_map(|(npub, display_name, username)| {
+                display_name.or(username).map(|name| (npub, name))
+            })
+            .collect())
+    }
+
+    /// Whether another account already shows as `username` through its leaderboard name. The
+    /// mirror of [`Self::display_name_taken`]: one name, one uniqueness domain, so a sign-up
+    /// cannot take a name another player is already known by.
+    pub async fn display_name_held(
+        &self,
+        username: &str,
+        nostr_pubkey: &str,
+    ) -> Result<bool, Error> {
+        let held: i64 = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM user
+             WHERE display_name = ? COLLATE NOCASE AND nostr_pubkey != ?)",
+        )
+        .bind(username)
+        .bind(nostr_pubkey)
+        .fetch_one(self.db_connection.read())
+        .await?;
+
+        Ok(held == 1)
     }
 
     pub async fn update_password(

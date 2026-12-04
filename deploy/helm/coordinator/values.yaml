@@ -183,6 +183,16 @@ config:
     # Optional Satchel test-network wallet origin, e.g. "https://wallet.5day4cast.com".
     # Refused on mainnet.
     satchelUrl: ""
+    # Optional chat relay for the Watch party, e.g. "wss://5day4cast.com/chat-relay".
+    # Players' browsers open it and publish their own signed messages. Empty hides the
+    # Watch party tab. Must not be the relay holding recovery records: that one stops
+    # storing them at its size cap.
+    chatRelayUrl: ""
+    # Optional public relays a Nostr-extension sign-up's own profile (kind 0) is read
+    # from, so the player arrives with the name their other Nostr clients show. A
+    # username sign-up needs none. Each entry joins the pages' connect-src, so keep the
+    # list short, e.g. ["wss://relay.damus.io", "wss://nos.lol"].
+    profileRelays: []
     # Optional public S3 folder of songs for the site's music button, which anyone may list, such
     # as "https://my-bucket.s3.us-east-1.amazonaws.com/songs".
     music:

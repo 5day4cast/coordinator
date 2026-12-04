@@ -384,6 +384,19 @@ pub async fn register_username(
         Err(e) => return Err(ApiError::from(e)),
     }
 
+    // A username is the name players see when an account sets no leaderboard name, so it may
+    // not be one another account already shows as. Without this, a sign-up could take a
+    // player's leaderboard name as its username and appear as them.
+    if state
+        .users_info
+        .display_name_held(&body.username, &nostr_pubkey)
+        .await?
+    {
+        return Err(ApiError::from(domain::Error::BadRequest(
+            "Username is already taken".to_string(),
+        )));
+    }
+
     let password_hash = hash_auth_key_blocking(body.auth_key).await?;
 
     let user = match state
@@ -574,8 +587,7 @@ pub struct NameLookupResponse {
 }
 
 /// Names for the authors of the watch party's chat messages, so a reader
-/// recognizes who they are playing against. Signed with an account's Nostr key,
-/// so only a player resolves names.
+/// recognizes who they are playing against.
 ///
 /// The name is the leaderboard name the player chose, else their username. The
 /// username is this site's public handle, not a secret: a player who chose no
@@ -584,36 +596,34 @@ pub struct NameLookupResponse {
 /// which is why `checked_display_name` no longer refuses a leaderboard name
 /// equal to the username.
 ///
-/// SECURITY: `/api/v1/users/username/login` takes the username as half of its
-/// credential pair, so a public handle leaves the password as the only secret
-/// and makes accounts enumerable. The password is scrypt-stretched in the
-/// browser and the route is rate limited (`api.rate_limit.auth_per_second`).
-/// A Nostr-extension account has no username and shows as an npub.
+/// The request is signed with a Nostr key and the signer must hold an account:
+/// `NostrAuth` proves control of a key alone, and anyone can make a key, so
+/// without the account check this would map any npub to its 5day4cast name for
+/// the whole internet. That mapping is the username half of
+/// `/api/v1/users/username/login`'s credential pair, so keep the check.
+///
+/// A Nostr-extension account with no leaderboard name has neither and is left
+/// out; the page shows its npub.
 pub async fn lookup_player_names(
     State(state): State<Arc<AppState>>,
-    AuthedJson { body, .. }: AuthedJson<NameLookupPayload>,
+    AuthedJson {
+        auth: NostrAuth { pubkey, .. },
+        body,
+    }: AuthedJson<NameLookupPayload>,
 ) -> Result<impl IntoResponse, ApiError> {
-    let mut names = HashMap::new();
-    for (hex, npub) in lookup_keys(&body.pubkeys)? {
-        let display_name = state
-            .users_info
-            .get_display_name_by_pubkey(&npub)
-            .await
-            .ok()
-            .flatten();
-        let name = match display_name {
-            Some(name) => Some(name),
-            None => state
-                .users_info
-                .get_username_by_pubkey(&npub)
-                .await
-                .ok()
-                .flatten(),
-        };
-        if let Some(name) = name {
-            names.insert(hex, name);
-        }
-    }
+    let asking = pubkey.to_bech32().unwrap_or_else(|never| match never {});
+    // A signature proves a key, not an account. Players resolve names; a key made
+    // for the purpose does not.
+    state.users_info.login(asking).await?;
+
+    let keys = lookup_keys(&body.pubkeys)?;
+    let npubs: Vec<String> = keys.iter().map(|(_, npub)| npub.clone()).collect();
+    let by_npub = state.users_info.names_by_pubkey(&npubs).await?;
+    // Back to the hex the request used, which is what the page's events carry.
+    let names = keys
+        .into_iter()
+        .filter_map(|(hex, npub)| by_npub.get(&npub).map(|name| (hex, name.clone())))
+        .collect();
     Ok((StatusCode::OK, Json(NameLookupResponse { names })))
 }
 
@@ -631,17 +641,18 @@ fn lookup_keys(pubkeys: &[String]) -> Result<Vec<(String, String)>, domain::Erro
     }
     Ok(pubkeys
         .iter()
+        .map(|hex| hex.to_ascii_lowercase())
         .collect::<BTreeSet<_>>()
         .into_iter()
         .filter_map(|hex| {
-            let pubkey = PublicKey::from_hex(hex).ok()?;
+            let pubkey = PublicKey::from_hex(&hex).ok()?;
             // `from_hex` parses 32 bytes and checks no curve, as the comment in
             // coordinator-wasm's `nostr/types.rs` records. No account can hold a
             // key that is not a point, so refuse it here rather than ask the
             // database for a name it cannot have.
             pubkey.xonly().ok()?;
             let npub = pubkey.to_bech32().unwrap_or_else(|never| match never {});
-            Some((hex.clone(), npub))
+            Some((hex, npub))
         })
         .collect())
 }

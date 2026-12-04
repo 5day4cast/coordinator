@@ -247,7 +247,10 @@ fn register_modal(recovery: RecoveryHelp, satchel: Option<&str>) -> Markup {
                                     input class="input" type="text" id="registerUsernameInput" data-initial-focus
                                           placeholder="username";
                                 }
-                                p class="help" { "3-32 characters, letters, numbers, underscores, hyphens" }
+                                p class="help" {
+                                    "3-32 characters, letters, numbers, underscores, hyphens. "
+                                    "Other players see this name on leaderboards and in chat."
+                                }
                             }
                             div class="field" {
                                 label class="label" for="registerPassword" { "Password" }

@@ -111,3 +111,10 @@ html.site .watch-input {
   color: var(--card-ink);
   border-left: 4px solid var(--stripe-a);
 }
+
+/* A message is bounded in characters, not in lines, so one made of newlines could
+   otherwise fill the whole box. It scrolls on its own instead. */
+.watch-said {
+  max-height: 9rem;
+  overflow-y: auto;
+}

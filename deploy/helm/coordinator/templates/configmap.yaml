@@ -50,6 +50,12 @@ data:
     {{- if .Values.config.ui.satchelUrl }}
     satchel_url = {{ .Values.config.ui.satchelUrl | quote }}
     {{- end }}
+    {{- if .Values.config.ui.chatRelayUrl }}
+    chat_relay_url = {{ .Values.config.ui.chatRelayUrl | quote }}
+    {{- end }}
+    {{- if .Values.config.ui.profileRelays }}
+    profile_relays = [{{ range $i, $relay := .Values.config.ui.profileRelays }}{{ if $i }}, {{ end }}{{ $relay | quote }}{{ end }}]
+    {{- end }}
     {{- if .Values.config.ui.music.url }}
 
     [ui_settings.music]
