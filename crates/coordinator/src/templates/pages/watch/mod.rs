@@ -1,7 +1,8 @@
 use maud::{html, Markup};
+use serde::Serialize;
 
 /// A city a monitor can be tuned to, where WeatherStar reads its weather.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct TuningCity {
     pub name: String,
     pub lat: f64,
@@ -17,6 +18,26 @@ pub enum Viewer {
     Named,
 }
 
+/// Major cities spread across the lower 48, which every tuner offers whatever is being played.
+/// Each sits where the oracle's station for it does, so a contest's city lines up with it.
+const AROUND_THE_COUNTRY: [(&str, f64, f64); 15] = [
+    ("Atlanta, GA", 33.6297, -84.4422),
+    ("Boston, MA", 42.3606, -71.0097),
+    ("Chicago, IL", 41.9602, -87.9316),
+    ("Dallas, TX", 32.8974, -97.022),
+    ("Denver, CO", 39.8466, -104.6562),
+    ("Kansas City, MO", 39.2975, -94.7309),
+    ("Los Angeles, CA", 33.9382, -118.3866),
+    ("Miami, FL", 25.7881, -80.3169),
+    ("Minneapolis, MN", 44.8852, -93.2313),
+    ("New Orleans, LA", 29.9974, -90.2777),
+    ("New York, NY", 40.779, -73.9692),
+    ("Phoenix, AZ", 33.4278, -112.0037),
+    ("Salt Lake City, UT", 40.7707, -111.965),
+    ("San Francisco, CA", 37.6196, -122.3656),
+    ("Seattle, WA", 47.4447, -122.3144),
+];
+
 /// One competition's cities, listed together in each monitor's tuner.
 #[derive(Debug, Clone, PartialEq)]
 pub struct TuningGroup {
@@ -28,9 +49,11 @@ pub struct TuningGroup {
 /// chat, which the chat relay carries.
 ///
 /// The monitors frame this site's own WeatherStar (`/weatherstar/`). `watch.js` sets each one's
-/// address from its tuner: a city from `cities` and a channel, which is the set of WeatherStar
-/// screens it loops through. How many monitors show, the scan lines, whether the chat shows and
-/// each tuning are kept in the player's browser.
+/// address from its tuner: a city and a channel, which is the set of WeatherStar screens it loops
+/// through. The tuner lists `cities` and `AROUND_THE_COUNTRY`, and its search finds any city
+/// the oracle has a station in (`/watch/cities`). How many monitors show and in what order, the
+/// scan lines, theater mode, whether the chat shows and each tuning are kept in the player's
+/// browser.
 ///
 /// `watch.js` opens the relay the page shell names in `data-chat-relay`, shows the messages
 /// the relay holds for `room`, and publishes each message the player signs. The room reaches
@@ -46,22 +69,6 @@ pub struct TuningGroup {
 /// Nostr-extension sign-up is, shows as a shortened `npub`. The page then says so and links to
 /// where a name is set, because an npub tells nobody who is playing.
 pub fn watch_page(room: &str, viewer: Viewer, cities: &[TuningGroup]) -> Markup {
-    // With no competition running, or the oracle's stations not read in time, the monitors
-    // show the city the lobby's WeatherStar opens on.
-    let fallback;
-    let cities = if cities.is_empty() {
-        fallback = [TuningGroup {
-            label: "No contest running".into(),
-            cities: vec![TuningCity {
-                name: "Chicago, IL".into(),
-                lat: 41.9,
-                lon: -87.6,
-            }],
-        }];
-        &fallback[..]
-    } else {
-        cities
-    };
     html! {
         div id="watch" class="account-page watch-page" data-room=(room) {
             h1 class="is-sr-only" { "Watch party" }
@@ -95,6 +102,10 @@ pub fn watch_page(room: &str, viewer: Viewer, cities: &[TuningGroup]) -> Markup 
                     span class="bar-actions" {
                         button type="button" class="bar-toggle" id="roomChatShow" hidden {
                             "Show chat"
+                        }
+                        button type="button" class="bar-button" id="roomTheater"
+                               data-theater hidden {
+                            span class="theater-label" { "Theater" }
                         }
                         button type="button" class="bar-button" id="roomFullscreen"
                                data-fullscreen hidden {
@@ -159,10 +170,21 @@ fn monitor(channel: usize, cities: &[TuningGroup]) -> Markup {
     html! {
         figure class="monitor" hidden[channel > 1] {
             figcaption class="plate" {
-                span class="plate-ch" { "CH " (channel) }
+                span class="plate-grip" title="Drag to swap screens" aria-hidden="true" {
+                    svg viewBox="0 0 10 16" {
+                        @for cy in [3, 8, 13] {
+                            circle cx="2.5" cy=(cy) r="1.5" {}
+                            circle cx="7.5" cy=(cy) r="1.5" {}
+                        }
+                    }
+                }
                 span class="plate-city" {}
                 span class="plate-channel" {}
                 button type="button" class="tune" aria-expanded="false" { "Tune" }
+                button type="button" class="plate-theater" data-theater {
+                    (theater_icon())
+                    span class="theater-label" { "Theater" }
+                }
                 button type="button" class="plate-fullscreen" data-fullscreen {
                     (fullscreen_icon())
                     span class="fullscreen-label" { "Fullscreen" }
@@ -171,14 +193,31 @@ fn monitor(channel: usize, cities: &[TuningGroup]) -> Markup {
             div class="screen" {
                 iframe title={ "WeatherStar monitor " (channel) } loading="lazy" tabindex="-1" {}
                 // WeatherStar runs as a kiosk, so taps and clicks land here: a tap shows the
-                // fullscreen button, a double tap goes fullscreen.
+                // theater and fullscreen buttons, a double tap goes fullscreen.
                 div class="screen-tap" aria-hidden="true" {}
+                button type="button" class="screen-theater" data-theater {
+                    (theater_icon())
+                    span class="theater-label is-sr-only" { "Theater" }
+                }
                 button type="button" class="screen-fullscreen" data-fullscreen {
                     (fullscreen_icon())
                     span class="fullscreen-label is-sr-only" { "Fullscreen" }
                 }
             }
             form class="tuner" hidden {
+                // watch.js suggests the cities that match as the player types, and puts the one
+                // they pick in the City list.
+                div class="tuner-search" {
+                    label {
+                        "Search"
+                        input type="search" name="search" placeholder="City or state, like Boise"
+                              autocomplete="off" spellcheck="false" role="combobox"
+                              aria-autocomplete="list" aria-expanded="false"
+                              aria-controls={ "tunerSuggestions" (channel) };
+                    }
+                    ul id={ "tunerSuggestions" (channel) } class="tuner-suggestions"
+                       role="listbox" aria-label="Matching cities" hidden {}
+                }
                 label {
                     "City"
                     select name="city" {
@@ -190,12 +229,26 @@ fn monitor(channel: usize, cities: &[TuningGroup]) -> Markup {
                                 }
                             }
                         }
+                        optgroup label="Around the country" {
+                            @for (name, lat, lon) in AROUND_THE_COUNTRY {
+                                option value=(name) data-lat=(lat) data-lon=(lon) { (name) }
+                            }
+                        }
                     }
                 }
                 // watch.js lists the channels, beside the screens each one shows.
                 label { "Showing" select name="channel" {} }
                 button type="submit" { "Tune in" }
             }
+        }
+    }
+}
+
+/// A wide screen.
+fn theater_icon() -> Markup {
+    html! {
+        svg class="fs-icon" viewBox="0 0 24 24" aria-hidden="true" {
+            rect x="2" y="6" width="20" height="12" rx="1" {}
         }
     }
 }
@@ -262,6 +315,7 @@ mod tests {
             "roomScanLines",
             "roomChatShow",
             "roomChatHide",
+            "roomTheater",
             "roomFullscreen",
         ] {
             assert!(html.contains(&format!(r#"id="{id}""#)), "{id} is missing");
@@ -269,7 +323,7 @@ mod tests {
     }
 
     #[test]
-    fn the_tuners_list_each_competitions_cities_and_fall_back_to_one() {
+    fn the_tuners_list_each_competitions_cities_then_cities_across_the_country() {
         let cities = [TuningGroup {
             label: "Lake Effect".into(),
             cities: vec![TuningCity {
@@ -282,9 +336,13 @@ mod tests {
         // One tuner per monitor, each with the competition's cities and where they are.
         assert_eq!(html.matches(r#"<optgroup label="Lake Effect">"#).count(), 4);
         assert!(html.contains(r#"value="Buffalo, NY" data-lat="42.94" data-lon="-78.73""#));
-        assert!(!html.contains("Chicago, IL"));
+        let country = r#"<optgroup label="Around the country">"#;
+        assert_eq!(html.matches(country).count(), 4);
+        assert!(html.find("Lake Effect") < html.find(country));
 
+        // With no contest running, the cities across the country are all there is.
         let html = watch_page("lobby", Viewer::Named, &[]).into_string();
-        assert!(html.contains(r#"value="Chicago, IL""#));
+        assert_eq!(html.matches("<optgroup").count(), 4);
+        assert_eq!(html.matches(r#"value="Seattle, WA""#).count(), 4);
     }
 }

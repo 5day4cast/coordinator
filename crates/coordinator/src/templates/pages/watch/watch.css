@@ -112,6 +112,10 @@ html.site .watch-input {
   }
 }
 
+.watch-page:has(.watch-anonymous) #watchRoom {
+  --above-wall: 17.5rem;
+}
+
 /* Shown to a player with no leaderboard name: everyone sees their npub. */
 .watch-anonymous {
   max-width: 48rem;
@@ -131,6 +135,10 @@ html.site .watch-input {
 
 /* The room: its controls, the monitor wall and the chat. It is also what goes fullscreen. */
 #watchRoom {
+  /* The bar above each monitor, and what sits above the wall with the page at its top: the
+     header, the page's margin and the room's bar. The monitors' sizes leave room for both. */
+  --plate-h: 2.75rem;
+  --above-wall: 12rem;
   display: grid;
   grid-template-columns: minmax(0, 1fr) 22rem;
   grid-template-areas:
@@ -214,23 +222,27 @@ html.site .watch-input {
   accent-color: var(--stripe-a);
 }
 
-/* The monitor wall: one, two side by side, or four in a square. */
-.wall {
+/* The monitor wall: one, two side by side, or four in a square. The room holds the counts, so
+   its columns can size to the wall too. */
+#watchRoom {
   --cols: 1;
   --rows: 1;
+}
+
+#watchRoom:has(.wall[data-screens="2"]) {
+  --cols: 2;
+}
+
+#watchRoom:has(.wall[data-screens="4"]) {
+  --cols: 2;
+  --rows: 2;
+}
+
+.wall {
   grid-area: wall;
   display: grid;
   grid-template-columns: repeat(var(--cols), minmax(0, 1fr));
   gap: 1rem;
-}
-
-.wall[data-screens="2"] {
-  --cols: 2;
-}
-
-.wall[data-screens="4"] {
-  --cols: 2;
-  --rows: 2;
 }
 
 /* A phone stacks the monitors so each stays big enough to read, and fits the bar on two
@@ -249,7 +261,6 @@ html.site .watch-input {
   position: relative;
   container-type: inline-size;
   display: grid;
-  gap: 0.45rem;
   margin: 0;
 }
 
@@ -272,27 +283,27 @@ html.site .watch-input {
   border: 0;
 }
 
+/* The city on the left, and what the monitor shows beside its buttons on the right. */
 .plate {
   display: flex;
   align-items: center;
   gap: 0.5rem;
   min-width: 0;
-  padding: 0.3rem 0.6rem;
+  height: var(--plate-h);
+  padding: 0 0.75rem;
   background: var(--slab);
   color: var(--card-ink);
   font-size: 0.85rem;
 }
 
-.plate-ch {
-  flex: none;
-  font-family: var(--font-display);
-  font-weight: 700;
-  color: var(--sats);
-}
-
 .plate-city {
+  margin-right: auto;
   overflow: hidden;
-  font-weight: 600;
+  font-family: var(--font-display);
+  font-size: 1.2rem;
+  font-weight: 700;
+  letter-spacing: 0.01em;
+  color: #fff;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -305,6 +316,7 @@ html.site .watch-input {
 }
 
 .tune,
+.plate-theater,
 .plate-fullscreen {
   flex: none;
   padding: 0.1rem 0.7rem;
@@ -321,15 +333,12 @@ html.site .watch-input {
   box-shadow: 0 2px 0 rgba(0, 0, 0, 0.35);
 }
 
-.tune {
-  margin-left: auto;
-}
-
 .tune::after {
   content: " \25BE";
 }
 
 .tune:hover,
+.plate-theater:hover,
 .plate-fullscreen:hover {
   filter: brightness(1.12);
 }
@@ -338,7 +347,8 @@ html.site .watch-input {
   background: var(--card-ink);
 }
 
-/* With one screen, its fullscreen button sits beside Tune. */
+/* With one screen, its theater and fullscreen buttons sit beside Tune. */
+.plate-theater,
 .plate-fullscreen {
   display: none;
   align-items: center;
@@ -346,6 +356,7 @@ html.site .watch-input {
   background: var(--stripe-b);
 }
 
+.wall[data-screens="1"] .plate-theater,
 .wall[data-screens="1"] .plate-fullscreen {
   display: inline-flex;
 }
@@ -367,7 +378,8 @@ html.site .watch-input {
   display: inline;
 }
 
-/* Each screen's corner fullscreen button shows on hover, or for a moment after a tap. */
+/* Each screen's corner buttons show on hover, or for a moment after a tap. */
+.screen-theater,
 .screen-fullscreen {
   position: absolute;
   right: 0.5rem;
@@ -389,17 +401,24 @@ html.site .watch-input {
   transition: opacity 0.15s, visibility 0.15s;
 }
 
+.screen-theater {
+  right: 3.3rem;
+}
+
+.screen-theater:hover,
 .screen-fullscreen:hover {
   background: var(--stripe-b);
   color: #1b1b1b;
 }
 
+.monitor.show-controls .screen-theater,
 .monitor.show-controls .screen-fullscreen {
   opacity: 1;
   visibility: visible;
 }
 
 @media (hover: hover) {
+  .screen:hover .screen-theater,
   .screen:hover .screen-fullscreen {
     opacity: 1;
     visibility: visible;
@@ -416,16 +435,21 @@ html.site .watch-input {
 }
 
 @media (hover: none) {
+  .screen-theater,
   .screen-fullscreen {
     width: 2.8rem;
     height: 2.8rem;
+  }
+
+  .screen-theater {
+    right: 3.7rem;
   }
 }
 
 /* The tuner opens over the picture, like a channel guide. */
 .tuner {
   position: absolute;
-  inset: 2.6rem 0.5rem auto auto;
+  inset: calc(var(--plate-h) + 0.5rem) 0.5rem auto auto;
   width: min(16rem, calc(100% - 1rem));
   z-index: 3;
   display: grid;
@@ -449,9 +473,47 @@ html.site .watch-input {
   color: var(--stripe-a);
 }
 
-.tuner select {
+.tuner select,
+.tuner input {
   padding: 0.35rem;
   font-size: 0.95rem;
+}
+
+.tuner-search {
+  position: relative;
+}
+
+/* The cities a search matches, over the rest of the tuner. */
+.tuner-suggestions {
+  position: absolute;
+  top: 100%;
+  left: 0;
+  right: 0;
+  z-index: 1;
+  max-height: 12rem;
+  margin: 0.15rem 0 0;
+  padding: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  list-style: none;
+  background: var(--night);
+  border: 1px solid var(--stripe-a);
+}
+
+.tuner-suggestions[hidden] {
+  display: none;
+}
+
+.tuner-suggestions li {
+  padding: 0.35rem 0.5rem;
+  color: var(--ink);
+  cursor: pointer;
+}
+
+.tuner-suggestions li:hover,
+.tuner-suggestions li[aria-selected="true"] {
+  background: var(--stripe-a);
+  color: #1b1b1b;
 }
 
 .tuner button {
@@ -480,6 +542,7 @@ html.site .watch-input {
 }
 
 @container (max-width: 30rem) {
+  .plate-theater .theater-label,
   .plate-fullscreen .fullscreen-label {
     position: absolute;
     width: 1px;
@@ -494,6 +557,50 @@ html.site .watch-input {
   .plate-city {
     display: none;
   }
+}
+
+/* With two or four screens, a plate drags its monitor onto another to swap them, which its grip
+   shows. */
+.wall:not([data-screens="1"]) .plate {
+  cursor: grab;
+  touch-action: none;
+  user-select: none;
+}
+
+.plate-grip {
+  display: none;
+  flex: none;
+  color: var(--stripe-a);
+  opacity: 0.8;
+}
+
+.plate-grip svg {
+  display: block;
+  width: 0.65rem;
+  height: 1rem;
+  fill: currentColor;
+}
+
+.wall:not([data-screens="1"]) .plate-grip {
+  display: block;
+}
+
+.plate:hover .plate-grip {
+  opacity: 1;
+}
+
+.monitor.is-dragging {
+  z-index: 5;
+  opacity: 0.85;
+}
+
+.monitor.is-dragging .plate {
+  cursor: grabbing;
+}
+
+.monitor.is-drop-target .screen {
+  outline: 3px solid var(--stripe-a);
+  outline-offset: 2px;
 }
 
 /* The chat column, with its Hide button at the top. */
@@ -557,7 +664,7 @@ body:has(#watchRoom.is-fullscreen) {
 #watchRoom.is-fullscreen .monitor {
   width: min(
     calc((100cqw - (var(--cols) - 1) * 1rem) / var(--cols)),
-    calc(((100cqh - (var(--rows) - 1) * 1rem) / var(--rows) - 2.6rem) * 4 / 3)
+    calc(((100cqh - (var(--rows) - 1) * 1rem) / var(--rows) - var(--plate-h)) * 4 / 3)
   );
 }
 
@@ -613,7 +720,7 @@ body:has(#watchRoom.is-fullscreen) {
   #watchRoom.is-fullscreen:not(.hide-chat) .monitor {
     width: min(
       calc((100cqw - (var(--cols) - 1) * 1rem) / var(--cols)),
-      calc(((60dvh - (var(--rows) - 1) * 1rem) / var(--rows) - 2.6rem) * 4 / 3)
+      calc(((60dvh - (var(--rows) - 1) * 1rem) / var(--rows) - var(--plate-h)) * 4 / 3)
     );
   }
 }
@@ -625,6 +732,69 @@ body:has(#watchRoom.is-fullscreen) {
       "bar bar"
       "wall chat";
   }
+}
+
+/* Theater mode takes the page's whole width. One or four screens fit the window's height before
+   its width, so the chat stays beside them. Two use the width, so the chat goes under them
+   (`chat-under`). Below this width the chat is under them already, so there is no theater mode,
+   and fullscreen has none either. */
+@media (min-width: 1024px) {
+  main.container:has(#watchRoom.is-theater:not(.is-fullscreen)) {
+    max-width: none;
+  }
+
+  /* The monitors grow only as big as shows them whole, bottom edge and corner buttons included,
+     with the page at its top. The room's columns take their width and center, so the bar and
+     the chat line up with them. */
+  #watchRoom:not(.is-fullscreen) {
+    --wall-max: calc(
+      ((100vh - var(--above-wall) - (var(--rows) - 1) * 1rem) / var(--rows) - var(--plate-h)) *
+        4 / 3 * var(--cols) + (var(--cols) - 1) * 1rem
+    );
+    grid-template-columns: minmax(0, var(--wall-max)) 22rem;
+    justify-content: center;
+  }
+
+  /* Alone in its column, the room stays as wide as the bar's controls on one line, since a
+     wrapped bar would push the monitors down. The monitors, and the chat under them, keep to
+     their own width inside it. */
+  #watchRoom:is(.chat-under, .hide-chat):not(.is-fullscreen) {
+    grid-template-columns: minmax(0, max(var(--wall-max), 40rem));
+  }
+
+  #watchRoom:is(.chat-under, .hide-chat):not(.is-fullscreen) :is(.wall, .chat) {
+    justify-self: center;
+    width: 100%;
+    max-width: var(--wall-max);
+  }
+
+  #watchRoom.chat-under:not(.is-fullscreen) {
+    grid-template-areas: "bar" "wall" "chat";
+  }
+
+  #watchRoom:not(.is-fullscreen) .wall[data-screens="1"] .monitor {
+    max-width: none;
+  }
+
+  #watchRoom.chat-under:not(.is-fullscreen) .chat {
+    contain: none;
+    min-height: 0;
+  }
+
+  #watchRoom.chat-under:not(.is-fullscreen) .watch-messages {
+    flex: none;
+    height: min(40vh, 22rem);
+  }
+}
+
+@media (max-width: 1023px) {
+  #watchRoom [data-theater] {
+    display: none !important;
+  }
+}
+
+#watchRoom.is-fullscreen [data-theater] {
+  display: none !important;
 }
 
 /* After the fullscreen rules, so hiding the chat wins there too. */

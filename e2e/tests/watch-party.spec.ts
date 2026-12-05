@@ -103,6 +103,66 @@ test("the Watch party's monitors tune, multiply and keep the player's setup", as
   await expect(page.locator("#watchRoom .chat")).toBeHidden();
 });
 
+test("the tuner searches every city, and the room swaps monitors and goes theater", async ({
+  page,
+}) => {
+  await page.goto("/");
+  await page.locator("#watchPartyNavClick").click();
+  const monitors = page.locator("#watchRoom .monitor");
+  const first = monitors.first();
+  await expect(first).toBeVisible({ timeout: 10000 });
+  await expect(
+    first.locator('select[name=city] optgroup[label="Around the country"] option'),
+  ).toHaveCount(15);
+
+  // A click outside the tuner closes it.
+  await first.locator(".tune").click();
+  await expect(first.locator(".tuner")).toBeVisible();
+  await page.locator(".room-bar").click({ position: { x: 5, y: 5 } });
+  await expect(first.locator(".tuner")).toBeHidden();
+
+  // Typing blanks the City list, suggestions start at three letters, and Enter tunes in to one.
+  await first.locator(".tune").click();
+  const search = first.locator("input[name=search]");
+  await search.pressSequentially("Lo");
+  await expect(first.locator("select[name=city]")).toHaveValue("");
+  await expect(first.locator(".tuner-suggestions")).toBeHidden();
+  await search.pressSequentially("s");
+  await expect(first.locator(".tuner-suggestions li").first()).toHaveText(/^Los Angeles/);
+  await search.press("Enter");
+  await expect(first.locator(".tuner")).toBeHidden();
+  await expect(first.locator(".plate-city")).toHaveText(/^Los Angeles/);
+
+  // Dragging a plate onto another monitor swaps the two.
+  await page.locator("[data-set-screens='2']").click();
+  const second = monitors.nth(1);
+  const from = await first.locator(".plate-city").boundingBox();
+  const to = await second.locator(".screen").boundingBox();
+  await page.mouse.move(from!.x + 5, from!.y + 5);
+  await page.mouse.down();
+  await page.mouse.move(to!.x + to!.width / 2, to!.y + to!.height / 2, { steps: 10 });
+  await page.mouse.up();
+  await expect(first).toHaveCSS("order", "1");
+  await expect(second).toHaveCSS("order", "0");
+
+  // Theater puts the chat under two monitors, which use the page's width.
+  await page.locator("#roomTheater").click();
+  await expect(page.locator("#watchRoom")).toHaveClass(/is-theater/);
+  const wall = await page.locator("#watchRoom .wall").boundingBox();
+  const chat = await page.locator("#watchRoom .chat").boundingBox();
+  expect(chat!.y).toBeGreaterThanOrEqual(wall!.y + wall!.height);
+
+  // One monitor fits the window's height first, so the chat stays beside it.
+  await page.locator("[data-set-screens='1']").click();
+  const one = await page.locator("#watchRoom .wall").boundingBox();
+  const beside = await page.locator("#watchRoom .chat").boundingBox();
+  expect(beside!.x).toBeGreaterThanOrEqual(one!.x + one!.width);
+
+  // Fullscreen has no theater button.
+  await monitors.filter({ visible: true }).locator(".plate-fullscreen").click();
+  await expect(page.locator("#watchRoom [data-theater]").filter({ visible: true })).toHaveCount(0);
+});
+
 test("the Watch party tab appears only when a chat relay is configured", async ({ page }) => {
   await page.goto("/");
   const configured = await page.evaluate(() => Boolean(document.body.dataset.chatRelay));

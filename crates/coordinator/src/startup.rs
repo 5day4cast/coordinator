@@ -1170,6 +1170,10 @@ pub fn app(app_state: Arc<AppState>, api: &APISettings) -> Result<Router, anyhow
         )
         .route("/payouts", get(payouts_fragment))
         .route("/watch", get(crate::api::routes::watch_fragment))
+        .route(
+            "/watch/cities",
+            get(crate::api::routes::watch_search_cities),
+        )
         .route("/help", get(crate::api::routes::help_fragment));
 
     let api_routes = Router::new()
