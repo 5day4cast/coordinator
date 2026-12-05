@@ -170,5 +170,13 @@ function setupPage() {
     const modal = event.detail.ctx.target?.closest?.(".modal");
     if (modal) openModal(modal);
   });
+
+  // A new page opens at its top. Going back keeps where the browser left it.
+  document.addEventListener("htmx:after:swap", (event) => {
+    const { target, request } = event.detail.ctx;
+    if (target?.id === "main-content" && !request?.headers?.["HX-History-Restore-Request"]) {
+      window.scrollTo({ top: 0, behavior: "instant" });
+    }
+  });
 }
 

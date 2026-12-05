@@ -52,8 +52,6 @@ pub fn navbar(network: &str, satchel: Option<&str>, songs: &[String], chat: bool
                 }
 
                 div class="site-account" {
-                    (music(songs))
-
                     // Shown when logged out.
                     div class="buttons" id="authButtons" {
                         button type="button" class="button is-small is-ghost-line" id="loginNavClick"
@@ -90,6 +88,8 @@ pub fn navbar(network: &str, satchel: Option<&str>, songs: &[String], chat: bool
                             "Log out"
                         }
                     }
+
+                    (music(songs))
                 }
             }
         }

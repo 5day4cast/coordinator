@@ -58,6 +58,7 @@ function watchElements() {
     input: document.getElementById("watchMessage"),
     send: document.getElementById("watchSend"),
     remaining: document.getElementById("watchRemaining"),
+    signIn: document.getElementById("watchSignIn"),
   };
 }
 
@@ -715,9 +716,15 @@ function setupWatch() {
     if (room && !document.fullscreenElement) roomShowFullscreen(room, false);
   });
   // Logging in or out changes whether there is a signer to sign with
-  // (components/modals/modals.js announces both).
-  for (const event of ["fw:login", "fw:logout"]) {
+  // (components/modals/modals.js announces both). The form shows only with one.
+  for (const [event, signedIn] of [
+    ["fw:login", true],
+    ["fw:logout", false],
+  ]) {
     document.body.addEventListener(event, () => {
+      const elements = watchElements();
+      if (elements?.form) elements.form.hidden = !signedIn;
+      if (elements?.signIn) elements.signIn.hidden = signedIn;
       if (!watchChat.live) return;
       watchEnable(Boolean(watchChat.socket));
       watchResolveNames();

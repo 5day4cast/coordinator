@@ -66,7 +66,7 @@ use crate::{
             },
             help::{help_page, help_page_with_terms},
             payouts::payouts_page,
-            watch::{watch_page, TuningCity, TuningGroup},
+            watch::{watch_page, TuningCity, TuningGroup, Viewer},
         },
     },
 };
@@ -653,27 +653,37 @@ pub async fn payouts_fragment(
 /// and no migration: pass `competition:<id>` here instead.
 const WATCH_ROOM: &str = "lobby";
 
-/// The Watch party: players' chat, carried by the chat relay (requires auth; signed-out
-/// visitors get the log-in prompt). The relay holds and serves every message, so this handler
-/// renders the page alone and never connects. Logging in is required because the names above
-/// the messages come from a signed lookup; without one the page could show only npubs.
+/// The Watch party: WeatherStar monitors and players' chat, carried by the chat relay. Anyone
+/// can watch. The relay holds and serves every message, so this handler renders the page alone
+/// and never connects. Chatting takes an account, and so do the names above the messages,
+/// which come from a signed lookup: a signed-out visitor reads the messages under npubs.
 pub async fn watch_fragment(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
     MaybeAuth(auth): MaybeAuth,
 ) -> Response {
     let title = "Watch party · 5day4cast";
+    let (viewer, cities) = tokio::join!(watch_viewer(&state, auth), watch_cities(&state));
+    page(
+        &headers,
+        &state,
+        title,
+        watch_page(WATCH_ROOM, viewer, &cities),
+        Caching::Private,
+    )
+}
+
+/// A player is known by their leaderboard name, else their username. A Nostr-extension account
+/// has neither and shows as an npub to everyone in the room, so the page offers it the way to
+/// pick a name.
+async fn watch_viewer(state: &AppState, auth: Option<NostrAuth>) -> Viewer {
     let Some(NostrAuth { pubkey, .. }) = auth else {
-        return signed_out(&headers, &state, title, "/watch", "the watch party");
+        return Viewer::SignedOut;
     };
-    // A player is known by their leaderboard name, else their username. A
-    // Nostr-extension account has neither and shows as an npub to everyone in the
-    // room, so the page offers it the way to pick a name.
     let npub = npub(&pubkey);
-    let (display_name, username, cities) = tokio::join!(
+    let (display_name, username) = tokio::join!(
         state.users_info.get_display_name_by_pubkey(&npub),
         state.users_info.get_username_by_pubkey(&npub),
-        watch_cities(&state),
     );
     let named = |result: Result<Option<String>, _>| {
         result
@@ -682,14 +692,11 @@ pub async fn watch_fragment(
             .flatten()
             .is_some()
     };
-    let has_name = named(display_name) || named(username);
-    page(
-        &headers,
-        &state,
-        title,
-        watch_page(WATCH_ROOM, has_name, &cities),
-        Caching::Private,
-    )
+    if named(display_name) || named(username) {
+        Viewer::Named
+    } else {
+        Viewer::Unnamed
+    }
 }
 
 /// The cities the Watch party's monitors tune to, when the oracle's stations are cached in time.

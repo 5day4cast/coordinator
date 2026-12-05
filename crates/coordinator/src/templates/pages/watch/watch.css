@@ -83,6 +83,10 @@
   gap: 0.5rem;
 }
 
+.watch-form[hidden] {
+  display: none;
+}
+
 html.site .watch-input {
   background: var(--night);
   color: var(--ink);

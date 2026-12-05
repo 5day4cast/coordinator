@@ -17,6 +17,25 @@ html.site .button.music-toggle[aria-pressed="true"] {
   color: var(--gold);
 }
 
+/* The header's is the cream slab with the stripes, like the current page's tab. */
+html.site .site-account .button.music-toggle.is-ghost-line {
+  background: var(--card-ink);
+  box-shadow: 0 4px 0 var(--stripe-a), 0 8px 0 var(--stripe-b), 0 12px 0 var(--stripe-c);
+  color: var(--night);
+}
+
+html.site .site-account .button.music-toggle.is-ghost-line:hover {
+  background: #fff;
+}
+
+.site-account .music-toggle::after {
+  color: var(--slab);
+}
+
+.site-account .music-toggle[aria-pressed="true"]::after {
+  color: var(--stripe-c);
+}
+
 /* A page that loaded before the songs were listed has no player. */
 body:not(:has(#music)) .weatherstar-controls {
   display: none;

@@ -17,11 +17,6 @@
 const AUTH_REQUIRED = [
   /^\/entries$/,
   /^\/payouts$/,
-  // The Watch party resolves the names above its messages from a signed
-  // request, so the page itself needs an account (api/routes/pages/public.rs,
-  // watch_fragment). Unsigned it answers 401, which htmx does not swap, so the
-  // page stays blank and a player reads it as their log-in not having taken.
-  /^\/watch$/,
   /^\/competitions\/[^/]+\/tickets\/[^/]+\/status$/,
 ];
 const AUTH_OPTIONAL = [
@@ -31,6 +26,8 @@ const AUTH_OPTIONAL = [
   // A player's own picks before the window opens; the public dialog's
   // refreshes stay unsigned.
   /^\/entries\/[^/]+\/detail\/mine$/,
+  // The Watch party, signed so it can offer an unnamed player a name.
+  /^\/watch$/,
 ];
 
 function authMode(url) {

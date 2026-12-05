@@ -31,7 +31,9 @@ use coordinator::{
                 lobby_page, CompetitionView, ListOptions, Lobby, PoolOf, Queue, QueueView, Tab,
             },
             entries::EntryRow,
-            entries_page, help_page, watch_page,
+            entries_page, help_page,
+            watch::Viewer,
+            watch_page,
         },
         shared_map::{lat_lon_to_svg, StationPin},
     },
@@ -405,7 +407,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         ("leaderboard", PreEscaped(board_page)),
         ("picks", html! { (PreEscaped(scores)) (dialog) }),
         ("entries", entries),
-        ("watch", watch_page("lobby", false, &[])),
+        ("watch", watch_page("lobby", Viewer::Unnamed, &[])),
     ];
     let config = PageConfig {
         title: "Offline player UI QA",
