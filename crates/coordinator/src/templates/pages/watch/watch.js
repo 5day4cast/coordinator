@@ -453,7 +453,8 @@ function watchStop() {
 
 // The room around the chat: up to four WeatherStar 4000+ monitors, this site's own copy
 // (vendor/ws4kp, served from /weatherstar/), each tuned to a city and a channel. How many
-// show, the scan lines, whether the chat shows and each tuning are kept in this browser.
+// show and in what order, the scan lines, theater mode, whether the chat shows and each tuning
+// are kept in this browser.
 
 const ROOM_KEY = "watch-room";
 
@@ -506,31 +507,80 @@ const ROOM_DEFAULT_CHANNELS = ["full", "current", "extended", "hourly"];
 const ROOM_DOUBLE_TAP_MS = 350;
 // How long a tap shows a monitor's fullscreen button, in milliseconds.
 const ROOM_CONTROLS_MS = 3_000;
+// How far a plate moves before it drags its monitor, in pixels.
+const ROOM_DRAG_PX = 6;
+
+// A tuner's search suggests nothing until it has this many letters, and at most this many cities.
+const ROOM_SEARCH_MIN = 3;
+const ROOM_SEARCH_MAX = 50;
+
+const ROOM_STATES = {
+  AK: "Alaska", AL: "Alabama", AR: "Arkansas", AZ: "Arizona", CA: "California", CO: "Colorado",
+  CT: "Connecticut", DC: "District of Columbia", DE: "Delaware", FL: "Florida", GA: "Georgia",
+  HI: "Hawaii", IA: "Iowa", ID: "Idaho", IL: "Illinois", IN: "Indiana", KS: "Kansas",
+  KY: "Kentucky", LA: "Louisiana", MA: "Massachusetts", MD: "Maryland", ME: "Maine",
+  MI: "Michigan", MN: "Minnesota", MO: "Missouri", MS: "Mississippi", MT: "Montana",
+  NC: "North Carolina", ND: "North Dakota", NE: "Nebraska", NH: "New Hampshire",
+  NJ: "New Jersey", NM: "New Mexico", NV: "Nevada", NY: "New York", OH: "Ohio", OK: "Oklahoma",
+  OR: "Oregon", PA: "Pennsylvania", RI: "Rhode Island", SC: "South Carolina",
+  SD: "South Dakota", TN: "Tennessee", TX: "Texas", UT: "Utah", VA: "Virginia", VT: "Vermont",
+  WA: "Washington", WI: "Wisconsin", WV: "West Virginia", WY: "Wyoming",
+};
+
+// Station names spell a city's first word either way, so a search matches both.
+const ROOM_FIRST_WORDS = {
+  st: "saint",
+  saint: "st",
+  ft: "fort",
+  fort: "ft",
+  mt: "mount",
+  mount: "mt",
+};
 
 // Rooms already wired, as htmx swaps a new one in on each visit.
 const roomsWired = new WeakSet();
 
-// The saved setup, with any city or channel no longer offered set back to the default: a city
-// leaves the tuners when its competitions end.
-function roomLoad(cities) {
+// Every city the oracle has a station in, fetched the first time a search needs it.
+let roomCitiesLoading = null;
+
+// The saved setup, with anything no longer valid set back to its default. `places` are the
+// listed cities by name, for a tuning saved before tunings kept where they are.
+function roomLoad(places) {
   let saved = {};
   try {
     saved = JSON.parse(localStorage.getItem(ROOM_KEY)) ?? {};
   } catch (_) {
     // Nothing saved, or storage is off.
   }
+  const names = [...places.keys()];
+  const order = [0, 1, 2, 3];
   return {
     screens: [1, 2, 4].includes(saved.screens) ? saved.screens : 1,
     scanLines: saved.scanLines === true,
     chat: saved.chat !== false,
+    theater: saved.theater === true,
+    // The monitor at each position on the wall.
+    order:
+      saved.order?.length === order.length && order.every((index) => saved.order.includes(index))
+        ? saved.order
+        : order,
     monitors: ROOM_DEFAULT_CHANNELS.map((channel, index) => {
       const monitor = saved.monitors?.[index];
+      const fallback = names[index % names.length];
       return {
-        city: cities.includes(monitor?.city) ? monitor.city : cities[index % cities.length],
+        ...(roomPlace(monitor, places) ?? { city: fallback, ...places.get(fallback) }),
         channel: Object.hasOwn(ROOM_CHANNELS, monitor?.channel ?? "") ? monitor.channel : channel,
       };
     }),
   };
+}
+
+function roomPlace(monitor, places) {
+  if (typeof monitor?.city !== "string") return null;
+  if (Number.isFinite(monitor.lat) && Number.isFinite(monitor.lon)) {
+    return { city: monitor.city, lat: monitor.lat, lon: monitor.lon };
+  }
+  return places.has(monitor.city) ? { city: monitor.city, ...places.get(monitor.city) } : null;
 }
 
 function roomSave(state) {
@@ -541,10 +591,10 @@ function roomSave(state) {
   }
 }
 
-// WeatherStar in kiosk mode at a 4:3 picture, for the city `place` (a tuner option) and the
-// screens of `channel`.
-function roomWeatherstarUrl(place, channel, scanLines) {
-  const shown = ROOM_CHANNELS[channel].displays;
+// WeatherStar in kiosk mode at a 4:3 picture, for the city and the screens of the channel a
+// monitor is `tuned` to.
+function roomWeatherstarUrl(tuned, scanLines) {
+  const shown = ROOM_CHANNELS[tuned.channel].displays;
   const query = new URLSearchParams({
     kiosk: "true",
     viewMode: "standard",
@@ -552,25 +602,40 @@ function roomWeatherstarUrl(place, channel, scanLines) {
     scanLines: String(scanLines),
   });
   for (const display of ROOM_DISPLAYS) query.set(display, String(shown.includes(display)));
-  query.set(
-    "latLon",
-    JSON.stringify({ lat: Number(place.dataset.lat), lon: Number(place.dataset.lon) }),
-  );
+  query.set("latLon", JSON.stringify({ lat: tuned.lat, lon: tuned.lon }));
   return `/weatherstar/?${query}`;
 }
 
-function roomRenderMonitor(monitor, tuned, shown, scanLines) {
+// Selects `place` in a tuner's city list. A city found by search joins the list on its own.
+function roomSelectCity(select, place) {
+  if (![...select.options].some((option) => option.value === place.city)) {
+    let found = select.querySelector("optgroup.found");
+    if (!found) {
+      found = document.createElement("optgroup");
+      found.className = "found";
+      found.label = "Found by search";
+      select.append(found);
+    }
+    const option = new Option(place.city, place.city);
+    option.dataset.lat = String(place.lat);
+    option.dataset.lon = String(place.lon);
+    found.replaceChildren(option);
+  }
+  select.value = place.city;
+}
+
+// The monitor at wall `position`. Monitors move by CSS order, since moving an iframe in the page
+// reloads it.
+function roomRenderMonitor(monitor, tuned, position, shown, scanLines) {
   monitor.hidden = !shown;
-  const city = monitor.querySelector("select[name=city]");
-  city.value = tuned.city;
+  monitor.style.order = String(position);
+  roomSelectCity(monitor.querySelector("select[name=city]"), tuned);
   monitor.querySelector("select[name=channel]").value = tuned.channel;
   monitor.querySelector(".plate-city").textContent = tuned.city;
   monitor.querySelector(".plate-channel").textContent = ROOM_CHANNELS[tuned.channel].label;
   // A monitor that is off unloads, rather than play unseen.
   const frame = monitor.querySelector("iframe");
-  const src = shown
-    ? roomWeatherstarUrl(city.selectedOptions[0], tuned.channel, scanLines)
-    : "about:blank";
+  const src = shown ? roomWeatherstarUrl(tuned, scanLines) : "about:blank";
   if (frame.dataset.src !== src) {
     frame.dataset.src = src;
     frame.src = src;
@@ -580,16 +645,220 @@ function roomRenderMonitor(monitor, tuned, shown, scanLines) {
 function roomRender(room, state) {
   room.querySelector(".wall").dataset.screens = String(state.screens);
   room.classList.toggle("hide-chat", !state.chat);
+  room.classList.toggle("is-theater", state.theater);
+  room.classList.toggle("chat-under", state.theater && state.screens === 2);
   for (const button of room.querySelectorAll("[data-set-screens]")) {
     const pressed = Number(button.dataset.setScreens) === state.screens;
     button.setAttribute("aria-pressed", String(pressed));
   }
   room.querySelector("#roomScanLines").checked = state.scanLines;
   room.querySelector("#roomChatShow").hidden = state.chat;
-  // One screen's own plate carries its fullscreen button instead.
+  for (const label of room.querySelectorAll(".theater-label")) {
+    label.textContent = state.theater ? "Exit theater" : "Theater";
+  }
+  // One screen's own plate carries these buttons instead.
+  room.querySelector("#roomTheater").hidden = state.screens === 1;
   room.querySelector("#roomFullscreen").hidden = state.screens === 1;
-  room.querySelectorAll(".monitor").forEach((monitor, index) => {
-    roomRenderMonitor(monitor, state.monitors[index], index < state.screens, state.scanLines);
+  const monitors = room.querySelectorAll(".monitor");
+  state.order.forEach((index, position) => {
+    roomRenderMonitor(
+      monitors[index],
+      state.monitors[index],
+      position,
+      position < state.screens,
+      state.scanLines,
+    );
+  });
+}
+
+function roomShowTuner(monitor, open) {
+  const tuner = monitor.querySelector(".tuner");
+  tuner.hidden = !open;
+  monitor.querySelector(".tune").setAttribute("aria-expanded", String(open));
+  if (!open) {
+    // Through the search's own handler, which also puts back the city it blanked.
+    const input = tuner.querySelector("input[name=search]");
+    input.value = "";
+    input.dispatchEvent(new Event("input"));
+  }
+}
+
+function roomCities() {
+  roomCitiesLoading ??= fetch("/watch/cities")
+    .then((response) => {
+      if (!response.ok) throw new Error(`the city list answered ${response.status}`);
+      return response.json();
+    })
+    .then((cities) =>
+      cities.map((city) => ({
+        ...city,
+        keys: roomSearchKeys(city.name),
+        state: (ROOM_STATES[city.name.slice(-2)] ?? "").toLowerCase(),
+      })),
+    )
+    .catch((error) => {
+      // The next search asks again.
+      roomCitiesLoading = null;
+      throw error;
+    });
+  return roomCitiesLoading;
+}
+
+function roomSearchKeys(name) {
+  const plain = name.toLowerCase();
+  const [first, ...rest] = plain.split(" ");
+  return Object.hasOwn(ROOM_FIRST_WORDS, first)
+    ? [plain, [ROOM_FIRST_WORDS[first], ...rest].join(" ")]
+    : [plain];
+}
+
+// The cities whose name starts with `query`, then the cities of each state whose name does.
+function roomSearch(cities, query) {
+  const named = cities.filter((city) => city.keys.some((key) => key.startsWith(query)));
+  const inState = cities.filter((city) => city.state.startsWith(query) && !named.includes(city));
+  return [...named, ...inState].slice(0, ROOM_SEARCH_MAX);
+}
+
+// The tuner's search lists matching cities as the player types, and blanks the City list
+// meanwhile. A click, or the arrow keys and Enter, tunes in to one.
+function roomWireSearch(monitor) {
+  const tuner = monitor.querySelector(".tuner");
+  const input = monitor.querySelector("input[name=search]");
+  const list = monitor.querySelector(".tuner-suggestions");
+  const select = monitor.querySelector("select[name=city]");
+  let matches = [];
+  let active = -1;
+  // The city the list showed before the player typed, put back if they pick none.
+  let before = null;
+  const show = (found) => {
+    matches = found;
+    active = -1;
+    list.replaceChildren(
+      ...found.map((city, index) => {
+        const item = document.createElement("li");
+        item.id = `${list.id}-${index}`;
+        item.setAttribute("role", "option");
+        item.dataset.index = String(index);
+        item.textContent = city.name;
+        return item;
+      }),
+    );
+    list.hidden = found.length === 0;
+    input.setAttribute("aria-expanded", String(!list.hidden));
+    input.removeAttribute("aria-activedescendant");
+  };
+  const highlight = (index) => {
+    list.querySelector("[aria-selected=true]")?.removeAttribute("aria-selected");
+    active = index;
+    const item = list.children[index];
+    item.setAttribute("aria-selected", "true");
+    item.scrollIntoView({ block: "nearest" });
+    input.setAttribute("aria-activedescendant", item.id);
+  };
+  const restore = () => {
+    if (before !== null) select.value = before;
+    before = null;
+  };
+  const pick = (city) => {
+    before = null;
+    roomSelectCity(select, { city: city.name, lat: city.lat, lon: city.lon });
+    tuner.requestSubmit();
+  };
+
+  input.addEventListener("input", async () => {
+    const typed = input.value;
+    if (typed.trim() === "") {
+      restore();
+      return show([]);
+    }
+    if (before === null) {
+      before = select.value;
+      select.selectedIndex = -1;
+    }
+    const query = typed.trim().toLowerCase().replaceAll(".", "");
+    if (query.length < ROOM_SEARCH_MIN) return show([]);
+    let cities;
+    try {
+      cities = await roomCities();
+    } catch (error) {
+      console.warn("The tuner's search could not load its cities:", error);
+      return show([]);
+    }
+    // The player kept typing while the list loaded.
+    if (input.value !== typed) return;
+    show(roomSearch(cities, query));
+  });
+  input.addEventListener("keydown", (event) => {
+    if (list.hidden) return;
+    if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+      event.preventDefault();
+      const step = event.key === "ArrowDown" ? 1 : -1;
+      highlight(
+        active < 0 && step < 0
+          ? matches.length - 1
+          : (active + step + matches.length) % matches.length,
+      );
+    } else if (event.key === "Enter") {
+      event.preventDefault();
+      pick(matches[Math.max(active, 0)]);
+    } else if (event.key === "Escape") {
+      // Ends the search, not the tuner.
+      event.stopPropagation();
+      input.value = "";
+      restore();
+      show([]);
+    }
+  });
+  input.addEventListener("blur", () => {
+    restore();
+    show([]);
+  });
+  // Keeps the focus in the box, so its blur does not empty the list before a click lands.
+  list.addEventListener("mousedown", (event) => event.preventDefault());
+  list.addEventListener("click", (event) => {
+    const item = event.target.closest("[role=option]");
+    if (item) pick(matches[Number(item.dataset.index)]);
+  });
+}
+
+// With two or four screens, a monitor's plate drags it onto another and the two swap places.
+function roomWireDrag(room, monitor, index, state, update) {
+  const plate = monitor.querySelector(".plate");
+  plate.addEventListener("pointerdown", (down) => {
+    if (state.screens === 1 || down.button !== 0 || down.target.closest("button")) return;
+    plate.setPointerCapture(down.pointerId);
+    let target = null;
+    const move = (event) => {
+      const dx = event.clientX - down.clientX;
+      const dy = event.clientY - down.clientY;
+      if (!monitor.classList.contains("is-dragging") && Math.hypot(dx, dy) < ROOM_DRAG_PX) return;
+      monitor.classList.add("is-dragging");
+      monitor.style.translate = `${dx}px ${dy}px`;
+      const over = document
+        .elementsFromPoint(event.clientX, event.clientY)
+        .map((element) => element.closest("#watchRoom .monitor"))
+        .find((found) => found && found !== monitor && !found.hidden);
+      if (over === target) return;
+      target?.classList.remove("is-drop-target");
+      target = over ?? null;
+      target?.classList.add("is-drop-target");
+    };
+    const end = (event) => {
+      plate.removeEventListener("pointermove", move);
+      plate.removeEventListener("pointerup", end);
+      plate.removeEventListener("pointercancel", end);
+      monitor.classList.remove("is-dragging");
+      monitor.style.translate = "";
+      target?.classList.remove("is-drop-target");
+      if (!target || event.type === "pointercancel") return;
+      const from = state.order.indexOf(index);
+      const to = state.order.indexOf([...room.querySelectorAll(".monitor")].indexOf(target));
+      [state.order[from], state.order[to]] = [state.order[to], state.order[from]];
+      update();
+    };
+    plate.addEventListener("pointermove", move);
+    plate.addEventListener("pointerup", end);
+    plate.addEventListener("pointercancel", end);
   });
 }
 
@@ -616,18 +885,24 @@ function roomWireMonitor(room, monitor, index, state, update) {
   }
   const city = monitor.querySelector("select[name=city]");
   const tuner = monitor.querySelector(".tuner");
-  const tune = monitor.querySelector(".tune");
-  const showTuner = (open) => {
-    tuner.hidden = !open;
-    tune.setAttribute("aria-expanded", String(open));
-  };
-  tune.addEventListener("click", () => showTuner(tuner.hidden));
+  monitor
+    .querySelector(".tune")
+    .addEventListener("click", () => roomShowTuner(monitor, tuner.hidden));
   tuner.addEventListener("submit", (event) => {
     event.preventDefault();
-    state.monitors[index] = { city: city.value, channel: channel.value };
-    showTuner(false);
+    const place = city.selectedOptions[0];
+    if (!place) return;
+    state.monitors[index] = {
+      city: place.value,
+      lat: Number(place.dataset.lat),
+      lon: Number(place.dataset.lon),
+      channel: channel.value,
+    };
+    roomShowTuner(monitor, false);
     update();
   });
+  roomWireSearch(monitor);
+  roomWireDrag(room, monitor, index, state, update);
 
   // A tap shows the fullscreen button for a moment, since a touch screen has no hover, and a
   // double tap or double click goes in or out of fullscreen. Taps are timed here because
@@ -650,10 +925,13 @@ function roomWireMonitor(room, monitor, index, state, update) {
 function setupWatchRoom(room) {
   if (roomsWired.has(room)) return;
   roomsWired.add(room);
-  const cities = [...room.querySelector(".monitor select[name=city]").options].map(
-    (option) => option.value,
+  const places = new Map(
+    [...room.querySelector(".monitor select[name=city]").options].map((option) => [
+      option.value,
+      { lat: Number(option.dataset.lat), lon: Number(option.dataset.lon) },
+    ]),
   );
-  const state = roomLoad(cities);
+  const state = roomLoad(places);
   const update = () => {
     roomSave(state);
     roomRender(room, state);
@@ -683,6 +961,12 @@ function setupWatchRoom(room) {
   }
   for (const button of room.querySelectorAll("[data-fullscreen]")) {
     button.addEventListener("click", () => roomToggleFullscreen(room));
+  }
+  for (const button of room.querySelectorAll("[data-theater]")) {
+    button.addEventListener("click", () => {
+      state.theater = !state.theater;
+      update();
+    });
   }
   roomRender(room, state);
 }
@@ -714,6 +998,25 @@ function setupWatch() {
   document.addEventListener("fullscreenchange", () => {
     const room = document.getElementById("watchRoom");
     if (room && !document.fullscreenElement) roomShowFullscreen(room, false);
+  });
+  // A click or tap anywhere but an open tuner or its Tune button closes the tuner, and so does
+  // Esc.
+  document.addEventListener("pointerdown", (event) => {
+    for (const tuner of document.querySelectorAll("#watchRoom .tuner:not([hidden])")) {
+      const monitor = tuner.closest(".monitor");
+      if (tuner.contains(event.target)) continue;
+      if (monitor.querySelector(".tune").contains(event.target)) continue;
+      roomShowTuner(monitor, false);
+    }
+  });
+  document.addEventListener("keydown", (event) => {
+    if (event.key !== "Escape") return;
+    for (const tuner of document.querySelectorAll("#watchRoom .tuner:not([hidden])")) {
+      const monitor = tuner.closest(".monitor");
+      const focused = tuner.contains(document.activeElement);
+      roomShowTuner(monitor, false);
+      if (focused) monitor.querySelector(".tune").focus();
+    }
   });
   // Logging in or out changes whether there is a signer to sign with
   // (components/modals/modals.js announces both). The form shows only with one.

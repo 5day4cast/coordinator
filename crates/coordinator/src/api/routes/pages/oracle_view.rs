@@ -9,6 +9,7 @@ use crate::infra::oracle_weather::Station;
 use crate::templates::{
     format::city_name,
     fragments::entry_form::StationForecast,
+    pages::watch::TuningCity,
     shared_map::{lat_lon_to_svg, StationPin},
 };
 
@@ -101,6 +102,33 @@ pub fn stations_named(stations: &[Station], search: &str) -> HashSet<String> {
         .collect()
 }
 
+/// Each city the oracle has a station in, once, by city then state: what the Watch party's tuners
+/// search. A city with several stations sits at one with an airline code, which a bigger airport
+/// has.
+pub fn station_cities(stations: &[Station]) -> Vec<TuningCity> {
+    // By the name alone, `Denver City, TX` would come before `Denver, CO`.
+    fn city_then_state(name: &str) -> (&str, &str) {
+        name.rsplit_once(", ").unwrap_or((name, ""))
+    }
+    let mut cities: Vec<_> = stations
+        .iter()
+        .filter_map(|station| {
+            let name = city_name(&spelled_out(station)?);
+            Some((name, station.iata_id.trim().is_empty(), station))
+        })
+        .collect();
+    cities.sort_by(|a, b| (city_then_state(&a.0), a.1).cmp(&(city_then_state(&b.0), b.1)));
+    cities.dedup_by(|later, first| later.0 == first.0);
+    cities
+        .into_iter()
+        .map(|(name, _, station)| TuningCity {
+            name,
+            lat: station.latitude,
+            lon: station.longitude,
+        })
+        .collect()
+}
+
 fn spelled_out(station: &Station) -> Option<String> {
     let name = station
         .station_name
@@ -145,6 +173,41 @@ mod tests {
             Some("Portland International, ME")
         );
         assert_eq!(station_name(&stations, "KXXX"), None);
+    }
+
+    #[test]
+    fn each_city_is_searchable_once_at_its_main_airport() {
+        let station = |name: &str, state: &str, iata: &str, latitude: f64| Station {
+            station_id: String::new(),
+            station_name: name.into(),
+            state: state.into(),
+            iata_id: iata.into(),
+            elevation_m: None,
+            latitude,
+            longitude: 0.0,
+        };
+        let cities = station_cities(&[
+            station("Portland Intl", "OR", "PDX", 45.6),
+            station("Chicago/Lansing Muni", "IL", "", 41.5),
+            station("Denver City", "TX", "", 33.0),
+            station("Chicago/O'Hare Intl", "IL", "ORD", 41.9),
+            station("Denver Intl", "CO", "DEN", 39.8),
+            station("Portland Intl", "ME", "PWM", 43.6),
+        ]);
+        let found: Vec<_> = cities
+            .iter()
+            .map(|city| (city.name.as_str(), city.lat))
+            .collect();
+        assert_eq!(
+            found,
+            [
+                ("Chicago, IL", 41.9),
+                ("Denver, CO", 39.8),
+                ("Denver City, TX", 33.0),
+                ("Portland, ME", 43.6),
+                ("Portland, OR", 45.6)
+            ]
+        );
     }
 
     #[test]
