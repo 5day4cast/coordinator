@@ -106,6 +106,98 @@ html.site .watch-input {
   color: var(--dim);
 }
 
+/* The emoji picker's smiley sits in the box's top right corner, and the text stops short of it.
+   Its choices open above the box, as wide as it, over the newest messages. */
+.watch-compose {
+  position: relative;
+}
+
+html.site .watch-compose .watch-input {
+  padding-right: 2.6rem;
+}
+
+.watch-emoji-open {
+  position: absolute;
+  top: 0.3rem;
+  right: 0.35rem;
+  display: flex;
+  padding: 0.25rem;
+  color: var(--dim);
+  list-style: none;
+  cursor: pointer;
+}
+
+.watch-emoji-open::-webkit-details-marker {
+  display: none;
+}
+
+.watch-emoji-open:hover,
+.watch-emoji[open] .watch-emoji-open {
+  color: var(--stripe-a);
+}
+
+.watch-emoji-open svg {
+  display: block;
+  width: 1.5rem;
+  height: 1.5rem;
+  fill: currentColor;
+}
+
+.watch-emoji-open .smiley-line {
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2;
+  stroke-linecap: round;
+}
+
+.watch-emoji-choices {
+  position: absolute;
+  right: 0;
+  bottom: 100%;
+  left: 0;
+  z-index: 5;
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(2.6rem, 1fr));
+  gap: 0.25rem;
+  max-height: 13rem;
+  margin-bottom: 0.5rem;
+  padding: 0.5rem;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  background: var(--night);
+  border: 1px solid var(--stripe-a);
+}
+
+.watch-emoji-choices button {
+  display: grid;
+  place-items: center;
+  padding: 0.2rem;
+  border: 0;
+  background: none;
+  cursor: pointer;
+}
+
+.watch-emoji-choices button:hover,
+.watch-emoji-choices button:focus-visible {
+  background: var(--slab);
+}
+
+.watch-emoji-choices img {
+  display: block;
+  width: 2rem;
+  height: 2rem;
+  object-fit: contain;
+}
+
+/* An emoji in a message, a little taller than the text around it. */
+.watch-said picture img {
+  display: inline-block;
+  width: 1.6em;
+  height: 1.6em;
+  object-fit: contain;
+  vertical-align: middle;
+}
+
 @media (max-width: 768px) {
   .watch-messages {
     height: min(50vh, 22rem);
