@@ -1,6 +1,6 @@
 use maud::{html, Markup};
 
-use crate::templates::assets::AVATARS;
+use crate::templates::assets::{Avatar, AVATARS};
 
 /// The avatars as radio buttons named `name`, in the order players are offered them, after a
 /// "None" choice. `picked` is checked. Images load lazily, so a picker in a closed `<details>`
@@ -17,12 +17,20 @@ pub fn avatar_picker(name: &str, picked: Option<&str>) -> Markup {
                 label class="avatar-choice" {
                     input type="radio" name=(name) value=(avatar.id)
                           checked[picked == Some(avatar.id)];
-                    picture {
-                        source srcset=(avatar.still.url) media="(prefers-reduced-motion: reduce)";
-                        img src=(avatar.animated.url) alt=(spoken(avatar.id)) loading="lazy";
-                    }
+                    (avatar_image(avatar, &spoken(avatar.id)))
                 }
             }
+        }
+    }
+}
+
+/// An avatar, animated, or its first frame for players who ask for reduced motion. It loads
+/// lazily, so one off screen or in a closed `<details>` downloads nothing.
+pub fn avatar_image(avatar: &Avatar, alt: &str) -> Markup {
+    html! {
+        picture {
+            source srcset=(avatar.still.url) media="(prefers-reduced-motion: reduce)";
+            img src=(avatar.animated.url) alt=(alt) loading="lazy";
         }
     }
 }
