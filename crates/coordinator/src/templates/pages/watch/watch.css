@@ -222,6 +222,47 @@ html.site .watch-input {
   accent-color: var(--stripe-a);
 }
 
+.room-music {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+}
+
+.room-music button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  align-self: stretch;
+}
+
+.room-music svg {
+  width: 0.85em;
+  height: 0.85em;
+  fill: currentColor;
+}
+
+.room-music .icon-pause,
+.music-play[aria-pressed="true"] .icon-play {
+  display: none;
+}
+
+.music-play[aria-pressed="true"] .icon-pause {
+  display: inline;
+}
+
+.music-play[aria-pressed="true"] {
+  background: var(--stripe-a);
+  color: #1b1b1b;
+}
+
+.music-song {
+  margin-right: 0.35rem;
+  font-family: var(--font-display);
+  font-style: italic;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
 /* The monitor wall: one, two side by side, or four in a square. The room holds the counts, so
    its columns can size to the wall too. */
 #watchRoom {
@@ -333,8 +374,31 @@ html.site .watch-input {
   box-shadow: 0 2px 0 rgba(0, 0, 0, 0.35);
 }
 
-.tune::after {
-  content: " \25BE";
+.tune {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4em;
+}
+
+.tv-icon {
+  width: auto;
+  height: 1.3em;
+  fill: currentColor;
+}
+
+.tv-ears {
+  stroke: currentColor;
+  stroke-width: 1.8;
+  stroke-linecap: round;
+}
+
+/* The screen and knobs show the button through. */
+.tv-cutout {
+  fill: var(--stripe-a);
+}
+
+.tune[aria-expanded="true"] .tv-cutout {
+  fill: var(--card-ink);
 }
 
 .tune:hover,

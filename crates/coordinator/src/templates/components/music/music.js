@@ -1,29 +1,37 @@
 // The site's music, off until a button turns it on. One player in the header, which navigations
-// leave alone, plays the songs in an order shuffled for each page load. While it is on, a page
-// that loads afresh in the same tab takes it up where the last one left it.
+// leave alone, plays the songs in order from one picked at random. While it is on, a page that
+// loads afresh in the same tab takes it up where the last one left it, and a later visit starts
+// on the song it was last on.
 const MUSIC_KEY = "fw:music";
-
-function shuffle(list) {
-  for (let i = list.length - 1; i > 0; i--) {
-    const j = Math.floor(Math.random() * (i + 1));
-    [list[i], list[j]] = [list[j], list[i]];
-  }
-  return list;
-}
+const SONG_KEY = "fw:song";
+// The buttons that play and pause it: the header's, and the Watch party's play button.
+const TOGGLES = ".music-toggle, .music-play";
 
 function setupMusic() {
   const audio = document.getElementById("music");
   if (!audio) return;
-  const songs = shuffle(JSON.parse(audio.dataset.songs));
+  // In file name order, so a song keeps its number from one visit to the next.
+  const songs = JSON.parse(audio.dataset.songs).sort(
+    new Intl.Collator(undefined, { numeric: true }).compare,
+  );
   let track = 0;
   // Songs in a row that did not load.
   let failures = 0;
   let on = false;
 
   const show = () => {
-    for (const button of document.querySelectorAll(".music-toggle")) {
+    for (const button of document.querySelectorAll(TOGGLES)) {
       button.setAttribute("aria-pressed", String(on));
     }
+    const name = `Song ${track + 1}`;
+    for (const label of document.querySelectorAll(".music-song")) label.textContent = name;
+  };
+  const cue = (index) => {
+    track = index;
+    try {
+      localStorage.setItem(SONG_KEY, songs[track]);
+    } catch {}
+    show();
   };
   // No session storage (a private window, say): the music stops with the page.
   const keep = () => {
@@ -45,19 +53,31 @@ function setupMusic() {
       return null;
     }
   };
+  const lastSong = () => {
+    try {
+      return localStorage.getItem(SONG_KEY);
+    } catch {
+      return null;
+    }
+  };
   const play = () => {
     audio.src ||= songs[track];
     audio.volume = 0.5;
     return audio.play();
   };
   const playNext = () => {
-    track = (track + 1) % songs.length;
+    cue((track + 1) % songs.length);
     audio.src = songs[track];
     play().catch(() => {});
   };
 
   document.addEventListener("click", (event) => {
-    if (!event.target.closest?.(".music-toggle")) return;
+    if (event.target.closest?.(".music-next")) return playNext();
+    if (event.target.closest?.(".music-restart")) {
+      audio.currentTime = 0;
+      return play().catch(() => {});
+    }
+    if (!event.target.closest?.(TOGGLES)) return;
     if (audio.paused) play().catch(() => {});
     else audio.pause();
   });
@@ -86,16 +106,16 @@ function setupMusic() {
   });
 
   const last = kept();
-  const at = songs.indexOf(last?.song);
-  if (at < 0) return;
-  [songs[0], songs[at]] = [songs[at], songs[0]];
-  audio.src = songs[0];
+  const at = songs.indexOf(last?.song ?? lastSong());
+  cue(at >= 0 ? at : Math.floor(Math.random() * songs.length));
+  if (!last || at < 0) return;
+  audio.src = songs[track];
   audio.currentTime = last.time;
   play().catch((error) => {
     if (error.name !== "NotAllowedError") return;
     // Some browsers want a click on each page before it makes a sound.
     document.addEventListener("click", (event) => {
-      if (!event.target.closest?.(".music-toggle")) play().catch(() => {});
+      if (!event.target.closest?.(TOGGLES)) play().catch(() => {});
     }, { once: true, capture: true });
   });
 }

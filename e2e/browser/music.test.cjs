@@ -12,6 +12,8 @@ const script = path.join(
 const button = "#header button.music-toggle";
 const lobby = "#lobby button.music-toggle";
 const toggle = '<button type="button" class="music-toggle" aria-pressed="false">Music</button>';
+const player = `<div id="player"><button type="button" class="music-play" aria-pressed="false">Play</button>
+  <button type="button" class="music-restart">Restart</button><button type="button" class="music-next">Next</button><span class="music-song"></span></div>`;
 
 test("the music button streams another site's songs, skipping any that do not load", { timeout: 60000 }, async (t) => {
   const requested = [];
@@ -38,7 +40,7 @@ test("the music button streams another site's songs, skipping any that do not lo
     res.setHeader("Content-Type", "text/html; charset=utf-8");
     res.end(`<!doctype html><div id="header">${toggle}
       <audio id="music" preload="none" data-songs='${JSON.stringify(playlist)}'></audio></div>
-      <div id="lobby">${toggle}</div><a href="/">Elsewhere</a>
+      <div id="lobby">${toggle}</div>${player}<a href="/">Elsewhere</a>
       <script>${readFileSync(script, "utf8")}; setupMusic();</script>`);
   });
   const home = await listen(site);
@@ -87,9 +89,9 @@ test("the music button streams another site's songs, skipping any that do not lo
   });
 
   await t.test("a missing song is skipped", async () => {
-    // The order is shuffled; this one starts on a missing song.
+    // The first song is random; this one starts on a missing song.
     const page = await open(["missing1.wav", "song-long.wav", "missing2.wav"], () => {
-      Math.random = () => 0.999;
+      Math.random = () => 0;
     });
     await page.click(button);
     await playing(page);
@@ -179,6 +181,38 @@ test("the music button streams another site's songs, skipping any that do not lo
       await playing(page);
       await pressed(page, "true");
     }
+    await page.close();
+  });
+
+  await t.test("the player numbers each song, restarts it, plays the next in order, and a later visit starts on the last one", async () => {
+    // Listed as the bucket lists them; numbered as the files are.
+    const page = await open(["song-long10.wav", "song-long1.wav", "song-long2.wav"]);
+    const numbers = { "song-long1.wav": "Song 1", "song-long2.wav": "Song 2", "song-long10.wav": "Song 3" };
+    const shown = () => page.$eval("#player .music-song", (song) => song.textContent);
+    const song = () => page.$eval("audio", (audio) => audio.src.split("/").pop());
+    const cued = await shown();
+    await page.click("#player .music-play");
+    await playing(page);
+    await pressed(page, "true");
+    const first = await song();
+    assert.equal(cued, numbers[first]);
+    await page.$eval("audio", (audio) => (audio.currentTime = 12));
+    await page.click("#player .music-restart");
+    assert.ok(await page.$eval("audio", (audio) => audio.currentTime < 5 && !audio.paused));
+    assert.equal(await song(), first);
+    await page.click("#player .music-next");
+    await page.waitForFunction((first) => !document.querySelector("audio").src.endsWith(first), first);
+    await playing(page);
+    const next = await song();
+    assert.equal(await shown(), numbers[next]);
+    assert.equal(Number(numbers[next].slice(5)), (Number(numbers[first].slice(5)) % 3) + 1);
+    await page.click("#player .music-play");
+    await pressed(page, "false");
+    await page.goto(home);
+    assert.equal(await shown(), numbers[next]);
+    await page.click("#player .music-play");
+    await playing(page);
+    assert.equal(await song(), next);
     await page.close();
   });
 

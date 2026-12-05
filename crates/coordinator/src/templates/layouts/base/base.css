@@ -328,7 +328,9 @@ tr.is-own td {
   object-fit: contain;
 }
 
+/* Bulma's padding makes room for a border these do not have. */
 html.site .site-account .button {
+  padding-block: 0.5em;
   border: 0;
   border-radius: 0;
   font-style: italic;

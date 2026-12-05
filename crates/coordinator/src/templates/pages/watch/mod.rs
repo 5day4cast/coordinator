@@ -100,6 +100,31 @@ pub fn watch_page(room: &str, viewer: Viewer, cities: &[TuningGroup]) -> Markup 
                         " CRT scan lines"
                     }
                     span class="bar-actions" {
+                        // The site's music, which the header's player plays (components/music).
+                        span class="room-music" {
+                            span class="music-song" {}
+                            button type="button" class="bar-toggle music-play" aria-pressed="false"
+                                   aria-label="Play music" {
+                                svg viewBox="0 0 24 24" aria-hidden="true" {
+                                    path class="icon-play" d="M7 4v16l13-8z" {}
+                                    path class="icon-pause" d="M6 4h4v16H6zM14 4h4v16h-4z" {}
+                                }
+                            }
+                            button type="button" class="bar-toggle music-restart"
+                                   aria-label="Restart song" {
+                                svg viewBox="0 0 24 24" aria-hidden="true" {
+                                    path d="M5.07 8A8 8 0 1 0 12 4" fill="none" stroke="currentColor"
+                                         stroke-width="3" {}
+                                    path d="M8 4l5.5-4v8z" {}
+                                }
+                            }
+                            button type="button" class="bar-toggle music-next"
+                                   aria-label="Next song" {
+                                svg viewBox="0 0 24 24" aria-hidden="true" {
+                                    path d="M4 4v16l11-8zM16 4h4v16h-4z" {}
+                                }
+                            }
+                        }
                         button type="button" class="bar-toggle" id="roomChatShow" hidden {
                             "Show chat"
                         }
@@ -180,7 +205,7 @@ fn monitor(channel: usize, cities: &[TuningGroup]) -> Markup {
                 }
                 span class="plate-city" {}
                 span class="plate-channel" {}
-                button type="button" class="tune" aria-expanded="false" { "Tune" }
+                button type="button" class="tune" aria-expanded="false" { "Tune" (tv_icon()) }
                 button type="button" class="plate-theater" data-theater {
                     (theater_icon())
                     span class="theater-label" { "Theater" }
@@ -240,6 +265,19 @@ fn monitor(channel: usize, cities: &[TuningGroup]) -> Markup {
                 label { "Showing" select name="channel" {} }
                 button type="submit" { "Tune in" }
             }
+        }
+    }
+}
+
+/// An old TV set: rabbit ears, the screen, and two knobs.
+fn tv_icon() -> Markup {
+    html! {
+        svg class="tv-icon" viewBox="0 0 28 24" aria-hidden="true" {
+            path class="tv-ears" d="M9 1.5l4 5M19 1.5l-4 5" {}
+            rect x="1.5" y="6.5" width="25" height="16" rx="2.5" {}
+            rect class="tv-cutout" x="4" y="9" width="14.5" height="11" rx="2" {}
+            circle class="tv-cutout" cx="22.3" cy="11.8" r="2" {}
+            circle class="tv-cutout" cx="22.3" cy="17.4" r="2" {}
         }
     }
 }
