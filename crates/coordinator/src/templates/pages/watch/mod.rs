@@ -1,6 +1,11 @@
 use maud::{html, Markup};
 use serde::Serialize;
 
+use crate::templates::{
+    assets::AVATARS,
+    components::{avatar_image, spoken},
+};
+
 /// A city a monitor can be tuned to, where WeatherStar reads its weather.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct TuningCity {
@@ -162,9 +167,12 @@ pub fn watch_page(room: &str, viewer: Viewer, cities: &[TuningGroup]) -> Markup 
                     form id="watchForm" class="watch-form" autocomplete="off"
                          hidden[viewer == Viewer::SignedOut] {
                         label class="is-sr-only" for="watchMessage" { "Your message" }
-                        textarea id="watchMessage" name="message" class="textarea watch-input"
-                                 rows="2" placeholder="Banter here"
-                                 required {}
+                        div class="watch-compose" {
+                            textarea id="watchMessage" name="message" class="textarea watch-input"
+                                     rows="2" placeholder="Banter here" enterkeyhint="send"
+                                     required {}
+                            (emoji_picker())
+                        }
                         div class="watch-form-actions" {
                             span id="watchRemaining" class="watch-remaining" aria-live="polite" {}
                             button id="watchSend" type="submit" class="button is-primary" {
@@ -182,6 +190,33 @@ pub fn watch_page(room: &str, viewer: Viewer, cities: &[TuningGroup]) -> Markup 
                             button type="button" class="button is-light"
                                    data-open-modal="registerModal" { "Sign up" }
                         }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// The avatars as emoji for a message, opened from the smiley in the message box. `watch.js`
+/// writes a pick into the message as `:id:`, and shows each `:id:` in a message as a copy of its
+/// picture here, so signed-out visitors, whose form is hidden, see them too. Its images load only
+/// once it is opened.
+fn emoji_picker() -> Markup {
+    html! {
+        details class="watch-emoji" {
+            summary class="watch-emoji-open" title="Weather emoji" aria-label="Weather emoji" {
+                svg viewBox="0 0 24 24" aria-hidden="true" {
+                    circle class="smiley-line" cx="12" cy="12" r="9" {}
+                    circle cx="9" cy="10" r="1.3" {}
+                    circle cx="15" cy="10" r="1.3" {}
+                    path class="smiley-line" d="M8 14.2a4.6 4.6 0 0 0 8 0" {}
+                }
+            }
+            div class="watch-emoji-choices" {
+                @for avatar in AVATARS {
+                    @let name = spoken(avatar.id);
+                    button type="button" data-emoji=(avatar.id) title=(name) {
+                        (avatar_image(avatar, &name))
                     }
                 }
             }
@@ -331,6 +366,19 @@ mod tests {
         let html = watch_page("lobby", Viewer::Named, &[]).into_string();
         assert!(html.contains(r#"<div id="watchSignIn" class="watch-sign-in" hidden>"#));
         assert!(!html.contains(r#"autocomplete="off" hidden"#));
+    }
+
+    #[test]
+    fn every_avatar_is_an_emoji_and_signed_out_visitors_see_them_too() {
+        // Messages copy each emoji's picture from the picker, so it is there without a form.
+        let html = watch_page("lobby", Viewer::SignedOut, &[]).into_string();
+        for avatar in AVATARS {
+            assert!(
+                html.contains(&format!(r#"data-emoji="{}""#, avatar.id)),
+                "{}",
+                avatar.id
+            );
+        }
     }
 
     #[test]

@@ -93,6 +93,36 @@ function watchAvatar(avatar) {
   return picture;
 }
 
+// A message's text, with each `:id:` of an avatar in the emoji picker as a copy of its
+// picture. The rest stays text, so a message can never add markup of its own.
+function watchSaid(content) {
+  const parts = [];
+  let last = 0;
+  // The closing colon is only looked ahead to, so "10:30:ef1991-sunny:" still finds the sun.
+  for (const match of content.matchAll(/:([a-z0-9-]+)(?=:)/g)) {
+    if (match.index < last) continue;
+    const picture = document.querySelector(`.watch-emoji [data-emoji="${match[1]}"] picture`);
+    if (!picture) continue;
+    parts.push(content.slice(last, match.index), picture.cloneNode(true));
+    last = match.index + match[0].length + 1;
+  }
+  parts.push(content.slice(last));
+  return parts;
+}
+
+// Puts the avatar picked in the emoji picker into the message as `:id:`, at the cursor.
+function watchPickEmoji(event) {
+  const choice = event.target.closest?.("[data-emoji]");
+  const input = watchElements()?.input;
+  if (!choice || !input || input.disabled) return;
+  const code = `:${choice.dataset.emoji}:`;
+  if ([...input.value].length + code.length > watchChat.limit) return;
+  input.setRangeText(code, input.selectionStart, input.selectionEnd, "end");
+  choice.closest("details").open = false;
+  if (!touchScreen()) input.focus();
+  watchCountdown();
+}
+
 // Oldest first. The relay's first answer holds the newest messages in no
 // particular order, and live ones arrive after, so each is placed by its time.
 function watchPlace(list, item, createdAt) {
@@ -135,7 +165,7 @@ function watchShow(message) {
 
   const said = document.createElement("p");
   said.className = "watch-said";
-  said.textContent = message.content;
+  said.append(...watchSaid(message.content));
 
   const head = document.createElement("div");
   head.className = "watch-head";
@@ -371,6 +401,15 @@ async function watchSendMessage(event) {
   }
 }
 
+// Enter sends and Shift+Enter starts a new line. Enter that finishes an input method's
+// character is left to it. Clicking Send does nothing while it is disabled, so a message being
+// signed is not sent twice.
+function watchEnterSends(event) {
+  if (event.key !== "Enter" || event.shiftKey || event.isComposing) return;
+  event.preventDefault();
+  watchElements()?.send?.click();
+}
+
 // The form and its counter, bound to whatever is on screen now. Called after the
 // WASM module loads, and again on a later navigation, so it tracks the element
 // rather than a one-time flag: htmx replaces the form on every navigation, and a
@@ -379,7 +418,9 @@ async function watchSendMessage(event) {
 function watchWire(elements) {
   if (!elements.form || watchChat.wired === elements.form) return;
   elements.form.addEventListener("submit", watchSendMessage);
+  elements.form.addEventListener("click", watchPickEmoji);
   elements.input?.addEventListener("input", watchCountdown);
+  elements.input?.addEventListener("keydown", watchEnterSends);
   watchChat.wired = elements.form;
 }
 
@@ -1000,7 +1041,7 @@ function setupWatch() {
     if (room && !document.fullscreenElement) roomShowFullscreen(room, false);
   });
   // A click or tap anywhere but an open tuner or its Tune button closes the tuner, and so does
-  // Esc.
+  // Esc. The same goes for the emoji picker.
   document.addEventListener("pointerdown", (event) => {
     for (const tuner of document.querySelectorAll("#watchRoom .tuner:not([hidden])")) {
       const monitor = tuner.closest(".monitor");
@@ -1008,6 +1049,8 @@ function setupWatch() {
       if (monitor.querySelector(".tune").contains(event.target)) continue;
       roomShowTuner(monitor, false);
     }
+    const emoji = document.querySelector(".watch-emoji[open]");
+    if (emoji && !emoji.contains(event.target)) emoji.open = false;
   });
   document.addEventListener("keydown", (event) => {
     if (event.key !== "Escape") return;
@@ -1017,6 +1060,11 @@ function setupWatch() {
       roomShowTuner(monitor, false);
       if (focused) monitor.querySelector(".tune").focus();
     }
+    const emoji = document.querySelector(".watch-emoji[open]");
+    if (!emoji) return;
+    const focused = emoji.contains(document.activeElement);
+    emoji.open = false;
+    if (focused) emoji.querySelector("summary").focus();
   });
   // Logging in or out changes whether there is a signer to sign with
   // (components/modals/modals.js announces both). The form shows only with one.

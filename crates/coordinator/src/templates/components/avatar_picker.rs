@@ -37,7 +37,7 @@ pub fn avatar_image(avatar: &Avatar, alt: &str) -> Markup {
 
 /// The weather an avatar shows, for screen readers: `ef1991-thunderstorms-4-91` reads as
 /// "thunderstorms", without its set, the `cc`/`ef` panel it came from, or a date.
-fn spoken(id: &str) -> String {
+pub fn spoken(id: &str) -> String {
     id.split('-')
         .skip(1)
         .filter(|word| !matches!(*word, "cc" | "ef"))
