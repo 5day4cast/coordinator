@@ -17,8 +17,29 @@ html.site .button.music-toggle[aria-pressed="true"] {
   color: var(--gold);
 }
 
+/* The header's is the cream slab with the stripes, like the current page's tab. They sit inside
+   it, so it is as tall as Sign up. */
+html.site .site-account .button.music-toggle.is-ghost-line {
+  background: var(--card-ink);
+  box-shadow: inset 0 -3px 0 var(--stripe-c), inset 0 -6px 0 var(--stripe-b), inset 0 -9px 0 var(--stripe-a);
+  color: var(--night);
+}
+
+html.site .site-account .button.music-toggle.is-ghost-line:hover {
+  background: #fff;
+}
+
+.site-account .music-toggle::after {
+  color: var(--slab);
+}
+
+.site-account .music-toggle[aria-pressed="true"]::after {
+  color: var(--stripe-c);
+}
+
 /* A page that loaded before the songs were listed has no player. */
-body:not(:has(#music)) .weatherstar-controls {
+body:not(:has(#music)) .weatherstar-controls,
+body:not(:has(#music)) .room-music {
   display: none;
 }
 
