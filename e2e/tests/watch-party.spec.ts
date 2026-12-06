@@ -152,6 +152,27 @@ test("the tuner searches every city, and the room swaps monitors and goes theate
   const chat = await page.locator("#watchRoom .chat").boundingBox();
   expect(chat!.y).toBeGreaterThanOrEqual(wall!.y + wall!.height);
 
+  // Four drop their plates and are tuned from a tile for where each sits: the first tile tunes
+  // the second monitor, which the drag moved to the front.
+  await page.locator("[data-set-screens='4']").click();
+  await expect(first.locator(".plate")).toBeHidden();
+  const tile = page.locator(".master-tune").first();
+  await tile.click();
+  await expect(second.locator(".tuner")).toBeVisible();
+  await tile.click();
+  await expect(second.locator(".tuner")).toBeHidden();
+
+  // Dragging a tile onto another swaps their screens.
+  const tiles = page.locator(".master-tile");
+  const fromTile = await tiles.nth(0).boundingBox();
+  const toTile = await tiles.nth(1).boundingBox();
+  await page.mouse.move(fromTile!.x + 10, fromTile!.y + 10);
+  await page.mouse.down();
+  await page.mouse.move(toTile!.x + toTile!.width / 2, toTile!.y + 10, { steps: 10 });
+  await page.mouse.up();
+  await expect(first).toHaveCSS("order", "0");
+  await expect(second).toHaveCSS("order", "1");
+
   // One monitor fits the window's height first, so the chat stays beside it.
   await page.locator("[data-set-screens='1']").click();
   const one = await page.locator("#watchRoom .wall").boundingBox();

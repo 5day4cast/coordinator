@@ -7,7 +7,11 @@
 //! budget; without the weather yet, they say it is still loading and ask again
 //! (`fragments::loading`).
 
-use std::{collections::HashMap, sync::Arc, time::Duration};
+use std::{
+    collections::{HashMap, HashSet},
+    sync::Arc,
+    time::Duration,
+};
 
 use axum::{
     extract::{FromRequestParts, Path, Query, State},
@@ -34,9 +38,14 @@ use crate::{
             progress::pick_state, Leaderboard, Metric, Phase, PickProgress, PickState,
             FIRST_READ_WAIT,
         },
-        Competition, Error, LedgerTotals, RefundProgress, Returned, UnenteredTickets, UnpaidTicket,
+        Competition, Error, LedgerTotals, RefundProgress, Returned, SearchBy, UnenteredTickets,
+        UnpaidTicket,
     },
-    infra::{ndfd, oracle::ValueOptions, refresh_cache::Cached},
+    infra::{
+        ndfd,
+        oracle::{AddEventEntry, ValueOptions},
+        refresh_cache::Cached,
+    },
     startup::AppState,
     templates::{
         components::RecoveryHelp,
@@ -60,7 +69,7 @@ use crate::{
         pages::{
             competitions::{
                 featured_id, listed, lobby_page, shown_ids, CompetitionView, ListOptions, Lobby,
-                Tab,
+                Queue, Tab,
             },
             entries::{
                 entries_page, older_entries, sign_in_required, EntryRow, PaidRow, UnpaidRow,
@@ -68,7 +77,7 @@ use crate::{
             },
             help::{help_page, help_page_with_terms},
             payouts::payouts_page,
-            watch::{watch_page, TuningCity, TuningGroup, Viewer},
+            watch::{watch_page, Contests, TuningCity, TuningGroup, Viewer},
         },
     },
 };
@@ -665,12 +674,14 @@ pub async fn watch_fragment(
     MaybeAuth(auth): MaybeAuth,
 ) -> Response {
     let title = "Watch party · 5day4cast";
-    let (viewer, cities) = tokio::join!(watch_viewer(&state, auth), watch_cities(&state));
+    let player = auth.as_ref().map(|auth| auth.pubkey);
+    let (viewer, (cities, contests)) =
+        tokio::join!(watch_viewer(&state, auth), watch_lineup(&state, player));
     page(
         &headers,
         &state,
         title,
-        watch_page(WATCH_ROOM, viewer, &cities),
+        watch_page(WATCH_ROOM, viewer, &cities, &contests),
         Caching::Private,
     )
 }
@@ -715,12 +726,28 @@ pub async fn watch_search_cities(State(state): State<Arc<AppState>>) -> Response
     }
 }
 
-/// The cities the Watch party's monitors tune to, when the oracle's stations are cached in time.
-async fn watch_cities(state: &AppState) -> Vec<TuningGroup> {
+/// The cities the Watch party's monitors tune to, when the oracle's stations are cached in time,
+/// and its contest list.
+async fn watch_lineup(state: &AppState, player: Option<PublicKey>) -> (Vec<TuningGroup>, Contests) {
     let now = now();
-    let (competitions, stations) = tokio::join!(
+    let entries = async {
+        let Some(player) = player else {
+            return Vec::<AddEventEntry>::new();
+        };
+        state
+            .coordinator
+            .get_entries(player.to_hex(), SearchBy { event_ids: None })
+            .await
+            .inspect_err(|error| warn!("the watch party could not list the entries: {error}"))
+            .unwrap_or_default()
+            .into_iter()
+            .map(|entry| entry.entry_submission)
+            .collect()
+    };
+    let (competitions, stations, entries) = tokio::join!(
         state.coordinator.list_competitions(),
         state.leaderboards.stations(FIRST_READ_WAIT),
+        entries,
     );
     let competitions: Vec<CompetitionView> = match competitions {
         Ok(competitions) => competitions
@@ -733,43 +760,120 @@ async fn watch_cities(state: &AppState) -> Vec<TuningGroup> {
         }
     };
     let stations = stations_by_id(stations.value().map(Vec::as_slice).unwrap_or_default());
-    tuning_groups(&competitions, &stations)
+    lineup(&competitions, &entries, &stations)
 }
 
-/// The stations of each listed competition taking entries or being played, by competition. One
-/// with no name is labelled by its cities, as the lobby shows it.
-fn tuning_groups(competitions: &[CompetitionView], stations: &StationsById) -> Vec<TuningGroup> {
-    listed(competitions)
-        .into_iter()
-        .filter(|competition| {
-            matches!(
-                competition.phase,
-                Phase::Upcoming | Phase::Live | Phase::AwaitingResult
-            )
-        })
-        .filter_map(|competition| {
-            let cities: Vec<TuningCity> = competition
-                .locations
-                .iter()
-                .filter_map(|id| {
-                    let station = stations.get(id)?;
-                    Some(TuningCity {
-                        name: city_name(&station_name(stations, id)?),
-                        lat: station.latitude,
-                        lon: station.longitude,
-                    })
-                })
-                .collect();
-            if cities.is_empty() {
-                return None;
-            }
-            let label = competition.name.unwrap_or_else(|| {
-                let names: Vec<&str> = cities.iter().map(|city| city.name.as_str()).collect();
-                names.join(" · ")
+/// Each tuner lists the listed competitions still running, and the player's own running ones,
+/// which may be unlisted or a pool. The contest list offers the player's running contests with
+/// the cities they picked first, so screens their picks leave over show the contest's others,
+/// else every listed one being played.
+fn lineup(
+    competitions: &[CompetitionView],
+    entries: &[AddEventEntry],
+    stations: &StationsById,
+) -> (Vec<TuningGroup>, Contests) {
+    let running = |phase| matches!(phase, Phase::Upcoming | Phase::Live | Phase::AwaitingResult);
+    let listed = listed(competitions);
+    let mut groups: Vec<TuningGroup> = listed
+        .iter()
+        .filter(|competition| running(competition.phase))
+        .filter_map(|competition| tuning_group(competition, &competition.locations, stations))
+        .collect();
+
+    let mut picks: HashMap<String, HashSet<&str>> = HashMap::new();
+    for entry in entries {
+        let picked = entry
+            .expected_observations
+            .iter()
+            .filter(|choice| {
+                choice.wind_speed.is_some()
+                    || choice.temp_high.is_some()
+                    || choice.temp_low.is_some()
+            })
+            .map(|choice| choice.stations.as_str());
+        picks
+            .entry(entry.event_id.to_string())
+            .or_default()
+            .extend(picked);
+    }
+    let mut picked = vec![];
+    for competition in competitions
+        .iter()
+        .filter(|competition| running(competition.phase))
+    {
+        let Some(picks) = picks.get(&competition.id) else {
+            continue;
+        };
+        let Some(group) = tuning_group(competition, &competition.locations, stations) else {
+            continue;
+        };
+        let (mut locations, others): (Vec<String>, Vec<String>) = competition
+            .locations
+            .iter()
+            .cloned()
+            .partition(|id| picks.contains(id.as_str()));
+        locations.extend(others);
+        if let Some(yours) = tuning_group(competition, &locations, stations) {
+            picked.push(TuningGroup {
+                label: group.label.clone(),
+                ..yours
             });
-            Some(TuningGroup { label, cities })
+        }
+        if !groups.iter().any(|shown| shown.id == group.id) {
+            groups.push(group);
+        }
+    }
+
+    let contests = if picked.is_empty() {
+        Contests::Live(
+            listed
+                .iter()
+                .filter(|competition| competition.phase == Phase::Live)
+                .filter_map(|competition| {
+                    tuning_group(competition, &competition.locations, stations)
+                })
+                .collect(),
+        )
+    } else {
+        Contests::Picked(picked)
+    };
+    (groups, contests)
+}
+
+/// The cities of `competition` at `locations`, which the oracle has stations for. One with no
+/// name is labelled by those cities, as the lobby shows it.
+fn tuning_group(
+    competition: &CompetitionView,
+    locations: &[String],
+    stations: &StationsById,
+) -> Option<TuningGroup> {
+    let cities: Vec<TuningCity> = locations
+        .iter()
+        .filter_map(|id| {
+            let station = stations.get(id)?;
+            Some(TuningCity {
+                name: city_name(&station_name(stations, id)?),
+                lat: station.latitude,
+                lon: station.longitude,
+            })
         })
-        .collect()
+        .collect();
+    if cities.is_empty() {
+        return None;
+    }
+    let mut label = competition.name.clone().unwrap_or_else(|| {
+        let names: Vec<&str> = cities.iter().map(|city| city.name.as_str()).collect();
+        names.join(" · ")
+    });
+    // A pool has its queue's name and cities, and both can be in the tuners.
+    if let Queue::Pool(pool) = &competition.queue {
+        label = format!("{label} · {}", pool.label());
+    }
+    Some(TuningGroup {
+        id: competition.id.clone(),
+        label,
+        cities,
+    })
 }
 
 /// How it works: the rules and scoring the competition pages leave out.
@@ -1612,24 +1716,14 @@ mod account_page_tests {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::domain::leaderboard::{LeaderboardRow, Player, Standing};
+    use crate::{
+        domain::leaderboard::{LeaderboardRow, Player, Standing},
+        infra::{oracle::WeatherChoices, oracle_weather::Station},
+        templates::pages::competitions::tests::view,
+    };
 
     #[test]
     fn the_watch_party_tunes_to_the_cities_of_competitions_still_running() {
-        use crate::{infra::oracle_weather::Station, templates::pages::competitions::tests::view};
-        let station = |id: &str, name: &str, latitude, longitude| Station {
-            station_id: id.into(),
-            station_name: name.into(),
-            state: "NY".into(),
-            iata_id: String::new(),
-            elevation_m: None,
-            latitude,
-            longitude,
-        };
-        let stations = stations_by_id(&[
-            station("KBUF", "Buffalo/Greater Buffalo Intl", 42.94, -78.73),
-            station("KSYR", "Syracuse/Hancock Intl", 43.11, -76.10),
-        ]);
         let mut named = view("a", Phase::Live, -5);
         named.name = Some("Lake Effect".into());
         // The oracle doesn't list KXXX, so it is left out.
@@ -1640,7 +1734,7 @@ mod tests {
         scored.name = Some("Over".into());
         scored.locations = vec!["KSYR".into()];
 
-        let groups = tuning_groups(&[named, unnamed, scored], &stations);
+        let (groups, contests) = lineup(&[named, unnamed, scored], &[], &upstate());
         let labels: Vec<&str> = groups.iter().map(|group| group.label.as_str()).collect();
         assert_eq!(labels, ["Lake Effect", "Buffalo, NY · Syracuse, NY"]);
         assert_eq!(
@@ -1651,6 +1745,58 @@ mod tests {
                 lon: -78.73,
             }]
         );
+        // Without a running entry, the contest list is what is being played.
+        assert_eq!(contests, Contests::Live(vec![groups[0].clone()]));
+    }
+
+    #[test]
+    fn the_watch_partys_contests_are_the_cities_a_player_picked() {
+        let lake = "0193f3a0-0000-7000-8000-000000000001";
+        let unlisted = "0193f3a0-0000-7000-8000-000000000002";
+        let scored = "0193f3a0-0000-7000-8000-000000000003";
+        let mut competitions = [
+            view(lake, Phase::Live, -5),
+            view(unlisted, Phase::Upcoming, 60),
+            view(scored, Phase::Scored, -60),
+        ];
+        competitions[0].name = Some("Lake Effect".into());
+        for competition in &mut competitions {
+            competition.locations = vec!["KBUF".into(), "KSYR".into()];
+        }
+        competitions[1].unlisted = true;
+        let entries = [
+            submission(lake, &["KSYR"]),
+            submission(unlisted, &["KBUF", "KSYR"]),
+            submission(scored, &["KBUF"]),
+        ];
+
+        let (groups, contests) = lineup(&competitions, &entries, &upstate());
+        let Contests::Picked(picked) = contests else {
+            panic!("a player with running entries watches their picks");
+        };
+        let shown: Vec<(&str, Vec<&str>)> = picked
+            .iter()
+            .map(|contest| {
+                let cities = contest.cities.iter().map(|city| city.name.as_str());
+                (contest.label.as_str(), cities.collect())
+            })
+            .collect();
+        assert_eq!(
+            shown,
+            [
+                ("Lake Effect", vec!["Syracuse, NY", "Buffalo, NY"]),
+                (
+                    "Buffalo, NY · Syracuse, NY",
+                    vec!["Buffalo, NY", "Syracuse, NY"]
+                ),
+            ]
+        );
+        // Each tuner has every city of the player's contests, the unlisted one too.
+        let tuned: Vec<(&str, usize)> = groups
+            .iter()
+            .map(|group| (group.id.as_str(), group.cities.len()))
+            .collect();
+        assert_eq!(tuned, [(lake, 2), (unlisted, 2)]);
     }
 
     #[test]
@@ -1736,6 +1882,40 @@ mod tests {
             Phase::Failed,
         ] {
             assert!(!scored_from_weather(phase), "{phase:?}");
+        }
+    }
+
+    /// Buffalo and Syracuse, as the oracle lists them.
+    fn upstate() -> StationsById {
+        let station = |id: &str, name: &str, latitude, longitude| Station {
+            station_id: id.into(),
+            station_name: name.into(),
+            state: "NY".into(),
+            iata_id: String::new(),
+            elevation_m: None,
+            latitude,
+            longitude,
+        };
+        stations_by_id(&[
+            station("KBUF", "Buffalo/Greater Buffalo Intl", 42.94, -78.73),
+            station("KSYR", "Syracuse/Hancock Intl", 43.11, -76.10),
+        ])
+    }
+
+    /// An entry in `event_id` with a pick at each of `stations`.
+    fn submission(event_id: &str, stations: &[&str]) -> AddEventEntry {
+        AddEventEntry {
+            id: Uuid::nil(),
+            event_id: event_id.parse().unwrap(),
+            expected_observations: stations
+                .iter()
+                .map(|station| WeatherChoices {
+                    stations: (*station).into(),
+                    wind_speed: None,
+                    temp_high: Some(ValueOptions::Over),
+                    temp_low: None,
+                })
+                .collect(),
         }
     }
 }
