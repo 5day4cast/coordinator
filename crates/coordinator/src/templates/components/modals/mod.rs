@@ -61,7 +61,7 @@ const PASSWORD_RULE: &str = "At least 10 characters, with an upper-case letter, 
 /// Log-in and sign-up both offer a password account or a Nostr extension.
 fn auth_tabs(username_panel: &str, extension_panel: &str) -> Markup {
     html! {
-        div class="tabs is-centered is-boxed auth-tabs" {
+        div class="tabs is-centered auth-tabs" {
             ul role="tablist" aria-label="Sign-in method" {
                 li class="is-active" data-target=(username_panel) role="presentation" {
                     a id=(format!("{username_panel}Tab")) href=(format!("#{username_panel}"))
@@ -101,7 +101,7 @@ fn extension_note() -> Markup {
 fn login_modal() -> Markup {
     html! {
         // Telemetry ignores the auth dialogs (shared/telemetry.js).
-        div id="loginModal" class="modal" role="dialog" aria-modal="true" aria-labelledby="loginModalTitle" tabindex="-1" data-telemetry="off" {
+        div id="loginModal" class="modal auth-modal" role="dialog" aria-modal="true" aria-labelledby="loginModalTitle" tabindex="-1" data-telemetry="off" {
             div class="modal-background" {}
             div class="modal-card" {
                 header class="modal-card-head" {
@@ -130,7 +130,7 @@ fn login_modal() -> Markup {
                         p class="help is-danger mt-2" id="usernameLoginError" {}
                         div class="field mt-4" {
                             div class="control" {
-                                button class="button is-info is-fullwidth" id="usernameLoginButton" {
+                                button class="button is-primary is-fullwidth" id="usernameLoginButton" {
                                     "Log in"
                                 }
                             }
@@ -146,7 +146,7 @@ fn login_modal() -> Markup {
                         (extension_note())
                         div class="field" {
                             div class="control" {
-                                button class="button is-info is-fullwidth" id="extensionLoginButton" {
+                                button class="button is-primary is-fullwidth" id="extensionLoginButton" {
                                     "Connect with Extension"
                                 }
                             }
@@ -219,7 +219,7 @@ fn signup_satchel_setup(satchel: &str, id: &str) -> Markup {
                 li { "Create your wallet, or continue with the wallet you already have for this account." }
                 li { "Return to this tab and finish signup. We will fill in your Lightning Address automatically." }
             }
-            a class="button is-info mt-3" href=(format!("{satchel}/wallet")) target="_blank" rel="noopener"
+            a class="button is-primary mt-3" href=(format!("{satchel}/wallet")) target="_blank" rel="noopener"
               data-satchel-next="/wallet" data-signup-satchel {
                 "Set up Satchel"
             }
@@ -232,7 +232,7 @@ fn signup_satchel_setup(satchel: &str, id: &str) -> Markup {
 fn register_modal(recovery: RecoveryHelp, satchel: Option<&str>) -> Markup {
     html! {
         // The worker that solves the sign-up proof of work (signup_pow.js).
-        div id="registerModal" class="modal" role="dialog" aria-modal="true" aria-labelledby="registerModalTitle" tabindex="-1"
+        div id="registerModal" class="modal auth-modal" role="dialog" aria-modal="true" aria-labelledby="registerModalTitle" tabindex="-1"
             data-pow-worker=(POW_WORKER_JS.url) data-telemetry="off" {
             div class="modal-background" {}
             div class="modal-card" {
@@ -290,7 +290,7 @@ fn register_modal(recovery: RecoveryHelp, satchel: Option<&str>) -> Markup {
                             (lightning_address_field("registerLightningAddress", satchel))
                             (avatar_field("registerUsernameAvatar"))
                             p class="help is-danger mt-2" id="usernameRegisterError" {}
-                            button class="button is-info is-fullwidth mt-4" id="usernameRegisterStep1Button" {
+                            button class="button is-primary is-fullwidth mt-4" id="usernameRegisterStep1Button" {
                                 "Continue"
                             }
                         }
@@ -312,7 +312,7 @@ fn register_modal(recovery: RecoveryHelp, satchel: Option<&str>) -> Markup {
                             p class="help" {
                                 (recovery.text())
                             }
-                            button class="button is-info is-fullwidth mt-2" id="copyUsernameNsec" {
+                            button class="button is-light is-fullwidth mt-2" id="copyUsernameNsec" {
                                 "Copy to clipboard"
                             }
                             div class="field mt-4" {
@@ -325,7 +325,7 @@ fn register_modal(recovery: RecoveryHelp, satchel: Option<&str>) -> Markup {
                                 (signup_satchel_setup(satchel, "usernameSatchelSetup"))
                             }
                             p class="help is-danger mt-2" id="usernameRegisterStep2Error" {}
-                            button class="button is-success is-fullwidth mt-4"
+                            button class="button is-primary is-fullwidth mt-4"
                                    id="usernameRegisterStep2Button" disabled {
                                 "Complete Registration"
                             }
@@ -348,7 +348,7 @@ fn register_modal(recovery: RecoveryHelp, satchel: Option<&str>) -> Markup {
                         }
                         div class="field" {
                             div class="control" {
-                                button class="button is-info is-fullwidth" id="extensionRegisterButton" {
+                                button class="button is-primary is-fullwidth" id="extensionRegisterButton" {
                                     @if satchel.is_some() { "Connect extension to continue" }
                                     @else { "Register with Extension" }
                                 }
@@ -370,7 +370,7 @@ fn register_modal(recovery: RecoveryHelp, satchel: Option<&str>) -> Markup {
 
 fn forgot_password_modal() -> Markup {
     html! {
-        div id="forgotPasswordModal" class="modal" role="dialog" aria-modal="true" aria-labelledby="forgotPasswordModalTitle" tabindex="-1" data-telemetry="off" {
+        div id="forgotPasswordModal" class="modal auth-modal" role="dialog" aria-modal="true" aria-labelledby="forgotPasswordModalTitle" tabindex="-1" data-telemetry="off" {
             div class="modal-background" {}
             div class="modal-card" {
                 header class="modal-card-head" {
@@ -388,7 +388,7 @@ fn forgot_password_modal() -> Markup {
                             }
                         }
                         p class="help is-danger mt-2" id="forgotStep1Error" {}
-                        button class="button is-info is-fullwidth mt-4" id="forgotStep1Button" {
+                        button class="button is-primary is-fullwidth mt-4" id="forgotStep1Button" {
                             "Continue"
                         }
                     }
@@ -405,7 +405,7 @@ fn forgot_password_modal() -> Markup {
                             }
                         }
                         p class="help is-danger mt-2" id="forgotStep2Error" {}
-                        button class="button is-info is-fullwidth mt-4" id="forgotStep2Button" {
+                        button class="button is-primary is-fullwidth mt-4" id="forgotStep2Button" {
                             "Verify Ownership"
                         }
                     }
@@ -430,7 +430,7 @@ fn forgot_password_modal() -> Markup {
                             }
                         }
                         p class="help is-danger mt-2" id="forgotStep3Error" {}
-                        button class="button is-success is-fullwidth mt-4" id="forgotStep3Button" {
+                        button class="button is-primary is-fullwidth mt-4" id="forgotStep3Button" {
                             "Reset Password"
                         }
                     }
@@ -579,7 +579,7 @@ mod tests {
         let html = auth_modals(RecoveryHelp::Off, None).into_string();
         assert!(POW_WORKER_JS.url.starts_with("/assets/pow-worker."));
         assert!(html.contains(&format!(
-            r#"id="registerModal" class="modal" role="dialog" aria-modal="true" aria-labelledby="registerModalTitle" tabindex="-1" data-pow-worker="{}""#,
+            r#"id="registerModal" class="modal auth-modal" role="dialog" aria-modal="true" aria-labelledby="registerModalTitle" tabindex="-1" data-pow-worker="{}""#,
             POW_WORKER_JS.url
         )));
     }

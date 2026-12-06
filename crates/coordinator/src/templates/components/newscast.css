@@ -1,10 +1,11 @@
 /* The seventies station look the lobby, the account pages, the header, How to play and the
-   feedback and payment dialogs share: solid slabs, slanted type and three stripes, whose
+   feedback, payment and sign-in dialogs share: solid slabs, slanted type and three stripes, whose
    colours say what state a contest or a payout is in. */
 .site-header,
 .help-page,
 #feedbackModal,
 #ticketPaymentModal,
+.auth-modal,
 .featured-card,
 .contest-card,
 .account-page {
@@ -95,7 +96,7 @@ html.site .account-page .notification:not(.is-danger) {
   color: var(--card-ink);
 }
 
-html.site .account-page .notification:not(.is-danger) strong {
+html.site :is(.account-page, .auth-modal) .notification:not(.is-danger) strong {
   font-family: var(--font-display);
   font-size: 1.4rem;
   font-style: italic;
@@ -118,6 +119,66 @@ html.site .account-page .empty-state-box .button {
   max-width: 100%;
   height: auto;
   white-space: normal;
+}
+
+/* The feedback and sign-in dialogs are slabs like the Wallet's panels, each title over the
+   stripes. */
+html.site :is(#feedbackModal, .auth-modal) :is(.modal-card, .modal-card-head, .modal-card-body) {
+  border: 0;
+  border-radius: 0;
+  box-shadow: none;
+  background: var(--slab);
+  color: var(--card-ink);
+}
+
+html.site :is(#feedbackModal, .auth-modal) .modal-card-head {
+  padding-bottom: 0;
+}
+
+html.site :is(#feedbackModal, .auth-modal) .modal-card-title {
+  flex-grow: 0;
+  margin-right: auto;
+  padding-bottom: 17px;
+  background: linear-gradient(
+      var(--stripe-a) 33.4%,
+      var(--stripe-b) 33.4% 66.7%,
+      var(--stripe-c) 66.7%
+    )
+    left bottom / 100% 12px no-repeat;
+  font-family: var(--font-display);
+  font-size: 1.7rem;
+  font-style: italic;
+  font-weight: 700;
+  line-height: 1.1;
+  color: var(--card-ink);
+}
+
+/* Cream on a dark page: the browser's own marks need their light look. */
+html.site :is(.feedback-form, .auth-modal) :is(.input, .textarea, .select select) {
+  color-scheme: light;
+  border: 0;
+  border-radius: 0;
+  background: #fff4dc;
+  box-shadow: none;
+  color: var(--night);
+}
+
+html.site :is(.feedback-form, .auth-modal) :is(.input, .textarea)::placeholder {
+  color: rgb(8 18 48 / 0.5);
+}
+
+html.site :is(.feedback-form, .auth-modal) :is(.input, .textarea, .select select):focus-visible {
+  outline: 2px solid var(--gold);
+  outline-offset: 2px;
+}
+
+html.site :is(.feedback-form, .auth-modal) .button {
+  height: 2.75rem;
+  border: 0;
+  border-radius: 0;
+  font-size: 1.2rem;
+  font-style: italic;
+  transform: skewX(-10deg);
 }
 
 /* Titles with the stripes under them. */
