@@ -173,14 +173,20 @@ test("the tuner searches every city, and the room swaps monitors and goes theate
   await expect(first).toHaveCSS("order", "0");
   await expect(second).toHaveCSS("order", "1");
 
-  // One monitor fits the window's height first, so the chat stays beside it.
+  // One monitor fits the window's height first, so the chat stays beside it. Its plate gives way
+  // to a single tile, and the bar joins them beside it, so the monitor fills the window's height.
   await page.locator("[data-set-screens='1']").click();
   const one = await page.locator("#watchRoom .wall").boundingBox();
   const beside = await page.locator("#watchRoom .chat").boundingBox();
+  const bar = await page.locator("#watchRoom .room-bar").boundingBox();
   expect(beside!.x).toBeGreaterThanOrEqual(one!.x + one!.width);
+  expect(bar!.x).toBeGreaterThanOrEqual(one!.x + one!.width);
+  expect(one!.y + one!.height).toBeLessThanOrEqual(page.viewportSize()!.height);
+  await expect(first.locator(".plate")).toBeHidden();
+  await expect(tiles.filter({ visible: true })).toHaveCount(1);
 
   // Fullscreen has no theater button.
-  await monitors.filter({ visible: true }).locator(".plate-fullscreen").click();
+  await page.locator("#roomFullscreen").click();
   await expect(page.locator("#watchRoom [data-theater]").filter({ visible: true })).toHaveCount(0);
 });
 

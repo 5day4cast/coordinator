@@ -759,8 +759,8 @@ function roomRender(room, state) {
   });
 }
 
-// Each Tune button names its tuner in aria-controls: the monitor's own, and in theater with four
-// screens the master tuner's tile for where the monitor sits.
+// Each Tune button names its tuner in aria-controls: the monitor's own, and in theater with one or
+// four screens the master tuner's tile for where the monitor sits.
 function roomTuneButtons(tuner) {
   return document.querySelectorAll(`#watchRoom [aria-controls="${tuner.id}"]`);
 }

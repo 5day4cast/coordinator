@@ -169,9 +169,9 @@ pub fn watch_page(
                     }
                 }
 
-                // Theater with four screens hides the monitors' plates so they sit flush, and
-                // tunes them from here instead: a tile for each screen, where it sits on the wall.
-                // A tile drags onto another to swap their screens.
+                // Theater with one or four screens hides the monitors' plates, and tunes them from
+                // here instead: a tile for each screen, where it sits on the wall. A tile drags
+                // onto another to swap their screens.
                 section class="master-tuner" aria-label="Tuners" {
                     @for _ in 0..4 {
                         div class="master-tile" {
