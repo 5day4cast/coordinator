@@ -1133,6 +1133,7 @@ function toggleStationLoop(button) {
   }
   figure.hidden = !opening;
   button.setAttribute("aria-expanded", String(opening));
+  if (opening) widenSatellite(figure);
   const video = figure.querySelector("video");
   if (!video) {
     if (opening) figure.querySelector("[hx-get]")?.dispatchEvent(new CustomEvent("fw:open"));
@@ -1146,12 +1147,57 @@ function toggleStationLoop(button) {
   video.play().catch(() => {});
 }
 
+// A tab of a city's Satellite panel plays its view, and the caption and About follow it. A view
+// downloads only once its tab is picked.
+function showSatelliteView(tab) {
+  const figure = tab.closest(".station-loop");
+  figure.querySelectorAll(".satellite-views button").forEach((other) => {
+    other.setAttribute("aria-pressed", String(other === tab));
+  });
+  figure.querySelectorAll("figcaption [data-view]").forEach((part) => {
+    part.hidden = part.dataset.view !== tab.dataset.view;
+  });
+  const video = figure.querySelector("video");
+  video.dataset.src = tab.dataset.src;
+  if (video.getAttribute("src") === tab.dataset.src) return;
+  video.src = tab.dataset.src;
+  video.play().catch(() => {});
+}
+
+// Popped out beside the entry panel, a Satellite panel also takes the room right of the panel,
+// up to its loops' own 600 px plus its padding, so a wide screen shows them sharper. Where it
+// sits on the screen decides that room, which only a measure can tell.
+const SATELLITE_WIDEST = 626;
+
+function widenSatellite(figure) {
+  figure.style.width = "";
+  const popsOut = getComputedStyle(figure).position === "absolute";
+  if (figure.hidden || !popsOut || !figure.querySelector(".satellite-views")) return;
+  const { left, width } = figure.getBoundingClientRect();
+  const room = document.documentElement.clientWidth - left - 16;
+  figure.style.width = `${Math.min(SATELLITE_WIDEST, Math.max(width, room))}px`;
+}
+
+function toggleSatelliteAbout(button) {
+  const about = document.getElementById(button.getAttribute("aria-controls"));
+  if (!about) return;
+  about.hidden = !about.hidden;
+  button.setAttribute("aria-expanded", String(!about.hidden));
+}
+
 function setupEntryForm() {
   document.body.addEventListener("fw:countdown-ended", closeEntries);
+  window.addEventListener("resize", () => {
+    document.querySelectorAll(".station-loop:not([hidden])").forEach(widenSatellite);
+  });
   document.addEventListener("click", (event) => {
     if (event.target.closest?.("#submitEntry")) submitEntry();
     const toggle = event.target.closest?.(".station-loop-toggle");
     if (toggle) toggleStationLoop(toggle);
+    const view = event.target.closest?.(".satellite-views button");
+    if (view) showSatelliteView(view);
+    const about = event.target.closest?.(".satellite-about-toggle");
+    if (about) toggleSatelliteAbout(about);
     if (event.target instanceof HTMLInputElement && event.target.matches(PICK)) {
       togglePick(event.target);
       hidePicksMessage();
