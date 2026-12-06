@@ -409,7 +409,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         ("entries", entries),
         (
             "watch",
-            watch_page("lobby", Viewer::Unnamed, &[], &Contests::Live(vec![])),
+            watch_page("lobby", Viewer::Unnamed, &[], &Contests::Live(vec![]), &[]),
         ),
     ];
     let config = PageConfig {

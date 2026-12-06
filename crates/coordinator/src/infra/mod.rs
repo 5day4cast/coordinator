@@ -11,7 +11,7 @@ pub mod file_utils;
 pub mod keymeld;
 pub mod lightning;
 pub mod lnurl;
-pub mod music;
+pub mod media_folder;
 pub mod ndfd;
 pub mod oracle;
 pub mod oracle_weather;

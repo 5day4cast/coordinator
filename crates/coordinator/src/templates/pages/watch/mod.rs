@@ -91,6 +91,7 @@ pub fn watch_page(
     viewer: Viewer,
     cities: &[TuningGroup],
     contests: &Contests,
+    loops: &[String],
 ) -> Markup {
     html! {
         div id="watch" class="account-page watch-page" data-room=(room) {
@@ -107,7 +108,9 @@ pub fn watch_page(
 
             // What goes fullscreen: the bar, the monitors and, unless the player hides it, the
             // chat.
-            div id="watchRoom" {
+            // The satellite loops channel is offered when there are loops to play.
+            div id="watchRoom"
+                data-loops=[(!loops.is_empty()).then(|| serde_json::to_string(loops).unwrap_or_default())] {
                 div class="room-bar" {
                     span {
                         span class="bar-label" { "Screens" }
@@ -306,6 +309,15 @@ fn monitor(channel: usize, cities: &[TuningGroup]) -> Markup {
             }
             div class="screen" {
                 iframe title={ "WeatherStar monitor " (channel) } loading="lazy" tabindex="-1" {}
+                // The satellite loops channel plays here instead of WeatherStar, captioned with
+                // each loop's description.
+                div class="loop" hidden {
+                    video muted playsinline loop {}
+                    p class="loop-caption" {
+                        span class="loop-title" {}
+                        small class="loop-about" {}
+                    }
+                }
                 // WeatherStar runs as a kiosk, so taps and clicks land here: a tap shows the
                 // theater and fullscreen buttons, a double tap goes fullscreen.
                 div class="screen-tap" aria-hidden="true" {}
@@ -410,20 +422,20 @@ mod tests {
 
     #[test]
     fn the_watch_party_offers_a_name_to_a_player_without_one() {
-        let anonymous = watch_page("lobby", Viewer::Unnamed, &[], &NONE).into_string();
+        let anonymous = watch_page("lobby", Viewer::Unnamed, &[], &NONE, &[]).into_string();
         assert!(anonymous.contains("Everyone here sees you as your npub."));
         // The way to fix it, loaded by htmx like every other navigation.
         assert!(anonymous.contains(r#"href="/payouts""#));
         assert!(anonymous.contains("Pick a leaderboard name"));
 
-        let named = watch_page("lobby", Viewer::Named, &[], &NONE).into_string();
+        let named = watch_page("lobby", Viewer::Named, &[], &NONE, &[]).into_string();
         assert!(!named.contains("Everyone here sees you as your npub."));
         assert!(!named.contains("Pick a leaderboard name"));
     }
 
     #[test]
     fn a_signed_out_visitor_watches_and_is_asked_to_log_in_to_chat() {
-        let html = watch_page("lobby", Viewer::SignedOut, &[], &NONE).into_string();
+        let html = watch_page("lobby", Viewer::SignedOut, &[], &NONE, &[]).into_string();
         assert!(html.contains(r#"id="watchRoom""#));
         assert!(
             html.contains(r#"<form id="watchForm" class="watch-form" autocomplete="off" hidden>"#)
@@ -431,7 +443,7 @@ mod tests {
         assert!(html.contains(r#"<div id="watchSignIn" class="watch-sign-in">"#));
         assert!(!html.contains("Everyone here sees you as your npub."));
 
-        let html = watch_page("lobby", Viewer::Named, &[], &NONE).into_string();
+        let html = watch_page("lobby", Viewer::Named, &[], &NONE, &[]).into_string();
         assert!(html.contains(r#"<div id="watchSignIn" class="watch-sign-in" hidden>"#));
         assert!(!html.contains(r#"autocomplete="off" hidden"#));
     }
@@ -439,7 +451,7 @@ mod tests {
     #[test]
     fn every_avatar_is_an_emoji_and_signed_out_visitors_see_them_too() {
         // Messages copy each emoji's picture from the picker, so it is there without a form.
-        let html = watch_page("lobby", Viewer::SignedOut, &[], &NONE).into_string();
+        let html = watch_page("lobby", Viewer::SignedOut, &[], &NONE, &[]).into_string();
         for avatar in AVATARS {
             assert!(
                 html.contains(&format!(r#"data-emoji="{}""#, avatar.id)),
@@ -450,8 +462,26 @@ mod tests {
     }
 
     #[test]
+    fn the_room_offers_satellite_loops_only_when_there_are_some() {
+        let html = watch_page("lobby", Viewer::Named, &[], &NONE, &[]).into_string();
+        assert!(!html.contains("data-loops"));
+
+        let loops = ["https://media.example/Satellite%20loops/2019-06-24%20Raikoke.mp4".to_owned()];
+        let html = watch_page("lobby", Viewer::Named, &[], &NONE, &loops).into_string();
+        assert!(html.contains(
+            r#"data-loops="[&quot;https://media.example/Satellite%20loops/2019-06-24%20Raikoke.mp4&quot;]""#
+        ));
+        // Each monitor has its own player, so screens show different loops.
+        assert_eq!(
+            html.matches(r#"<div class="loop" hidden><video muted playsinline loop>"#)
+                .count(),
+            4
+        );
+    }
+
+    #[test]
     fn the_room_reaches_the_script_and_nothing_is_an_inline_handler() {
-        let html = watch_page("competition:0193f3a0", Viewer::Named, &[], &NONE).into_string();
+        let html = watch_page("competition:0193f3a0", Viewer::Named, &[], &NONE, &[]).into_string();
         assert!(html.contains(r#"data-room="competition:0193f3a0""#));
         // The page's CSP allows no inline script, handlers included.
         assert!(!html.contains("onclick"));
@@ -487,7 +517,7 @@ mod tests {
                 lon: -78.73,
             }],
         }];
-        let html = watch_page("lobby", Viewer::Named, &cities, &NONE).into_string();
+        let html = watch_page("lobby", Viewer::Named, &cities, &NONE, &[]).into_string();
         // One tuner per monitor, each with the competition's cities and where they are.
         assert_eq!(
             html.matches(r#"<optgroup label="Lake Effect" data-contest="0193f3a0">"#)
@@ -500,7 +530,7 @@ mod tests {
         assert!(html.find("Lake Effect") < html.find(country));
 
         // With no contest running, the cities across the country are all there is.
-        let html = watch_page("lobby", Viewer::Named, &[], &NONE).into_string();
+        let html = watch_page("lobby", Viewer::Named, &[], &NONE, &[]).into_string();
         assert_eq!(html.matches("<optgroup").count(), 4);
         assert_eq!(html.matches(r#"value="Seattle, WA""#).count(), 4);
     }
@@ -517,17 +547,17 @@ mod tests {
             }],
         };
         let picked = Contests::Picked(vec![contest.clone()]);
-        let html = watch_page("lobby", Viewer::Named, &[], &picked).into_string();
+        let html = watch_page("lobby", Viewer::Named, &[], &picked, &[]).into_string();
         assert!(html.contains(r#"<select id="roomContest">"#));
         assert!(html.contains(
             r#"<option value="0193f3a0" data-cities="[{&quot;name&quot;:&quot;Buffalo, NY&quot;,&quot;lat&quot;:42.94,&quot;lon&quot;:-78.73}]">Lake Effect</option>"#
         ));
 
         let live = Contests::Live(vec![contest]);
-        let html = watch_page("lobby", Viewer::SignedOut, &[], &live).into_string();
+        let html = watch_page("lobby", Viewer::SignedOut, &[], &live, &[]).into_string();
         assert!(html.contains(r#"<select id="roomContest" data-shuffle>"#));
 
-        let html = watch_page("lobby", Viewer::SignedOut, &[], &NONE).into_string();
+        let html = watch_page("lobby", Viewer::SignedOut, &[], &NONE, &[]).into_string();
         assert!(!html.contains("roomContest"));
     }
 

@@ -197,6 +197,11 @@ config:
     # as "https://my-bucket.s3.us-east-1.amazonaws.com/songs".
     music:
       url: ""
+    # Optional public S3 folder of satellite loops (MP4) for the Watch party's monitors, which
+    # anyone may list. Each file is named for its date and description, e.g.
+    # "2019-06-24 The eruption of the volcano Raikoke - GOES-17 Band 2 (0.64 µm).mp4".
+    loops:
+      url: ""
   coordinator:
     name: "local-coordinator"
     relativeLockTimeBlockDelta: 144

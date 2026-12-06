@@ -135,7 +135,16 @@ fn songs(state: &AppState) -> Vec<String> {
     state
         .music
         .as_ref()
-        .map(|music| music.songs())
+        .map(|music| music.files())
+        .unwrap_or_default()
+}
+
+/// Addresses of the satellite loops the Watch party's monitors play; none unless configured.
+fn loops(state: &AppState) -> Vec<String> {
+    state
+        .loops
+        .as_ref()
+        .map(|loops| loops.files())
         .unwrap_or_default()
 }
 
@@ -681,7 +690,7 @@ pub async fn watch_fragment(
         &headers,
         &state,
         title,
-        watch_page(WATCH_ROOM, viewer, &cities, &contests),
+        watch_page(WATCH_ROOM, viewer, &cities, &contests, &loops(&state)),
         Caching::Private,
     )
 }

@@ -1786,33 +1786,36 @@ pub struct UISettings {
     pub profile_relays: Vec<String>,
     /// Optional songs for the site's music button, which players' browsers stream from its `url`.
     #[serde(default)]
-    pub music: Option<MusicSettings>,
+    pub music: Option<MediaFolderSettings>,
+    /// Optional satellite loops for the Watch party's monitors, which players' browsers stream
+    /// from its `url`. Each file is named for its date and description, which the monitor shows.
+    #[serde(default)]
+    pub loops: Option<MediaFolderSettings>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct MusicSettings {
-    /// A public S3 folder of songs that anyone may list, at the bucket's regional address, such
-    /// as `https://bucket.s3.us-east-1.amazonaws.com/songs`. Spaces stay as they are.
+pub struct MediaFolderSettings {
+    /// A public S3 folder that anyone may list, at the bucket's regional address, such as
+    /// `https://bucket.s3.us-east-1.amazonaws.com/songs`. Spaces stay as they are.
     pub url: String,
 }
 
-impl MusicSettings {
+impl MediaFolderSettings {
     /// Refuse a `url` that is not an `https://` one with no credentials, query or fragment.
-    fn validate(&self) -> Result<(), anyhow::Error> {
+    /// `name` is the setting's, for the error.
+    fn validate(&self, name: &str) -> Result<(), anyhow::Error> {
         let url = &self.url;
         let parsed = reqwest::Url::parse(url)
-            .map_err(|error| anyhow!("ui_settings.music.url {url:?} is not a URL: {error}"))?;
+            .map_err(|error| anyhow!("{name}.url {url:?} is not a URL: {error}"))?;
         if parsed.scheme() != "https" {
-            anyhow::bail!("ui_settings.music.url must be https://, not {url:?}");
+            anyhow::bail!("{name}.url must be https://, not {url:?}");
         }
         if !parsed.username().is_empty()
             || parsed.password().is_some()
             || parsed.query().is_some()
             || parsed.fragment().is_some()
         {
-            anyhow::bail!(
-                "ui_settings.music.url must have no credentials, query or fragment: {url:?}"
-            );
+            anyhow::bail!("{name}.url must have no credentials, query or fragment: {url:?}");
         }
         Ok(())
     }
@@ -1828,6 +1831,7 @@ impl Default for UISettings {
             chat_relay_url: None,
             profile_relays: Vec::new(),
             music: None,
+            loops: None,
         }
     }
 }
@@ -1837,7 +1841,10 @@ impl UISettings {
     /// Satchel pays only test-network invoices. Refuse a `music` address that cannot hold songs.
     pub fn validate(&self, network: Network) -> Result<(), anyhow::Error> {
         if let Some(music) = &self.music {
-            music.validate()?;
+            music.validate("ui_settings.music")?;
+        }
+        if let Some(loops) = &self.loops {
+            loops.validate("ui_settings.loops")?;
         }
         if let Some(url) = &self.chat_relay_url {
             chat_relay_address(url)?;
@@ -2335,12 +2342,33 @@ mod music_settings_tests {
             "https://songs.example/#songs",
         ] {
             let ui = UISettings {
-                music: Some(MusicSettings { url: url.into() }),
+                music: Some(MediaFolderSettings { url: url.into() }),
                 ..Default::default()
             };
             let refused = ui.validate(Network::Signet).unwrap_err().to_string();
             assert!(refused.contains("ui_settings.music"), "{refused}");
+            let ui = UISettings {
+                loops: Some(MediaFolderSettings { url: url.into() }),
+                ..Default::default()
+            };
+            let refused = ui.validate(Network::Signet).unwrap_err().to_string();
+            assert!(refused.contains("ui_settings.loops"), "{refused}");
         }
+    }
+
+    #[test]
+    fn loops_are_off_unless_configured() {
+        assert_eq!(UISettings::default().loops, None);
+        let text = toml::to_string(&Settings::default()).unwrap();
+        let configured: Settings = toml::from_str(&format!(
+            "{text}\n[ui_settings.loops]\nurl = \"https://songs.example/Satellite loops\"\n"
+        ))
+        .unwrap();
+        assert_eq!(
+            configured.ui_settings.loops.as_ref().unwrap().url,
+            "https://songs.example/Satellite loops"
+        );
+        assert!(configured.ui_settings.validate(Network::Bitcoin).is_ok());
     }
 }
 

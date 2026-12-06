@@ -41,6 +41,7 @@ use crate::{
         keymeld::create_keymeld_service,
         lightning::{Ln, LnClient},
         lnurl::{HttpsLnurlPay, LnurlPay},
+        media_folder::{MediaFolder, AUDIO, VIDEO},
         oracle::{Oracle, OracleClient},
     },
     metrics::{metrics_app, Metrics, LN_INVOICE_SUBSCRIPTION_UP, LN_PAYMENT_SUBSCRIPTION_UP},
@@ -350,7 +351,9 @@ pub struct AppState {
     /// with. Read from the browser; the coordinator itself never connects.
     pub profile_relays: Vec<String>,
     /// The songs the music button plays, when configured.
-    pub music: Option<crate::infra::music::Music>,
+    pub music: Option<MediaFolder>,
+    /// The satellite loops the Watch party's monitors play, when configured.
+    pub loops: Option<MediaFolder>,
     pub network: String,
     pub bitcoin: Arc<dyn Bitcoin>,
     pub coordinator: Arc<Coordinator>,
@@ -988,12 +991,16 @@ pub async fn build_app(
     let chat_relay_url = config.ui_settings.chat_relay();
     let profile_relays = config.ui_settings.profile_relays();
     let music = match &config.ui_settings.music {
-        Some(music) => Some(crate::infra::music::Music::new(Url::parse(&music.url)?)),
+        Some(music) => Some(MediaFolder::new(Url::parse(&music.url)?, AUDIO)),
         None => None,
     };
-    // Starts the first listing, so the first page has the songs.
-    if let Some(music) = &music {
-        music.songs();
+    let loops = match &config.ui_settings.loops {
+        Some(loops) => Some(MediaFolder::new(Url::parse(&loops.url)?, VIDEO)),
+        None => None,
+    };
+    // Starts the first listings, so the first pages have the files.
+    for folder in [&music, &loops].into_iter().flatten() {
+        folder.files();
     }
     crate::api::telemetry::set_enabled(config.telemetry.enabled);
     let app_state = AppState {
@@ -1013,6 +1020,7 @@ pub async fn build_app(
         chat_relay_url,
         profile_relays,
         music,
+        loops,
         oracle_url: config.coordinator_settings.oracle_url,
         keymeld_public_url: config
             .keymeld_settings
@@ -1323,11 +1331,12 @@ pub fn app(app_state: Arc<AppState>, api: &APISettings) -> Result<Router, anyhow
     let public_headers = Arc::new(PublicHeaders::new(
         &connect,
         &[satchel],
-        &[app_state
-            .music
-            .as_ref()
-            .map(|music| music.folder())
-            .unwrap_or_default()],
+        &[&app_state.music, &app_state.loops].map(|folder| {
+            folder
+                .as_ref()
+                .map(|folder| folder.folder())
+                .unwrap_or_default()
+        }),
     ));
 
     let http_context = app_state.http_context.clone();

@@ -61,6 +61,11 @@ data:
     [ui_settings.music]
     url = {{ .Values.config.ui.music.url | quote }}
     {{- end }}
+    {{- if .Values.config.ui.loops.url }}
+
+    [ui_settings.loops]
+    url = {{ .Values.config.ui.loops.url | quote }}
+    {{- end }}
 
     [coordinator_settings]
     name = {{ .Values.config.coordinator.name | quote }}
