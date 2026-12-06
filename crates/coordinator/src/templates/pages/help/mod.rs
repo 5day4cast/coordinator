@@ -354,7 +354,8 @@ fn walkthrough() -> Markup {
                         "and its readings are what your picks are scored on. The ? beside it names the airport."
                     }
                     li {
-                        "Satellite plays an animation of the last 4 hours of satellite images around the city. "
+                        "Satellite plays the last 4 hours of satellite images around the city. Its tabs switch "
+                        "between eight views, and About says what each one shows and which picks it helps with. "
                         "Forecast shows NOAA's hourly forecast for it."
                     }
                     li {

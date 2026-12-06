@@ -356,10 +356,10 @@ pub struct AppState {
     pub coordinator: Arc<Coordinator>,
     /// One serialized operator inventory, refreshed without decoding contract blobs.
     pub operator_inventory: Arc<crate::infra::refresh_cache::RefreshCache<(), axum::body::Bytes>>,
-    /// NOAA's satellite loops, by source: the one behind the public pages and each region's
-    /// (`api/satellite.rs`).
+    /// NOAA's satellite loops, by source: the one behind the public pages and each view of each
+    /// region (`api/satellite.rs`).
     pub satellite:
-        Arc<crate::infra::refresh_cache::RefreshCache<&'static str, crate::api::satellite::Loop>>,
+        Arc<crate::infra::refresh_cache::RefreshCache<String, crate::api::satellite::Loop>>,
     /// NOAA's hourly forecasts around each station, by its id.
     pub hourly: Arc<crate::infra::refresh_cache::RefreshCache<String, crate::infra::ndfd::Hours>>,
     pub users_info: Arc<UserInfo>,

@@ -649,6 +649,177 @@
   color: #c9d5f5;
 }
 
+/* The Satellite panel's views, four to a row, in the Forecast panel's tab style
+   (.hourly-tabs). */
+.satellite-views {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 0.35rem;
+  margin-bottom: 0.55rem;
+}
+
+.satellite-views button {
+  min-height: 44px;
+  padding: 0 0.2rem;
+  border: 1px solid var(--wx-edge);
+  border-radius: 8px;
+  background: rgb(8 18 48 / 0.55);
+  font-family: var(--font-display);
+  font-size: 1rem;
+  font-weight: 600;
+  line-height: 1.1;
+  color: #fff;
+  cursor: pointer;
+}
+
+.satellite-views button small {
+  display: block;
+  font-size: 0.62rem;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  opacity: 0.8;
+}
+
+.satellite-views button[aria-pressed="true"] {
+  border-color: var(--gold);
+  background: var(--gold);
+  color: var(--gold-ink);
+}
+
+.satellite-views button:focus-visible,
+.satellite-about-toggle:focus-visible {
+  outline: 2px solid #fff;
+  outline-offset: 2px;
+}
+
+.satellite-foot {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  text-align: left;
+}
+
+.satellite-foot p {
+  flex: 1;
+  margin: 0;
+}
+
+.satellite-foot b {
+  color: var(--gold);
+}
+
+.satellite-about-toggle {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+  min-height: 36px;
+  padding: 0 0.7rem;
+  border: 1px solid var(--wx-edge);
+  border-radius: 999px;
+  background: rgb(8 18 48 / 0.55);
+  font-family: var(--font-body);
+  font-size: 0.8rem;
+  font-weight: 600;
+  color: #fff;
+  cursor: pointer;
+}
+
+.satellite-about-toggle[aria-expanded="true"] {
+  border-color: var(--gold);
+  color: var(--gold);
+}
+
+.satellite-about-toggle span {
+  display: grid;
+  place-items: center;
+  width: 1.1rem;
+  height: 1.1rem;
+  border: 1.5px solid currentColor;
+  border-radius: 50%;
+  font: 700 0.75rem/1 Georgia, serif;
+}
+
+/* What the open view shows, how much it helps each pick, and whether it works at night. */
+.satellite-about {
+  margin-top: 0.5rem;
+  padding: 0.6rem 0.7rem;
+  border-radius: 8px;
+  background: rgb(8 18 48 / 0.7);
+  text-align: left;
+  font-size: 0.82rem;
+  line-height: 1.4;
+  color: var(--ink);
+}
+
+.satellite-about p {
+  margin: 0 0 0.5rem;
+}
+
+.satellite-helps {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 0.35rem 0.6rem;
+  margin: 0;
+}
+
+.satellite-helps dt {
+  font-weight: 700;
+}
+
+.satellite-helps dt.high {
+  color: var(--metric-high);
+}
+
+.satellite-helps dt.low {
+  color: var(--metric-low);
+}
+
+.satellite-helps dt.wind {
+  color: var(--metric-wind);
+}
+
+.satellite-helps dd {
+  margin: 0;
+  color: #c9d5f5;
+}
+
+.satellite-help {
+  display: inline-block;
+  margin-right: 0.2rem;
+  padding: 0 0.35rem;
+  border-radius: 4px;
+  font-size: 0.66rem;
+  font-weight: 700;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+}
+
+.satellite-help.useful {
+  background: var(--win);
+  color: #002417;
+}
+
+.satellite-help.some {
+  background: var(--gold);
+  color: var(--gold-ink);
+}
+
+.satellite-help.little {
+  background: #3a4670;
+  color: #c9d5f5;
+}
+
+.satellite-about .satellite-night {
+  margin: 0.5rem 0 0;
+  padding-top: 0.45rem;
+  border-top: 1px solid rgb(255 255 255 / 0.12);
+}
+
+.satellite-night strong {
+  color: var(--gold);
+}
+
 /* Beside the entry panel, the loop pops out over the panel next to its city, so opening it
    moves nothing on the page. Under the header and tips, over the panel. */
 @media screen and (min-width: 1024px) {

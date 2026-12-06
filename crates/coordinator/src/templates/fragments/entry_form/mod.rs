@@ -4,6 +4,8 @@
 
 use maud::{html, Markup};
 
+mod satellite;
+
 use crate::domain::{
     leaderboard::{Metric, Rule},
     PaidTicket, PayoutTermsQuote, TicketStatus, UnenteredTickets, UnpaidTicket, ARKADE_UNAVAILABLE,
@@ -25,8 +27,8 @@ pub struct StationForecast {
     pub station_id: String,
     /// `Portland International, ME`, when the oracle knows the station.
     pub station_name: Option<String>,
-    /// Where NOAA's satellite loop of the station's region plays, when NOAA has one
-    /// (`api/satellite.rs`).
+    /// Where NOAA's satellite loops of the station's region play, one per view under it, when
+    /// NOAA has them (`api/satellite.rs`).
     pub satellite_loop: Option<String>,
     /// Each metric's forecast and what a pick on it is scored against; the rule is `None` while
     /// a lines competition's band is not known yet.
@@ -541,7 +543,7 @@ pub fn payout_line(
 }
 
 /// A station's forecast panel: the city, then a row of picks for each forecast. The city's
-/// Satellite and Forecast buttons, on a strip between the two, open its region's loop and its
+/// Satellite and Forecast buttons, on a strip between the two, open its region's loops and its
 /// hourly forecast (`hourly`, its address) under them, which load only then (`entry_form.js`).
 fn station_picks(station: &StationForecast, hourly: Option<&str>) -> Markup {
     let city = match &station.station_name {
@@ -573,11 +575,7 @@ fn station_picks(station: &StationForecast, hourly: Option<&str>) -> Markup {
                 }
             }
             @if let Some(url) = &station.satellite_loop {
-                figure class="station-loop" id=(loop_id) hidden {
-                    video data-src=(url) muted loop playsinline preload="none"
-                          aria-label=(format!("Satellite loop of the region around {city}")) {}
-                    figcaption { "Infrared satellite, the last 4 hours · NOAA GOES" }
-                }
+                (satellite::satellite_panel(&loop_id, url, &city))
             }
             @if let Some(url) = hourly {
                 figure class="station-loop station-forecast" id=(forecast_id) hidden {
@@ -1446,7 +1444,10 @@ mod tests {
         let button = html.find(r#"aria-controls="loop-KPWM""#).unwrap();
         assert!(city < button && button < html.find(r#"class="station-rows""#).unwrap());
         assert!(html.contains(r#"<figure class="station-loop" id="loop-KPWM" hidden>"#));
-        assert!(html.contains(r#"data-src="/satellite/ne""#) && html.contains(r#"preload="none""#));
+        assert!(
+            html.contains(r#"data-src="/satellite/ne/geocolor""#)
+                && html.contains(r#"preload="none""#)
+        );
         assert!(!html.contains(r#" src="/satellite"#));
         assert_eq!(value(rule(CSS, ".station-loop[hidden]"), "display"), "none");
 

@@ -1,7 +1,7 @@
 //! NOAA's latest GOES-19 satellite loop of the country, the public pages' moving background
-//! (`layouts/base`), and its loop of each region, which a city's picks open (`entry_form`). The
-//! server fetches each at most every [`REFRESH_AFTER`] and serves its own copy, so visitors share
-//! one download and never contact NOAA.
+//! (`layouts/base`), and its loops of each region in several views, which a city's picks open
+//! (`entry_form`). The server fetches each at most every [`REFRESH_AFTER`] and serves its own
+//! copy, so visitors share one download and never contact NOAA.
 
 use std::{ops::Range, sync::Arc, time::Duration};
 
@@ -19,77 +19,57 @@ use sha2::{Digest, Sha256};
 use crate::{startup::AppState, templates::assets::serve_bytes};
 
 pub const SATELLITE_PATH: &str = "/satellite.mp4";
-pub const SECTOR_LOOP_PATH: &str = "/satellite/{sector}";
+pub const SECTOR_LOOP_PATH: &str = "/satellite/{sector}/{view}";
 
 /// Band 7, shortwave infrared, which shows clouds by day and night. About four hours of frames;
 /// NOAA renews the file about hourly.
 const SOURCE: &str =
     "https://cdn.star.nesdis.noaa.gov/GOES19/ABI/CONUS/07/GOES19-CONUS-07-625x375.mp4";
-/// NOAA's band 7 loop of each region, about four hours like [`SOURCE`], and the states it
-/// covers. A state two regions share goes to the one that shows the most of it.
-const SECTORS: &[(&str, &str, &[&str])] = &[
+/// Each view of a region a city's picks offer, in their order: its name in our address, and
+/// NOAA's instrument and product. Lightning comes from the GLM camera, the rest from the ABI.
+pub const VIEWS: &[(&str, &str, &str)] = &[
+    ("geocolor", "ABI", "GEOCOLOR"),
+    ("lightning", "GLM", "EXTENT3"),
+    ("visible", "ABI", "02"),
+    ("clean-ir", "ABI", "13"),
+    ("air-mass", "ABI", "AirMass"),
+    ("infrared", "ABI", "07"),
+    ("vapor", "ABI", "08"),
+    ("cloud-type", "ABI", "DayNightCloudMicroCombo"),
+];
+/// Each region NOAA loops, about four hours like [`SOURCE`]: the satellite over it, the size of
+/// its picture, and the states it covers. A state two regions share goes to the one that shows
+/// the most of it.
+const SECTORS: &[(&str, &str, &str, &[&str])] = &[
     (
         "ne",
-        "https://cdn.star.nesdis.noaa.gov/GOES19/ABI/SECTOR/ne/07/GOES19-NE-07-600x600.mp4",
+        "GOES19",
+        "600x600",
         &[
             "CT", "DC", "DE", "MA", "MD", "ME", "NH", "NJ", "NY", "PA", "RI", "VA", "VT",
         ],
     ),
-    (
-        "se",
-        "https://cdn.star.nesdis.noaa.gov/GOES19/ABI/SECTOR/se/07/GOES19-SE-07-600x600.mp4",
-        &["FL", "GA", "NC", "SC"],
-    ),
+    ("se", "GOES19", "600x600", &["FL", "GA", "NC", "SC"]),
     (
         "cgl",
-        "https://cdn.star.nesdis.noaa.gov/GOES19/ABI/SECTOR/cgl/07/GOES19-CGL-07-600x600.mp4",
+        "GOES19",
+        "600x600",
         &["IL", "IN", "KY", "MI", "OH", "WI", "WV"],
     ),
     (
         "umv",
-        "https://cdn.star.nesdis.noaa.gov/GOES19/ABI/SECTOR/umv/07/GOES19-UMV-07-600x600.mp4",
+        "GOES19",
+        "600x600",
         &["IA", "KS", "MN", "MO", "ND", "NE", "SD"],
     ),
-    (
-        "smv",
-        "https://cdn.star.nesdis.noaa.gov/GOES19/ABI/SECTOR/smv/07/GOES19-SMV-07-600x600.mp4",
-        &["AL", "AR", "LA", "MS", "TN"],
-    ),
-    (
-        "sp",
-        "https://cdn.star.nesdis.noaa.gov/GOES19/ABI/SECTOR/sp/07/GOES19-SP-07-600x600.mp4",
-        &["OK", "TX"],
-    ),
-    (
-        "nr",
-        "https://cdn.star.nesdis.noaa.gov/GOES19/ABI/SECTOR/nr/07/GOES19-NR-07-600x600.mp4",
-        &["MT", "WY"],
-    ),
-    (
-        "sr",
-        "https://cdn.star.nesdis.noaa.gov/GOES19/ABI/SECTOR/sr/07/GOES19-SR-07-600x600.mp4",
-        &["AZ", "CO", "NM", "UT"],
-    ),
-    (
-        "pnw",
-        "https://cdn.star.nesdis.noaa.gov/GOES18/ABI/SECTOR/pnw/07/GOES18-PNW-07-600x600.mp4",
-        &["ID", "OR", "WA"],
-    ),
-    (
-        "psw",
-        "https://cdn.star.nesdis.noaa.gov/GOES18/ABI/SECTOR/psw/07/GOES18-PSW-07-600x600.mp4",
-        &["CA", "NV"],
-    ),
-    (
-        "ak",
-        "https://cdn.star.nesdis.noaa.gov/GOES18/ABI/SECTOR/ak/07/GOES18-AK-07-1000x1000.mp4",
-        &["AK"],
-    ),
-    (
-        "hi",
-        "https://cdn.star.nesdis.noaa.gov/GOES18/ABI/SECTOR/hi/07/GOES18-HI-07-600x600.mp4",
-        &["HI"],
-    ),
+    ("smv", "GOES19", "600x600", &["AL", "AR", "LA", "MS", "TN"]),
+    ("sp", "GOES19", "600x600", &["OK", "TX"]),
+    ("nr", "GOES19", "600x600", &["MT", "WY"]),
+    ("sr", "GOES19", "600x600", &["AZ", "CO", "NM", "UT"]),
+    ("pnw", "GOES18", "600x600", &["ID", "OR", "WA"]),
+    ("psw", "GOES18", "600x600", &["CA", "NV"]),
+    ("ak", "GOES18", "1000x1000", &["AK"]),
+    ("hi", "GOES18", "600x600", &["HI"]),
 ];
 /// The parts of a state past the edge of its region's picture, or close to it, by longitude, and
 /// the region that shows them well inside.
@@ -127,8 +107,8 @@ impl Loop {
     }
 }
 
-/// Where the page plays the loop of the region around a station at `longitude` in `state`, if
-/// NOAA has one.
+/// Where the page plays the region around a station at `longitude` in `state`, if NOAA loops
+/// it: each of [`VIEWS`] is at this address followed by `/` and the view's name.
 pub fn sector_loop(state: &str, longitude: f64) -> Option<String> {
     let past_edge = PAST_EDGE
         .iter()
@@ -137,33 +117,45 @@ pub fn sector_loop(state: &str, longitude: f64) -> Option<String> {
     let sector = past_edge.or_else(|| {
         SECTORS
             .iter()
-            .find(|(_, _, states)| states.contains(&state))
+            .find(|(.., states)| states.contains(&state))
             .map(|(sector, ..)| *sector)
     })?;
-    Some(SECTOR_LOOP_PATH.replace("{sector}", sector))
+    Some(format!("/satellite/{sector}"))
+}
+
+/// NOAA's loop of `view` over `sector`, when both are ours.
+fn sector_source(sector: &str, view: &str) -> Option<String> {
+    let (_, satellite, size, _) = SECTORS.iter().find(|(code, ..)| *code == sector)?;
+    let (_, instrument, product) = VIEWS.iter().find(|(name, ..)| *name == view)?;
+    let region = sector.to_uppercase();
+    Some(format!(
+        "https://cdn.star.nesdis.noaa.gov/{satellite}/{instrument}/SECTOR/{sector}/{product}/\
+         {satellite}-{region}-{product}-{size}.mp4"
+    ))
 }
 
 /// The cached loop, or 503 until a first download succeeds.
 pub async fn serve_satellite(State(state): State<Arc<AppState>>, request: HeaderMap) -> Response {
-    serve_cached(&state, SOURCE, request).await
+    serve_cached(&state, SOURCE.to_owned(), request).await
 }
 
-/// A region's loop, fetched on its first request, or 404 for a region not in [`SECTORS`].
+/// A view of a region, fetched on its first request, or 404 for one not in [`SECTORS`] and
+/// [`VIEWS`].
 pub async fn serve_sector_loop(
     State(state): State<Arc<AppState>>,
-    Path(sector): Path<String>,
+    Path((sector, view)): Path<(String, String)>,
     request: HeaderMap,
 ) -> Response {
-    match SECTORS.iter().find(|(code, ..)| *code == sector) {
-        Some((_, source, _)) => serve_cached(&state, source, request).await,
+    match sector_source(&sector, &view) {
+        Some(source) => serve_cached(&state, source, request).await,
         None => StatusCode::NOT_FOUND.into_response(),
     }
 }
 
-async fn serve_cached(state: &AppState, source: &'static str, request: HeaderMap) -> Response {
+async fn serve_cached(state: &AppState, source: String, request: HeaderMap) -> Response {
     let cached = state
         .satellite
-        .get_fresh(source, REFRESH_AFTER, WAIT, move || fetch(source))
+        .get_fresh(source.clone(), REFRESH_AFTER, WAIT, move || fetch(source))
         .await;
     match cached.value() {
         Some(video) => respond(request, video),
@@ -203,11 +195,11 @@ fn respond(mut request: HeaderMap, video: &Loop) -> Response {
     response
 }
 
-async fn fetch(source: &'static str) -> anyhow::Result<Loop> {
+async fn fetch(source: String) -> anyhow::Result<Loop> {
     let client = reqwest::Client::builder()
         .timeout(Duration::from_secs(60))
         .build()?;
-    let mut response = client.get(source).send().await?.error_for_status()?;
+    let mut response = client.get(&source).send().await?.error_for_status()?;
     let mut video = Vec::new();
     while let Some(chunk) = response.chunk().await? {
         video.extend_from_slice(&chunk);
@@ -225,7 +217,7 @@ mod tests {
 
     #[test]
     fn each_state_plays_one_region_s_loop() {
-        let states: Vec<_> = SECTORS.iter().flat_map(|(_, _, states)| *states).collect();
+        let states: Vec<_> = SECTORS.iter().flat_map(|(.., states)| *states).collect();
         let mut unique = states.clone();
         unique.sort();
         unique.dedup();
@@ -234,6 +226,20 @@ mod tests {
         assert_eq!(sector_loop("ME", -70.3).as_deref(), Some("/satellite/ne"));
         assert_eq!(sector_loop("CA", -118.4).as_deref(), Some("/satellite/psw"));
         assert_eq!(sector_loop("PR", -66.0), None);
+    }
+
+    #[test]
+    fn each_view_is_noaa_s_loop_of_that_product_over_the_region() {
+        assert_eq!(
+            sector_source("ne", "lightning").as_deref(),
+            Some("https://cdn.star.nesdis.noaa.gov/GOES19/GLM/SECTOR/ne/EXTENT3/GOES19-NE-EXTENT3-600x600.mp4")
+        );
+        assert_eq!(
+            sector_source("ak", "cloud-type").as_deref(),
+            Some("https://cdn.star.nesdis.noaa.gov/GOES18/ABI/SECTOR/ak/DayNightCloudMicroCombo/GOES18-AK-DayNightCloudMicroCombo-1000x1000.mp4")
+        );
+        assert_eq!(sector_source("ne", "band-10"), None);
+        assert_eq!(sector_source("conus", "visible"), None);
     }
 
     /// Each state with a part past its picture's edge: a city there, and one that is not.
@@ -264,7 +270,7 @@ mod tests {
             );
         }
         for (state, _, sector) in PAST_EDGE {
-            assert!(SECTORS.iter().any(|(_, _, states)| states.contains(state)));
+            assert!(SECTORS.iter().any(|(.., states)| states.contains(state)));
             assert!(SECTORS.iter().any(|(code, ..)| code == sector), "{sector}");
         }
     }
