@@ -913,7 +913,8 @@ body:has(#watchRoom.is-fullscreen) {
 }
 
 /* Theater mode takes the page's whole width. One or four screens fit the window's height before
-   its width, so the chat stays beside them. Two use the width, so the chat goes under them
+   its width, so the chat stays beside them and the plates give way to a master tuner there. Two
+   use the width, so the chat goes under them
    (`chat-under`). Below this width the chat is under them already, so there is no theater mode,
    and fullscreen has none either. */
 @media (min-width: 1024px) {
@@ -976,12 +977,57 @@ body:has(#watchRoom.is-fullscreen) {
       "wall chat";
   }
 
-  #watchRoom.is-theater:has(.wall[data-screens="4"]):not(.is-fullscreen) .plate {
+  /* One screen tunes from a single tile too, and the bar moves beside it over the tile and the
+     chat, so the screen runs from the header to the window's bottom. */
+  #watchRoom.is-theater:has(.wall[data-screens="1"]):not(.is-fullscreen) {
+    --plate-h: 0rem;
+    --above-wall: 7.5rem;
+    grid-template-columns: minmax(0, var(--wall-max)) 22rem;
+    grid-template-rows: auto auto 1fr;
+    grid-template-areas:
+      "wall bar"
+      "wall tuners"
+      "wall chat";
+  }
+
+  .watch-page:has(.watch-anonymous)
+    #watchRoom.is-theater:has(.wall[data-screens="1"]):not(.is-fullscreen) {
+    --above-wall: 13rem;
+  }
+
+  #watchRoom.is-theater:has(.wall:is([data-screens="1"], [data-screens="4"])):not(.is-fullscreen)
+    .plate {
     display: none;
   }
 
-  #watchRoom.is-theater:has(.wall[data-screens="4"]):not(.is-fullscreen) .master-tuner {
+  #watchRoom.is-theater:has(.wall:is([data-screens="1"], [data-screens="4"])):not(.is-fullscreen)
+    .master-tuner {
     display: grid;
+  }
+
+  /* watch.js hides the bar's Theater and Fullscreen buttons for one screen, whose plate carries
+     them, but this layout hides the plate. */
+  #watchRoom.is-theater:has(.wall[data-screens="1"]):not(.is-fullscreen)
+    :is(#roomTheater, #roomFullscreen) {
+    display: inline-block;
+    white-space: nowrap;
+  }
+
+  #watchRoom.is-theater:has(.wall[data-screens="1"]):not(.is-fullscreen) .bar-actions {
+    flex-wrap: wrap;
+  }
+
+  #watchRoom.is-theater:has(.wall[data-screens="1"]):not(.is-fullscreen) .master-tuner {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  #watchRoom.is-theater:has(.wall[data-screens="1"]):not(.is-fullscreen) .master-tile {
+    cursor: auto;
+  }
+
+  #watchRoom.is-theater:has(.wall[data-screens="1"]):not(.is-fullscreen)
+    :is(.master-tile:not(:first-child), .plate-grip) {
+    display: none;
   }
 }
 
