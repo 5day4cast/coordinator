@@ -1797,7 +1797,18 @@ struct EntryProgress {
     /// The sats the entry's place would win if the result were the scores now, once a prize
     /// is won by rank and anyone has scored.
     winnings: Option<u64>,
+    /// The nearest place above that would win more, when there is one.
+    next_prize: Option<NextPrize>,
+    /// The points the entry leads the next one by, when its place would win the most.
+    lead: Option<u64>,
     picks: Vec<PickLine>,
+}
+
+#[derive(Debug, PartialEq, Serialize)]
+struct NextPrize {
+    /// How far behind that place the entry is, 0 when only the tiebreak separates them.
+    points: u64,
+    sats: u64,
 }
 
 #[derive(Debug, PartialEq, Serialize)]
@@ -1828,13 +1839,27 @@ fn entry_progress_view(
         .iter()
         .position(|row| row.entry_id == entry_id && !row.picks.is_empty());
     let row = place.map(|place| &board.rows[place]);
+    let prize = |place: usize| prizes.get(place).copied().unwrap_or(0);
+    let score = |place: usize| board.rows[place].standing.score;
+    let paying = place.filter(|_| !prizes.is_empty());
     EntryProgress {
         opens_at,
         place: row.map(|row| format!("{} of {}", ordinal(row.standing.rank), board.rows.len())),
         points: row.map(|row| row.standing.score),
-        winnings: place
-            .filter(|_| !prizes.is_empty())
-            .map(|place| prizes.get(place).copied().unwrap_or(0)),
+        winnings: paying.map(prize),
+        next_prize: paying.and_then(|place| {
+            let above = (0..place)
+                .rev()
+                .find(|&above| prize(above) > prize(place))?;
+            Some(NextPrize {
+                points: score(above).saturating_sub(score(place)),
+                sats: prize(above),
+            })
+        }),
+        lead: paying
+            .filter(|&place| place == 0)
+            .and_then(|_| board.rows.get(1))
+            .map(|next| score(0).saturating_sub(next.standing.score)),
         picks: row
             .map(|row| row.picks.as_slice())
             .unwrap_or_default()
@@ -2090,11 +2115,23 @@ mod tests {
             standing: Standing { rank, score },
             picks,
         };
+        let leader = Uuid::from_u128(1);
         let mut board = Leaderboard {
             phase: Phase::Live,
             provisional: true,
             rows: vec![
-                row(Uuid::from_u128(1), 1, 20, vec![]),
+                row(
+                    leader,
+                    1,
+                    20,
+                    vec![pick(
+                        "KBUF",
+                        Metric::TempLow,
+                        ValueOptions::Under,
+                        Some(50.0),
+                        PickState::LockedIn,
+                    )],
+                ),
                 row(
                     entry_id,
                     2,
@@ -2127,10 +2164,28 @@ mod tests {
         let progress = entry_progress_view(&board, entry_id, opens_at, &[700, 300], &upstate());
         assert_eq!(progress.place.as_deref(), Some("2nd of 2"));
         assert_eq!(progress.points, Some(10));
-        // Second place's prize, or nothing at a place no prize pays.
+        // Second place's prize, or nothing at a place no prize pays, and how far behind the
+        // place above it is, which first place leads by.
         assert_eq!(progress.winnings, Some(300));
+        assert_eq!(
+            progress.next_prize,
+            Some(NextPrize {
+                points: 10,
+                sats: 700
+            })
+        );
+        assert_eq!(progress.lead, None);
         let out = entry_progress_view(&board, entry_id, opens_at, &[1000], &upstate());
         assert_eq!(out.winnings, Some(0));
+        assert_eq!(
+            out.next_prize,
+            Some(NextPrize {
+                points: 10,
+                sats: 1000
+            })
+        );
+        let first = entry_progress_view(&board, leader, opens_at, &[700, 300], &upstate());
+        assert_eq!((first.next_prize, first.lead), (None, Some(10)));
         assert_eq!(
             progress.picks,
             [
@@ -2154,6 +2209,7 @@ mod tests {
         );
 
         board.phase = Phase::Upcoming;
+        board.rows[0].picks.clear();
         board.rows[1].picks.clear();
         let progress = entry_progress_view(&board, entry_id, opens_at, &[], &upstate());
         assert_eq!(
@@ -2163,6 +2219,8 @@ mod tests {
                 place: None,
                 points: None,
                 winnings: None,
+                next_prize: None,
+                lead: None,
                 picks: vec![],
             }
         );
