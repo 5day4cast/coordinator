@@ -518,8 +518,10 @@ const ROOM_DISPLAYS = [
   "future-radar",
 ];
 
-// What a monitor can show: the screens it loops through. Radar, the severe weather outlook and
-// climate fetch from sites WeatherStar's CSP does not allow (api/public_headers.rs).
+// What a monitor can show: the screens it loops through, and how many pages of some of them (a
+// scrolling screen's pages are screenfuls of its list), which only our WeatherStar build reads.
+// Radar, the severe weather outlook and climate fetch from sites WeatherStar's CSP does not allow
+// (api/public_headers.rs).
 const ROOM_CHANNELS = {
   full: {
     label: "Full forecast",
@@ -533,6 +535,19 @@ const ROOM_CHANNELS = {
       "regional-forecast",
       "almanac",
     ],
+  },
+  city: {
+    label: "City tracker",
+    displays: [
+      "hazards",
+      "current-weather",
+      "latest-observations",
+      "hourly",
+      "hourly-graph",
+      "regional-forecast",
+      "extended-forecast",
+    ],
+    pages: { hazards: 2, hourly: 3, "regional-forecast": 1, "extended-forecast": 1 },
   },
   current: { label: "Current conditions", displays: ["current-weather", "latest-observations"] },
   extended: { label: "Extended forecast", displays: ["local-forecast", "extended-forecast"] },
@@ -634,14 +649,14 @@ function roomPlace(monitor, places) {
 }
 
 // Tunes the monitors at wall positions `from` up to the screens shown to the picked contest's
-// cities and the hourly forecast, repeating the cities when there are more screens than cities.
+// cities and the City tracker, repeating the cities when there are more screens than cities.
 function roomTuneContest(state, from) {
   const cities = state.contest?.cities ?? [];
   if (cities.length === 0) return;
   for (let position = from; position < state.screens; position++) {
     state.monitors[state.order[position]] = {
       ...cities[position % cities.length],
-      channel: "hourly",
+      channel: "city",
     };
   }
 }
@@ -665,7 +680,7 @@ function roomSave(state) {
 // WeatherStar in kiosk mode at a 4:3 picture, for the city and the screens of the channel a
 // monitor is `tuned` to.
 function roomWeatherstarUrl(tuned, scanLines) {
-  const shown = ROOM_CHANNELS[tuned.channel].displays;
+  const { displays: shown, pages = {} } = ROOM_CHANNELS[tuned.channel];
   const query = new URLSearchParams({
     kiosk: "true",
     viewMode: "standard",
@@ -673,6 +688,7 @@ function roomWeatherstarUrl(tuned, scanLines) {
     scanLines: String(scanLines),
   });
   for (const display of ROOM_DISPLAYS) query.set(display, String(shown.includes(display)));
+  for (const [display, count] of Object.entries(pages)) query.set(`${display}-pages`, String(count));
   query.set("latLon", JSON.stringify({ lat: tuned.lat, lon: tuned.lon }));
   return `/weatherstar/?${query}`;
 }
