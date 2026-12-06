@@ -55,3 +55,70 @@
 .password-checks li.is-met::before {
   content: "✓ ";
 }
+
+/* The sign-in dialogs share the newscast slab (newscast.css). Their help text, links and
+   unreached steps take its colours. */
+html.site .auth-modal {
+  --app-modal-text: var(--card-ink);
+  --app-modal-muted: #c9d5f5;
+  --app-modal-link: var(--stripe-a);
+  --raise: var(--slab-hover);
+}
+
+/* Slanted words like the header's; the chosen method is the cream slab with the stripes. */
+/* Room for the stripes and the slanted corners, which the tabs would clip. */
+html.site .auth-tabs {
+  padding: 0 0.5rem 12px;
+}
+
+html.site .auth-tabs ul {
+  gap: 0.35rem;
+  border: 0;
+}
+
+html.site .auth-tabs a {
+  margin: 0;
+  padding: 0.35rem 0.9rem;
+  border: 0;
+  color: #c9d5f5;
+  font-family: var(--font-display);
+  font-size: 1.2rem;
+  font-style: italic;
+  font-weight: 700;
+  transform: skewX(-10deg);
+}
+
+html.site .auth-tabs a:hover {
+  background: var(--slab-hover);
+  color: var(--card-ink);
+}
+
+html.site .auth-tabs li.is-active a {
+  background: var(--card-ink);
+  box-shadow: 0 4px 0 var(--stripe-a), 0 8px 0 var(--stripe-b), 0 12px 0 var(--stripe-c);
+  color: var(--night);
+}
+
+/* Both methods stay on one line on a phone. */
+@media screen and (max-width: 768px) {
+  html.site .auth-tabs a {
+    padding-inline: 0.6rem;
+    font-size: 1.05rem;
+  }
+}
+
+/* Notes are lighter slabs with the stripes down their edge. */
+html.site .auth-modal .notification {
+  padding: 1rem 1.2rem 1rem 2.6rem;
+  border-radius: 0;
+  background: var(--slab-hover);
+  box-shadow:
+    inset 7px 0 0 var(--stripe-a),
+    inset 14px 0 0 var(--stripe-b),
+    inset 21px 0 0 var(--stripe-c);
+  color: var(--card-ink);
+}
+
+html.site .auth-modal .select:not(.is-multiple)::after {
+  border-color: var(--night);
+}
