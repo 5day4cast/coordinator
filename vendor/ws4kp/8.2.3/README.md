@@ -19,8 +19,9 @@ upstream commit `1af63f9` (2026-11-12) plus these changes:
   display's first load.
 
 `resources/ws.min.js`, `resources/ws.min.css` and the Pick Tracker's markup in `index.html`
-differ from the upstream build. `index.html` loads both as `?_=8.2.3-5day4cast.2`, so a browser
-holding an older copy fetches these.
+differ from the upstream build. `index.html` loads both by their hash, `?_=` and the first 12
+hex digits of the file's SHA-256, which `api/weatherstar.rs` tests. The site serves the page
+uncached, so a rebuilt script never meets an older page whose markup it does not know.
 
 The build was then trimmed:
 
