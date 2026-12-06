@@ -205,7 +205,7 @@ html.site .watch-compose .watch-input {
 }
 
 .watch-page:has(.watch-anonymous) #watchRoom {
-  --above-wall: 17.5rem;
+  --above-wall: 16.5rem;
 }
 
 /* Shown to a player with no leaderboard name: everyone sees their npub. */
@@ -227,10 +227,12 @@ html.site .watch-compose .watch-input {
 
 /* The room: its controls, the monitor wall and the chat. It is also what goes fullscreen. */
 #watchRoom {
-  /* The bar above each monitor, and what sits above the wall with the page at its top: the
-     header, the page's margin and the room's bar. The monitors' sizes leave room for both. */
+  /* The bar above each monitor, what sits above the wall with the page at its top (the header,
+     the page's margin and the room's bar), and the space between monitors. The monitors' sizes
+     leave room for all three. */
   --plate-h: 2.75rem;
-  --above-wall: 12rem;
+  --above-wall: 11rem;
+  --wall-gap: 1rem;
   display: grid;
   grid-template-columns: minmax(0, 1fr) 22rem;
   grid-template-areas:
@@ -314,6 +316,22 @@ html.site .watch-compose .watch-input {
   accent-color: var(--stripe-a);
 }
 
+.room-contest {
+  display: inline-flex;
+  align-items: center;
+}
+
+/* A long contest name is cut short rather than widen the bar. */
+.room-contest select {
+  max-width: 14rem;
+  padding: 0.2rem 0.4rem;
+  border: 0;
+  background: var(--night);
+  color: var(--card-ink);
+  font-weight: 700;
+  text-overflow: ellipsis;
+}
+
 .room-music {
   display: inline-flex;
   align-items: center;
@@ -375,7 +393,7 @@ html.site .watch-compose .watch-input {
   grid-area: wall;
   display: grid;
   grid-template-columns: repeat(var(--cols), minmax(0, 1fr));
-  gap: 1rem;
+  gap: var(--wall-gap);
 }
 
 /* A phone stacks the monitors so each stays big enough to read, and fits the bar on two
@@ -819,8 +837,10 @@ body:has(#watchRoom.is-fullscreen) {
 
 #watchRoom.is-fullscreen .monitor {
   width: min(
-    calc((100cqw - (var(--cols) - 1) * 1rem) / var(--cols)),
-    calc(((100cqh - (var(--rows) - 1) * 1rem) / var(--rows) - var(--plate-h)) * 4 / 3)
+    calc((100cqw - (var(--cols) - 1) * var(--wall-gap)) / var(--cols)),
+    calc(
+      ((100cqh - (var(--rows) - 1) * var(--wall-gap)) / var(--rows) - var(--plate-h)) * 4 / 3
+    )
   );
 }
 
@@ -875,8 +895,10 @@ body:has(#watchRoom.is-fullscreen) {
 
   #watchRoom.is-fullscreen:not(.hide-chat) .monitor {
     width: min(
-      calc((100cqw - (var(--cols) - 1) * 1rem) / var(--cols)),
-      calc(((60dvh - (var(--rows) - 1) * 1rem) / var(--rows) - var(--plate-h)) * 4 / 3)
+      calc((100cqw - (var(--cols) - 1) * var(--wall-gap)) / var(--cols)),
+      calc(
+        ((60dvh - (var(--rows) - 1) * var(--wall-gap)) / var(--rows) - var(--plate-h)) * 4 / 3
+      )
     );
   }
 }
@@ -904,8 +926,8 @@ body:has(#watchRoom.is-fullscreen) {
      the chat line up with them. */
   #watchRoom:not(.is-fullscreen) {
     --wall-max: calc(
-      ((100vh - var(--above-wall) - (var(--rows) - 1) * 1rem) / var(--rows) - var(--plate-h)) *
-        4 / 3 * var(--cols) + (var(--cols) - 1) * 1rem
+      ((100vh - var(--above-wall) - (var(--rows) - 1) * var(--wall-gap)) / var(--rows) -
+        var(--plate-h)) * 4 / 3 * var(--cols) + (var(--cols) - 1) * var(--wall-gap)
     );
     grid-template-columns: minmax(0, var(--wall-max)) 22rem;
     justify-content: center;
@@ -941,6 +963,96 @@ body:has(#watchRoom.is-fullscreen) {
     flex: none;
     height: min(40vh, 22rem);
   }
+  /* Four screens tune from the master tuner over the chat, so the monitors drop their plates and
+     sit flush, which leaves more of the window's height to them. */
+  #watchRoom.is-theater:has(.wall[data-screens="4"]):not(.is-fullscreen) {
+    --plate-h: 0rem;
+    --wall-gap: 0rem;
+    grid-template-columns: minmax(0, var(--wall-max)) 22rem;
+    grid-template-rows: auto auto 1fr;
+    grid-template-areas:
+      "bar bar"
+      "wall tuners"
+      "wall chat";
+  }
+
+  #watchRoom.is-theater:has(.wall[data-screens="4"]):not(.is-fullscreen) .plate {
+    display: none;
+  }
+
+  #watchRoom.is-theater:has(.wall[data-screens="4"]):not(.is-fullscreen) .master-tuner {
+    display: grid;
+  }
+}
+
+.master-tuner {
+  display: none;
+  grid-area: tuners;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0.35rem;
+}
+
+/* A screen's city, what it shows and its Tune button, a line each, with its grip in the corner.
+   It drags onto another tile to swap their screens. */
+.master-tile {
+  position: relative;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  justify-items: start;
+  gap: 0.2rem;
+  padding: 0.45rem 0.6rem;
+  background: var(--slab);
+  color: var(--card-ink);
+  font-size: 0.85rem;
+  cursor: grab;
+  touch-action: none;
+  user-select: none;
+}
+
+.master-city,
+.master-channel {
+  max-width: 100%;
+}
+
+.master-tile .plate-grip {
+  display: block;
+  position: absolute;
+  top: 0.5rem;
+  right: 0.5rem;
+}
+
+.master-tile:hover .plate-grip {
+  opacity: 1;
+}
+
+.master-tile.is-dragging {
+  z-index: 5;
+  box-shadow: 0 0.4rem 1rem rgba(0, 0, 0, 0.5);
+  cursor: grabbing;
+}
+
+.master-tile.is-drop-target {
+  outline: 3px solid var(--stripe-a);
+  outline-offset: 2px;
+}
+
+.master-city {
+  overflow: hidden;
+  padding-right: 1rem;
+  font-family: var(--font-display);
+  font-size: 1.05rem;
+  font-style: italic;
+  font-weight: 700;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.master-channel {
+  overflow: hidden;
+  margin-bottom: 0.2rem;
+  color: var(--stripe-a);
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 @media (max-width: 1023px) {

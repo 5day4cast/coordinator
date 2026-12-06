@@ -46,8 +46,20 @@ const AROUND_THE_COUNTRY: [(&str, f64, f64); 15] = [
 /// One competition's cities, listed together in each monitor's tuner.
 #[derive(Debug, Clone, PartialEq)]
 pub struct TuningGroup {
+    /// The competition's id.
+    pub id: String,
     pub label: String,
     pub cities: Vec<TuningCity>,
+}
+
+/// The room's contest list. Picking a contest tunes the screens shown to its cities, in order,
+/// repeating them when there are more screens than cities.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Contests {
+    /// The player's own running contests, each with the cities they picked first, then its others.
+    Picked(Vec<TuningGroup>),
+    /// The contests being played, whose cities `watch.js` shuffles at each pick.
+    Live(Vec<TuningGroup>),
 }
 
 /// The Watch party page: a room of up to four WeatherStar 4000+ monitors beside the players'
@@ -56,9 +68,10 @@ pub struct TuningGroup {
 /// The monitors frame this site's own WeatherStar (`/weatherstar/`). `watch.js` sets each one's
 /// address from its tuner: a city and a channel, which is the set of WeatherStar screens it loops
 /// through. The tuner lists `cities` and `AROUND_THE_COUNTRY`, and its search finds any city
-/// the oracle has a station in (`/watch/cities`). How many monitors show and in what order, the
-/// scan lines, theater mode, whether the chat shows and each tuning are kept in the player's
-/// browser.
+/// the oracle has a station in (`/watch/cities`). The bar's contest list ([`Contests`]) tunes
+/// every screen shown at once, and puts that contest first in each tuner. How many monitors
+/// show and in what order, the contest picked, the scan lines, theater mode, whether the chat
+/// shows and each tuning are kept in the player's browser.
 ///
 /// `watch.js` opens the relay the page shell names in `data-chat-relay`, shows the messages
 /// the relay holds for `room`, and publishes each message the player signs. The room reaches
@@ -73,7 +86,12 @@ pub struct TuningGroup {
 /// form, and `watch.js` swaps the two when they log in. An [`Viewer::Unnamed`] account, which a
 /// Nostr-extension sign-up is, shows as a shortened `npub`. The page then says so and links to
 /// where a name is set, because an npub tells nobody who is playing.
-pub fn watch_page(room: &str, viewer: Viewer, cities: &[TuningGroup]) -> Markup {
+pub fn watch_page(
+    room: &str,
+    viewer: Viewer,
+    cities: &[TuningGroup],
+    contests: &Contests,
+) -> Markup {
     html! {
         div id="watch" class="account-page watch-page" data-room=(room) {
             h1 class="is-sr-only" { "Watch party" }
@@ -100,6 +118,7 @@ pub fn watch_page(room: &str, viewer: Viewer, cities: &[TuningGroup]) -> Markup 
                             }
                         }
                     }
+                    (contest_list(contests))
                     label class="switch" {
                         input type="checkbox" id="roomScanLines";
                         " CRT scan lines"
@@ -150,6 +169,22 @@ pub fn watch_page(room: &str, viewer: Viewer, cities: &[TuningGroup]) -> Markup 
                     }
                 }
 
+                // Theater with four screens hides the monitors' plates so they sit flush, and
+                // tunes them from here instead: a tile for each screen, where it sits on the wall.
+                // A tile drags onto another to swap their screens.
+                section class="master-tuner" aria-label="Tuners" {
+                    @for _ in 0..4 {
+                        div class="master-tile" {
+                            (grip())
+                            span class="master-city" {}
+                            span class="master-channel" {}
+                            button type="button" class="tune master-tune" aria-expanded="false" {
+                                "Tune" (tv_icon())
+                            }
+                        }
+                    }
+                }
+
                 section class="watch-card chat" {
                     div class="chat-head" {
                         h2 class="striped-title" { "Chat" }
@@ -197,6 +232,31 @@ pub fn watch_page(room: &str, viewer: Viewer, cities: &[TuningGroup]) -> Markup 
     }
 }
 
+/// Nothing when there is no contest to watch.
+fn contest_list(contests: &Contests) -> Markup {
+    let (contests, shuffled) = match contests {
+        Contests::Picked(contests) => (contests, false),
+        Contests::Live(contests) => (contests, true),
+    };
+    html! {
+        @if !contests.is_empty() {
+            label class="room-contest" {
+                span class="bar-label" { "Contest" }
+                select id="roomContest" data-shuffle[shuffled] {
+                    option value="" { "Pick a contest" }
+                    @for contest in contests {
+                        option value=(contest.id)
+                               data-cities=(serde_json::to_string(&contest.cities)
+                                   .unwrap_or_default()) {
+                            (contest.label)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 /// The avatars as emoji for a message, opened from the smiley in the message box. `watch.js`
 /// writes a pick into the message as `:id:`, and shows each `:id:` in a message as a copy of its
 /// picture here, so signed-out visitors, whose form is hidden, see them too. Its images load only
@@ -230,17 +290,11 @@ fn monitor(channel: usize, cities: &[TuningGroup]) -> Markup {
     html! {
         figure class="monitor" hidden[channel > 1] {
             figcaption class="plate" {
-                span class="plate-grip" title="Drag to swap screens" aria-hidden="true" {
-                    svg viewBox="0 0 10 16" {
-                        @for cy in [3, 8, 13] {
-                            circle cx="2.5" cy=(cy) r="1.5" {}
-                            circle cx="7.5" cy=(cy) r="1.5" {}
-                        }
-                    }
-                }
+                (grip())
                 span class="plate-city" {}
                 span class="plate-channel" {}
-                button type="button" class="tune" aria-expanded="false" { "Tune" (tv_icon()) }
+                button type="button" class="tune" aria-expanded="false"
+                       aria-controls={ "tuner" (channel) } { "Tune" (tv_icon()) }
                 button type="button" class="plate-theater" data-theater {
                     (theater_icon())
                     span class="theater-label" { "Theater" }
@@ -264,7 +318,7 @@ fn monitor(channel: usize, cities: &[TuningGroup]) -> Markup {
                     span class="fullscreen-label is-sr-only" { "Fullscreen" }
                 }
             }
-            form class="tuner" hidden {
+            form id={ "tuner" (channel) } class="tuner" hidden {
                 // watch.js suggests the cities that match as the player types, and puts the one
                 // they pick in the City list.
                 div class="tuner-search" {
@@ -282,7 +336,7 @@ fn monitor(channel: usize, cities: &[TuningGroup]) -> Markup {
                     "City"
                     select name="city" {
                         @for group in cities {
-                            optgroup label=(group.label) {
+                            optgroup label=(group.label) data-contest=(group.id) {
                                 @for city in &group.cities {
                                     option value=(city.name) data-lat=(city.lat)
                                            data-lon=(city.lon) { (city.name) }
@@ -299,6 +353,20 @@ fn monitor(channel: usize, cities: &[TuningGroup]) -> Markup {
                 // watch.js lists the channels, beside the screens each one shows.
                 label { "Showing" select name="channel" {} }
                 button type="submit" { "Tune in" }
+            }
+        }
+    }
+}
+
+/// Six dots, on what drags a monitor to swap it with another.
+fn grip() -> Markup {
+    html! {
+        span class="plate-grip" title="Drag to swap screens" aria-hidden="true" {
+            svg viewBox="0 0 10 16" {
+                @for cy in [3, 8, 13] {
+                    circle cx="2.5" cy=(cy) r="1.5" {}
+                    circle cx="7.5" cy=(cy) r="1.5" {}
+                }
             }
         }
     }
@@ -342,20 +410,20 @@ mod tests {
 
     #[test]
     fn the_watch_party_offers_a_name_to_a_player_without_one() {
-        let anonymous = watch_page("lobby", Viewer::Unnamed, &[]).into_string();
+        let anonymous = watch_page("lobby", Viewer::Unnamed, &[], &NONE).into_string();
         assert!(anonymous.contains("Everyone here sees you as your npub."));
         // The way to fix it, loaded by htmx like every other navigation.
         assert!(anonymous.contains(r#"href="/payouts""#));
         assert!(anonymous.contains("Pick a leaderboard name"));
 
-        let named = watch_page("lobby", Viewer::Named, &[]).into_string();
+        let named = watch_page("lobby", Viewer::Named, &[], &NONE).into_string();
         assert!(!named.contains("Everyone here sees you as your npub."));
         assert!(!named.contains("Pick a leaderboard name"));
     }
 
     #[test]
     fn a_signed_out_visitor_watches_and_is_asked_to_log_in_to_chat() {
-        let html = watch_page("lobby", Viewer::SignedOut, &[]).into_string();
+        let html = watch_page("lobby", Viewer::SignedOut, &[], &NONE).into_string();
         assert!(html.contains(r#"id="watchRoom""#));
         assert!(
             html.contains(r#"<form id="watchForm" class="watch-form" autocomplete="off" hidden>"#)
@@ -363,7 +431,7 @@ mod tests {
         assert!(html.contains(r#"<div id="watchSignIn" class="watch-sign-in">"#));
         assert!(!html.contains("Everyone here sees you as your npub."));
 
-        let html = watch_page("lobby", Viewer::Named, &[]).into_string();
+        let html = watch_page("lobby", Viewer::Named, &[], &NONE).into_string();
         assert!(html.contains(r#"<div id="watchSignIn" class="watch-sign-in" hidden>"#));
         assert!(!html.contains(r#"autocomplete="off" hidden"#));
     }
@@ -371,7 +439,7 @@ mod tests {
     #[test]
     fn every_avatar_is_an_emoji_and_signed_out_visitors_see_them_too() {
         // Messages copy each emoji's picture from the picker, so it is there without a form.
-        let html = watch_page("lobby", Viewer::SignedOut, &[]).into_string();
+        let html = watch_page("lobby", Viewer::SignedOut, &[], &NONE).into_string();
         for avatar in AVATARS {
             assert!(
                 html.contains(&format!(r#"data-emoji="{}""#, avatar.id)),
@@ -383,7 +451,7 @@ mod tests {
 
     #[test]
     fn the_room_reaches_the_script_and_nothing_is_an_inline_handler() {
-        let html = watch_page("competition:0193f3a0", Viewer::Named, &[]).into_string();
+        let html = watch_page("competition:0193f3a0", Viewer::Named, &[], &NONE).into_string();
         assert!(html.contains(r#"data-room="competition:0193f3a0""#));
         // The page's CSP allows no inline script, handlers included.
         assert!(!html.contains("onclick"));
@@ -411,6 +479,7 @@ mod tests {
     #[test]
     fn the_tuners_list_each_competitions_cities_then_cities_across_the_country() {
         let cities = [TuningGroup {
+            id: "0193f3a0".into(),
             label: "Lake Effect".into(),
             cities: vec![TuningCity {
                 name: "Buffalo, NY".into(),
@@ -418,17 +487,49 @@ mod tests {
                 lon: -78.73,
             }],
         }];
-        let html = watch_page("lobby", Viewer::Named, &cities).into_string();
+        let html = watch_page("lobby", Viewer::Named, &cities, &NONE).into_string();
         // One tuner per monitor, each with the competition's cities and where they are.
-        assert_eq!(html.matches(r#"<optgroup label="Lake Effect">"#).count(), 4);
+        assert_eq!(
+            html.matches(r#"<optgroup label="Lake Effect" data-contest="0193f3a0">"#)
+                .count(),
+            4
+        );
         assert!(html.contains(r#"value="Buffalo, NY" data-lat="42.94" data-lon="-78.73""#));
         let country = r#"<optgroup label="Around the country">"#;
         assert_eq!(html.matches(country).count(), 4);
         assert!(html.find("Lake Effect") < html.find(country));
 
         // With no contest running, the cities across the country are all there is.
-        let html = watch_page("lobby", Viewer::Named, &[]).into_string();
+        let html = watch_page("lobby", Viewer::Named, &[], &NONE).into_string();
         assert_eq!(html.matches("<optgroup").count(), 4);
         assert_eq!(html.matches(r#"value="Seattle, WA""#).count(), 4);
     }
+
+    #[test]
+    fn the_contest_list_offers_a_players_picks_else_the_live_contests_shuffled() {
+        let contest = TuningGroup {
+            id: "0193f3a0".into(),
+            label: "Lake Effect".into(),
+            cities: vec![TuningCity {
+                name: "Buffalo, NY".into(),
+                lat: 42.94,
+                lon: -78.73,
+            }],
+        };
+        let picked = Contests::Picked(vec![contest.clone()]);
+        let html = watch_page("lobby", Viewer::Named, &[], &picked).into_string();
+        assert!(html.contains(r#"<select id="roomContest">"#));
+        assert!(html.contains(
+            r#"<option value="0193f3a0" data-cities="[{&quot;name&quot;:&quot;Buffalo, NY&quot;,&quot;lat&quot;:42.94,&quot;lon&quot;:-78.73}]">Lake Effect</option>"#
+        ));
+
+        let live = Contests::Live(vec![contest]);
+        let html = watch_page("lobby", Viewer::SignedOut, &[], &live).into_string();
+        assert!(html.contains(r#"<select id="roomContest" data-shuffle>"#));
+
+        let html = watch_page("lobby", Viewer::SignedOut, &[], &NONE).into_string();
+        assert!(!html.contains("roomContest"));
+    }
+
+    const NONE: Contests = Contests::Live(Vec::new());
 }

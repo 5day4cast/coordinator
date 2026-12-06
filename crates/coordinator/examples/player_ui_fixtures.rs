@@ -32,7 +32,7 @@ use coordinator::{
             },
             entries::EntryRow,
             entries_page, help_page,
-            watch::Viewer,
+            watch::{Contests, Viewer},
             watch_page,
         },
         shared_map::{lat_lon_to_svg, StationPin},
@@ -407,7 +407,10 @@ fn main() -> Result<(), Box<dyn Error>> {
         ("leaderboard", PreEscaped(board_page)),
         ("picks", html! { (PreEscaped(scores)) (dialog) }),
         ("entries", entries),
-        ("watch", watch_page("lobby", Viewer::Unnamed, &[])),
+        (
+            "watch",
+            watch_page("lobby", Viewer::Unnamed, &[], &Contests::Live(vec![])),
+        ),
     ];
     let config = PageConfig {
         title: "Offline player UI QA",
