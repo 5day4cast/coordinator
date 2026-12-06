@@ -4,7 +4,26 @@ The static build of WeatherStar 4000+ (<https://github.com/netbymatt/ws4kp>, MIT
 `LICENSE`), the lobby's regional forecast and the Watch party's monitors. It is served from
 `/weatherstar/` with its own CSP (`api/public_headers.rs`) and framed by both.
 
-Built from commit `1af63f9` (2026-11-12) with `npm ci && npm run build`, then trimmed:
+Built with `npm ci && npm run build` from the `5day4cast` branch of our copy of ws4kp, which is
+upstream commit `1af63f9` (2026-11-12) plus these changes:
+
+- a `<display>-pages=N` URL setting that shows only the first N screens of a display, where a
+  scrolling display's screens are screenfuls of its list (the Watch party's City tracker uses it);
+- scrolling displays (hourly, travel, hazards) shown as soon as they load no longer hold their
+  first page for hours: their timer restarts at the scroll's 40 ms tick;
+- a Pick Tracker display (`pick-tracker`), the Watch party's Pick tracker channel: the picks of
+  the entry named by `entry=<id>`, read each minute from this site's
+  `/api/v1/entries/<id>/progress`, and a countdown until its window opens. A pick whose reading
+  or standing moves flickers, and its news runs in the crawl, for five minutes;
+- a display list with nothing ready yet no longer throws while loading, which stopped a lone
+  display's first load.
+
+`resources/ws.min.js`, `resources/ws.min.css` and the Pick Tracker's markup in `index.html`
+differ from the upstream build. `index.html` loads both by their hash, `?_=` and the first 12
+hex digits of the file's SHA-256, which `api/weatherstar.rs` tests. The site serves the page
+uncached, so a rebuilt script never meets an older page whose markup it does not know.
+
+The build was then trimmed:
 
 - left out `music/`, `playlist.json`, `images/maps/radar-conus/`, source maps,
   `scripts/custom.sample.js` and `readme.txt`; the lobby shows no radar and plays no music;

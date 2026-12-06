@@ -11,7 +11,7 @@ use axum::{
 use tower::ServiceExt;
 
 use super::leaderboard_tests::Coordinator;
-use crate::config::MusicSettings;
+use crate::config::MediaFolderSettings;
 
 const LISTING: &str =
     "<ListBucketResult><Contents><Key>5day+Songs/Some+Band+-+First+Song.mp3</Key>\
@@ -26,13 +26,13 @@ async fn music_is_offered_and_allowed_only_when_configured() {
 
     for configured in [false, true] {
         let coordinator = Coordinator::start_with("http://127.0.0.1:9".into(), |settings| {
-            settings.ui_settings.music = configured.then(|| MusicSettings {
+            settings.ui_settings.music = configured.then(|| MediaFolderSettings {
                 url: format!("{bucket}/5day Songs"),
             });
         })
         .await;
         if let Some(music) = &coordinator.state.music {
-            while music.songs().is_empty() {
+            while music.files().is_empty() {
                 tokio::time::sleep(Duration::from_millis(10)).await;
             }
         }

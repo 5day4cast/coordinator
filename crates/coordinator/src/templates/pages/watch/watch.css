@@ -434,6 +434,43 @@ html.site .watch-compose .watch-input {
   border: 0;
 }
 
+/* A satellite loop fills the screen whole, with bars if it is not 4:3, under a caption sized to
+   the screen. */
+.screen {
+  container-type: inline-size;
+}
+
+.loop {
+  position: absolute;
+  inset: 0;
+  background: #000;
+}
+
+.loop video {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+}
+
+.loop-caption {
+  position: absolute;
+  inset: auto 0 0;
+  margin: 0;
+  padding: 4cqi 3cqi 2.2cqi;
+  background: linear-gradient(transparent, rgb(0 0 0 / 0.8) 45%);
+  color: #fff;
+  font-size: clamp(11px, 3cqi, 22px);
+  line-height: 1.25;
+}
+
+.loop-about {
+  display: block;
+  margin-top: 0.2em;
+  color: #d6d6d6;
+  font-size: 0.75em;
+}
+
 /* The city on the left, and what the monitor shows beside its buttons on the right. */
 .plate {
   display: flex;
@@ -645,6 +682,10 @@ html.site .watch-compose .watch-input {
   letter-spacing: 0.05em;
   text-transform: uppercase;
   color: var(--stripe-a);
+}
+
+.tuner label[hidden] {
+  display: none;
 }
 
 .tuner select,

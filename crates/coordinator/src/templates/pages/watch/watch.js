@@ -516,10 +516,13 @@ const ROOM_DISPLAYS = [
   "spc-outlook",
   "radar",
   "future-radar",
+  "pick-tracker",
 ];
 
-// What a monitor can show: the screens it loops through. Radar, the severe weather outlook and
-// climate fetch from sites WeatherStar's CSP does not allow (api/public_headers.rs).
+// What a monitor can show: the screens it loops through, and how many pages of some of them (a
+// scrolling screen's pages are screenfuls of its list), which only our WeatherStar build reads.
+// Radar, the severe weather outlook and climate fetch from sites WeatherStar's CSP does not allow
+// (api/public_headers.rs).
 const ROOM_CHANNELS = {
   full: {
     label: "Full forecast",
@@ -534,15 +537,37 @@ const ROOM_CHANNELS = {
       "almanac",
     ],
   },
+  city: {
+    label: "City tracker",
+    displays: [
+      "hazards",
+      "current-weather",
+      "latest-observations",
+      "hourly",
+      "hourly-graph",
+      "regional-forecast",
+      "extended-forecast",
+    ],
+    pages: { hazards: 2, hourly: 3, "regional-forecast": 1, "extended-forecast": 1 },
+  },
+  // One of the player's entries, on our WeatherStar's own screen of its picks.
+  entry: { label: "Pick tracker", displays: ["pick-tracker"], entry: true },
   current: { label: "Current conditions", displays: ["current-weather", "latest-observations"] },
   extended: { label: "Extended forecast", displays: ["local-forecast", "extended-forecast"] },
   // The graph draws from the hourly screen's data, so it needs that screen on too.
   hourly: { label: "Hourly forecast", displays: ["hourly", "hourly-graph"] },
   regional: { label: "Regional and travel", displays: ["regional-forecast", "travel"] },
+  // GOES loops from the site's media folder instead of WeatherStar, when it has some.
+  loops: { label: "22,000 Miles Up", displays: [], loops: true },
 };
 
-// Each monitor's channel until the player tunes it.
-const ROOM_DEFAULT_CHANNELS = ["full", "current", "extended", "hourly"];
+// Each monitor's channel until the player tunes it. A site with no satellite loops shows the
+// fourth the hourly forecast instead.
+const ROOM_DEFAULT_CHANNELS = ["full", "current", "extended", "loops"];
+
+// How long a monitor shows each satellite loop, in milliseconds.
+const ROOM_LOOP_MS = 20_000;
+const ROOM_LOOP_CREDIT = "CSU/CIRA & NOAA";
 
 // A double tap is two taps this close together, in milliseconds.
 const ROOM_DOUBLE_TAP_MS = 350;
@@ -583,6 +608,12 @@ const roomsWired = new WeakSet();
 
 // Every city the oracle has a station in, fetched the first time a search needs it.
 let roomCitiesLoading = null;
+// The satellite loops' addresses, from the page.
+let roomLoops = [];
+// The loop player of each monitor tuned to the loops channel.
+const roomLoopPlayers = new WeakMap();
+// The player's running entries the Pick tracker can follow, by id, from the page.
+let roomEntries = new Map();
 
 // The saved setup, with anything no longer valid set back to its default. `places` are the
 // listed cities by name, for a tuning saved before tunings kept where they are, and `contests`
@@ -617,12 +648,23 @@ function roomLoad(places, contests) {
     monitors: ROOM_DEFAULT_CHANNELS.map((channel, index) => {
       const monitor = saved.monitors?.[index];
       const fallback = names[index % names.length];
+      const entry = roomEntries.has(monitor?.entry) ? monitor.entry : undefined;
+      const shows = (id) => roomOffered(id) && (!ROOM_CHANNELS[id].entry || entry);
       return {
         ...(roomPlace(monitor, places) ?? { city: fallback, ...places.get(fallback) }),
-        channel: Object.hasOwn(ROOM_CHANNELS, monitor?.channel ?? "") ? monitor.channel : channel,
+        channel: [monitor?.channel, channel, "hourly"].find(shows),
+        entry,
       };
     }),
   };
+}
+
+// A channel the monitors can show: the loops channel needs loops to play, and the Pick tracker
+// an entry to follow.
+function roomOffered(channel) {
+  if (!Object.hasOwn(ROOM_CHANNELS, channel ?? "")) return false;
+  const { loops, entry } = ROOM_CHANNELS[channel];
+  return (!loops || roomLoops.length > 0) && (!entry || roomEntries.size > 0);
 }
 
 function roomPlace(monitor, places) {
@@ -634,14 +676,14 @@ function roomPlace(monitor, places) {
 }
 
 // Tunes the monitors at wall positions `from` up to the screens shown to the picked contest's
-// cities and the hourly forecast, repeating the cities when there are more screens than cities.
+// cities and the City tracker, repeating the cities when there are more screens than cities.
 function roomTuneContest(state, from) {
   const cities = state.contest?.cities ?? [];
   if (cities.length === 0) return;
   for (let position = from; position < state.screens; position++) {
     state.monitors[state.order[position]] = {
       ...cities[position % cities.length],
-      channel: "hourly",
+      channel: "city",
     };
   }
 }
@@ -665,7 +707,7 @@ function roomSave(state) {
 // WeatherStar in kiosk mode at a 4:3 picture, for the city and the screens of the channel a
 // monitor is `tuned` to.
 function roomWeatherstarUrl(tuned, scanLines) {
-  const shown = ROOM_CHANNELS[tuned.channel].displays;
+  const { displays: shown, pages = {}, entry } = ROOM_CHANNELS[tuned.channel];
   const query = new URLSearchParams({
     kiosk: "true",
     viewMode: "standard",
@@ -673,7 +715,9 @@ function roomWeatherstarUrl(tuned, scanLines) {
     scanLines: String(scanLines),
   });
   for (const display of ROOM_DISPLAYS) query.set(display, String(shown.includes(display)));
+  for (const [display, count] of Object.entries(pages)) query.set(`${display}-pages`, String(count));
   query.set("latLon", JSON.stringify({ lat: tuned.lat, lon: tuned.lon }));
+  if (entry) query.set("entry", tuned.entry);
   return `/weatherstar/?${query}`;
 }
 
@@ -702,15 +746,82 @@ function roomRenderMonitor(monitor, tuned, position, shown, scanLines) {
   monitor.style.order = String(position);
   roomSelectCity(monitor.querySelector("select[name=city]"), tuned);
   monitor.querySelector("select[name=channel]").value = tuned.channel;
-  monitor.querySelector(".plate-city").textContent = tuned.city;
-  monitor.querySelector(".plate-channel").textContent = ROOM_CHANNELS[tuned.channel].label;
+  if (tuned.entry) monitor.querySelector("select[name=entry]").value = tuned.entry;
+  roomShowTunerFields(monitor.querySelector(".tuner"), tuned.channel);
+  const [city, channel] = roomPlateText(tuned);
+  monitor.querySelector(".plate-city").textContent = city;
+  monitor.querySelector(".plate-channel").textContent = channel;
   // A monitor that is off unloads, rather than play unseen.
+  const loops = ROOM_CHANNELS[tuned.channel].loops === true;
   const frame = monitor.querySelector("iframe");
-  const src = shown ? roomWeatherstarUrl(tuned, scanLines) : "about:blank";
+  const src = shown && !loops ? roomWeatherstarUrl(tuned, scanLines) : "about:blank";
   if (frame.dataset.src !== src) {
     frame.dataset.src = src;
     frame.src = src;
   }
+  roomPlayLoops(monitor, shown && loops);
+}
+
+// What a monitor's plate says: its city and channel, the entry the Pick tracker follows in place
+// of the city, or for the loops, which show no city, the channel and the loops' credit.
+function roomPlateText(tuned) {
+  const { label, loops, entry } = ROOM_CHANNELS[tuned.channel];
+  if (loops) return [label, ROOM_LOOP_CREDIT];
+  return [entry ? roomEntries.get(tuned.entry).label : tuned.city, label];
+}
+
+// The Pick tracker's tuner asks for an entry, and the other channels' for a city.
+function roomShowTunerFields(tuner, channel) {
+  const entry = ROOM_CHANNELS[channel].entry === true;
+  tuner.querySelector(".tuner-search").hidden = entry;
+  tuner.querySelector(".tuner-city").hidden = entry;
+  const entries = tuner.querySelector(".tuner-entry");
+  if (entries) entries.hidden = !entry;
+}
+
+// A loop's file is named for its date and CIRA's description, such as "2019-06-24 The eruption
+// of the volcano Raikoke - GOES-17 Band 2 (0.64 µm).mp4": a title, then what imaged it.
+function roomLoopCaption(url) {
+  const name = decodeURIComponent(url.split("/").pop()).replace(/\.[^.]+$/, "");
+  const [, date = "", description = name] = name.match(/^(\d{4}-\d{2}-\d{2}) (.*)$/) ?? [];
+  const [title, ...imagery] = description.split(" - ");
+  return {
+    title,
+    about: [date, imagery.join(" - "), ROOM_LOOP_CREDIT].filter(Boolean).join(" · "),
+  };
+}
+
+// Plays the loops on `monitor` in a random order, each for ROOM_LOOP_MS, or stops them.
+function roomPlayLoops(monitor, on) {
+  const box = monitor.querySelector(".loop");
+  const video = box.querySelector("video");
+  const player = roomLoopPlayers.get(monitor);
+  box.hidden = !on;
+  if (!on) {
+    if (!player) return;
+    clearInterval(player.timer);
+    roomLoopPlayers.delete(monitor);
+    video.pause();
+    video.removeAttribute("src");
+    video.load();
+    return;
+  }
+  if (player) return;
+  const started = { order: [], timer: 0 };
+  const play = () => {
+    // The page was left: htmx swapped the room out.
+    if (!monitor.isConnected) return roomPlayLoops(monitor, false);
+    if (started.order.length === 0) started.order = roomShuffle([...roomLoops]);
+    const url = started.order.pop();
+    const { title, about } = roomLoopCaption(url);
+    box.querySelector(".loop-title").textContent = title;
+    box.querySelector(".loop-about").textContent = about;
+    video.src = url;
+    video.play().catch(() => {});
+  };
+  started.timer = setInterval(play, ROOM_LOOP_MS);
+  roomLoopPlayers.set(monitor, started);
+  play();
 }
 
 function roomRender(room, state) {
@@ -750,9 +861,9 @@ function roomRender(room, state) {
       state.scanLines,
     );
     const tuned = state.monitors[index];
-    tiles[position].querySelector(".master-city").textContent = tuned.city;
-    tiles[position].querySelector(".master-channel").textContent =
-      ROOM_CHANNELS[tuned.channel].label;
+    const [city, channel] = roomPlateText(tuned);
+    tiles[position].querySelector(".master-city").textContent = city;
+    tiles[position].querySelector(".master-channel").textContent = channel;
     tiles[position]
       .querySelector(".master-tune")
       .setAttribute("aria-controls", monitors[index].querySelector(".tuner").id);
@@ -979,23 +1090,37 @@ function roomToggleFullscreen(room) {
 function roomWireMonitor(room, monitor, index, state, update) {
   const channel = monitor.querySelector("select[name=channel]");
   for (const [id, { label }] of Object.entries(ROOM_CHANNELS)) {
-    channel.append(new Option(label, id));
+    if (roomOffered(id)) channel.append(new Option(label, id));
   }
   const city = monitor.querySelector("select[name=city]");
   const tuner = monitor.querySelector(".tuner");
   monitor
     .querySelector(".tune")
     .addEventListener("click", () => roomShowTuner(monitor, tuner.hidden));
+  channel.addEventListener("change", () => roomShowTunerFields(tuner, channel.value));
   tuner.addEventListener("submit", (event) => {
     event.preventDefault();
-    const place = city.selectedOptions[0];
-    if (!place) return;
-    state.monitors[index] = {
-      city: place.value,
-      lat: Number(place.dataset.lat),
-      lon: Number(place.dataset.lon),
-      channel: channel.value,
-    };
+    const entry = ROOM_CHANNELS[channel.value].entry
+      ? tuner.querySelector("select[name=entry]").selectedOptions[0]
+      : null;
+    if (entry) {
+      state.monitors[index] = {
+        city: entry.dataset.city,
+        lat: Number(entry.dataset.lat),
+        lon: Number(entry.dataset.lon),
+        channel: channel.value,
+        entry: entry.value,
+      };
+    } else {
+      const place = city.selectedOptions[0];
+      if (!place) return;
+      state.monitors[index] = {
+        city: place.value,
+        lat: Number(place.dataset.lat),
+        lon: Number(place.dataset.lon),
+        channel: channel.value,
+      };
+    }
     roomShowTuner(monitor, false);
     update();
   });
@@ -1039,6 +1164,13 @@ function setupWatchRoom(room) {
   const contest = room.querySelector("#roomContest");
   const contests = new Set([...(contest?.options ?? [])].map((option) => option.value));
   contests.delete("");
+  roomLoops = JSON.parse(room.dataset.loops ?? "[]");
+  roomEntries = new Map(
+    [...(room.querySelector(".monitor select[name=entry]")?.options ?? [])].map((option) => [
+      option.value,
+      { label: option.textContent },
+    ]),
+  );
   const state = roomLoad(places, contests);
   const update = () => {
     roomSave(state);

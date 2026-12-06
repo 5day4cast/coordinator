@@ -46,7 +46,7 @@ fn unsettled(phase: Phase) -> bool {
 }
 
 /// How a pick stands; open until it has both a forecast and a reading.
-fn mark(pick: &PickProgress) -> PickMark {
+pub(crate) fn mark(pick: &PickProgress) -> PickMark {
     if pick.forecast.is_some() && pick.observed.is_some() {
         PickMark::of(pick.state, pick.points)
     } else {
@@ -58,11 +58,7 @@ fn mark(pick: &PickProgress) -> PickMark {
 /// is settled before the result, and a hit or a miss once there is nothing left to change.
 pub(crate) fn mark_text(mark: PickMark, phase: Phase) -> Markup {
     let open = unsettled(phase);
-    let word = match mark {
-        PickMark::Right | PickMark::LeaningRight if !open => "Hit",
-        PickMark::Wrong | PickMark::LeaningWrong if !open => "Miss",
-        _ => mark.label(),
-    };
+    let word = mark_word(mark, phase);
     html! {
         @match mark {
             PickMark::Right | PickMark::Wrong if open => { (lock()) }
@@ -71,6 +67,15 @@ pub(crate) fn mark_text(mark: PickMark, phase: Phase) -> Markup {
             PickMark::Open => {}
         }
         (word)
+    }
+}
+
+/// A mark in words: a hit or a miss once there is nothing left to change.
+pub(crate) fn mark_word(mark: PickMark, phase: Phase) -> &'static str {
+    match mark {
+        PickMark::Right | PickMark::LeaningRight if !unsettled(phase) => "Hit",
+        PickMark::Wrong | PickMark::LeaningWrong if !unsettled(phase) => "Miss",
+        _ => mark.label(),
     }
 }
 
