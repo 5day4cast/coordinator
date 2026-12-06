@@ -684,6 +684,10 @@ html.site .watch-compose .watch-input {
   color: var(--stripe-a);
 }
 
+.tuner label[hidden] {
+  display: none;
+}
+
 .tuner select,
 .tuner input {
   padding: 0.35rem;

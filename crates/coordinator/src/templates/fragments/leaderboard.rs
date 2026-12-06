@@ -456,7 +456,11 @@ pub fn leaderboard_scores(
                     &board.rows,
                     ran(board.phase) && competition.has_ranked_prizes(),
                     paid,
-                    &in_the_money(competition, board),
+                    &in_the_money(
+                        competition,
+                        board.phase,
+                        board.rows.iter().any(|row| row.score > 0),
+                    ),
                 ),
                 live,
             ))
@@ -474,13 +478,15 @@ pub fn leaderboard_scores(
 
 /// What each of the first rows would win if the result were the scores now, in payout order;
 /// nothing while nobody has scored, or when nothing is won by rank.
-fn in_the_money(competition: &CompetitionView, board: &LeaderboardView) -> Vec<u64> {
-    let scored = matches!(
-        board.phase,
-        Phase::Live | Phase::AwaitingResult | Phase::Scored
-    ) && competition.has_ranked_prizes()
+pub(crate) fn in_the_money(
+    competition: &CompetitionView,
+    phase: Phase,
+    anyone_scored: bool,
+) -> Vec<u64> {
+    let scored = matches!(phase, Phase::Live | Phase::AwaitingResult | Phase::Scored)
+        && competition.has_ranked_prizes()
         && !competition.pot_refunded
-        && board.rows.iter().any(|row| row.score > 0);
+        && anyone_scored;
     if scored {
         competition
             .prizes()

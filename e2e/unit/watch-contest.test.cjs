@@ -46,3 +46,17 @@ test("the City tracker asks WeatherStar for only the first pages of four of its 
   );
   assert.equal([...query("hourly")].some(([key]) => key.endsWith("-pages")), false);
 });
+
+test("the Pick tracker asks WeatherStar for its own screen of the entry it follows, and nothing else does", () => {
+  const { roomWeatherstarUrl } = loadBundle(["pages/watch/watch.js"], { URLSearchParams }, ["roomWeatherstarUrl"]);
+  const query = (tuned) => new URLSearchParams(roomWeatherstarUrl({ lat: 1, lon: 2, ...tuned }, false).split("?")[1]);
+
+  const entry = query({ channel: "entry", entry: "0193f3a0-0000-7000-8000-000000000007" });
+  assert.equal(entry.get("pick-tracker"), "true");
+  assert.equal(entry.get("current-weather"), "false");
+  assert.equal(entry.get("entry"), "0193f3a0-0000-7000-8000-000000000007");
+
+  const city = query({ channel: "city", entry: "0193f3a0-0000-7000-8000-000000000007" });
+  assert.equal(city.get("pick-tracker"), "false");
+  assert.equal(city.has("entry"), false);
+});

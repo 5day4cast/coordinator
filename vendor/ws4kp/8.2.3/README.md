@@ -5,15 +5,22 @@ The static build of WeatherStar 4000+ (<https://github.com/netbymatt/ws4kp>, MIT
 `/weatherstar/` with its own CSP (`api/public_headers.rs`) and framed by both.
 
 Built with `npm ci && npm run build` from the `5day4cast` branch of our copy of ws4kp, which is
-upstream commit `1af63f9` (2026-11-12) plus two changes:
+upstream commit `1af63f9` (2026-11-12) plus these changes:
 
 - a `<display>-pages=N` URL setting that shows only the first N screens of a display, where a
   scrolling display's screens are screenfuls of its list (the Watch party's City tracker uses it);
 - scrolling displays (hourly, travel, hazards) shown as soon as they load no longer hold their
-  first page for hours: their timer restarts at the scroll's 40 ms tick.
+  first page for hours: their timer restarts at the scroll's 40 ms tick;
+- a Pick Tracker display (`pick-tracker`), the Watch party's Pick tracker channel: the picks of
+  the entry named by `entry=<id>`, read each minute from this site's
+  `/api/v1/entries/<id>/progress`, and a countdown until its window opens. A pick whose reading
+  or standing moves flickers, and its news runs in the crawl, for five minutes;
+- a display list with nothing ready yet no longer throws while loading, which stopped a lone
+  display's first load.
 
-Only `resources/ws.min.js` differs from the upstream build. `index.html` loads it as
-`ws.min.js?_=8.2.3-5day4cast.1`, so a browser holding the upstream script fetches this one.
+`resources/ws.min.js`, `resources/ws.min.css` and the Pick Tracker's markup in `index.html`
+differ from the upstream build. `index.html` loads both as `?_=8.2.3-5day4cast.2`, so a browser
+holding an older copy fetches these.
 
 The build was then trimmed:
 

@@ -1259,6 +1259,10 @@ pub fn app(app_state: Arc<AppState>, api: &APISettings) -> Result<Router, anyhow
         .route("/api/v1/entries", post(add_event_entry))
         .route("/api/v1/entries", get(get_entries))
         .route(
+            "/api/v1/entries/{entry_id}/progress",
+            get(crate::api::routes::entry_progress),
+        )
+        .route(
             "/api/v1/recovery/info",
             get(crate::api::routes::get_recovery_info),
         )

@@ -516,6 +516,7 @@ const ROOM_DISPLAYS = [
   "spc-outlook",
   "radar",
   "future-radar",
+  "pick-tracker",
 ];
 
 // What a monitor can show: the screens it loops through, and how many pages of some of them (a
@@ -549,6 +550,8 @@ const ROOM_CHANNELS = {
     ],
     pages: { hazards: 2, hourly: 3, "regional-forecast": 1, "extended-forecast": 1 },
   },
+  // One of the player's entries, on our WeatherStar's own screen of its picks.
+  entry: { label: "Pick tracker", displays: ["pick-tracker"], entry: true },
   current: { label: "Current conditions", displays: ["current-weather", "latest-observations"] },
   extended: { label: "Extended forecast", displays: ["local-forecast", "extended-forecast"] },
   // The graph draws from the hourly screen's data, so it needs that screen on too.
@@ -609,6 +612,8 @@ let roomCitiesLoading = null;
 let roomLoops = [];
 // The loop player of each monitor tuned to the loops channel.
 const roomLoopPlayers = new WeakMap();
+// The player's running entries the Pick tracker can follow, by id, from the page.
+let roomEntries = new Map();
 
 // The saved setup, with anything no longer valid set back to its default. `places` are the
 // listed cities by name, for a tuning saved before tunings kept where they are, and `contests`
@@ -643,20 +648,23 @@ function roomLoad(places, contests) {
     monitors: ROOM_DEFAULT_CHANNELS.map((channel, index) => {
       const monitor = saved.monitors?.[index];
       const fallback = names[index % names.length];
+      const entry = roomEntries.has(monitor?.entry) ? monitor.entry : undefined;
+      const shows = (id) => roomOffered(id) && (!ROOM_CHANNELS[id].entry || entry);
       return {
         ...(roomPlace(monitor, places) ?? { city: fallback, ...places.get(fallback) }),
-        channel: [monitor?.channel, channel, "hourly"].find(roomOffered),
+        channel: [monitor?.channel, channel, "hourly"].find(shows),
+        entry,
       };
     }),
   };
 }
 
-// A channel the monitors can show: the loops channel needs loops to play.
+// A channel the monitors can show: the loops channel needs loops to play, and the Pick tracker
+// an entry to follow.
 function roomOffered(channel) {
-  return (
-    Object.hasOwn(ROOM_CHANNELS, channel ?? "") &&
-    (!ROOM_CHANNELS[channel].loops || roomLoops.length > 0)
-  );
+  if (!Object.hasOwn(ROOM_CHANNELS, channel ?? "")) return false;
+  const { loops, entry } = ROOM_CHANNELS[channel];
+  return (!loops || roomLoops.length > 0) && (!entry || roomEntries.size > 0);
 }
 
 function roomPlace(monitor, places) {
@@ -699,7 +707,7 @@ function roomSave(state) {
 // WeatherStar in kiosk mode at a 4:3 picture, for the city and the screens of the channel a
 // monitor is `tuned` to.
 function roomWeatherstarUrl(tuned, scanLines) {
-  const { displays: shown, pages = {} } = ROOM_CHANNELS[tuned.channel];
+  const { displays: shown, pages = {}, entry } = ROOM_CHANNELS[tuned.channel];
   const query = new URLSearchParams({
     kiosk: "true",
     viewMode: "standard",
@@ -709,6 +717,7 @@ function roomWeatherstarUrl(tuned, scanLines) {
   for (const display of ROOM_DISPLAYS) query.set(display, String(shown.includes(display)));
   for (const [display, count] of Object.entries(pages)) query.set(`${display}-pages`, String(count));
   query.set("latLon", JSON.stringify({ lat: tuned.lat, lon: tuned.lon }));
+  if (entry) query.set("entry", tuned.entry);
   return `/weatherstar/?${query}`;
 }
 
@@ -737,6 +746,8 @@ function roomRenderMonitor(monitor, tuned, position, shown, scanLines) {
   monitor.style.order = String(position);
   roomSelectCity(monitor.querySelector("select[name=city]"), tuned);
   monitor.querySelector("select[name=channel]").value = tuned.channel;
+  if (tuned.entry) monitor.querySelector("select[name=entry]").value = tuned.entry;
+  roomShowTunerFields(monitor.querySelector(".tuner"), tuned.channel);
   const [city, channel] = roomPlateText(tuned);
   monitor.querySelector(".plate-city").textContent = city;
   monitor.querySelector(".plate-channel").textContent = channel;
@@ -751,11 +762,21 @@ function roomRenderMonitor(monitor, tuned, position, shown, scanLines) {
   roomPlayLoops(monitor, shown && loops);
 }
 
-// What a monitor's plate says: its city and channel, or for the loops, which show no city,
-// the channel and the loops' credit.
+// What a monitor's plate says: its city and channel, the entry the Pick tracker follows in place
+// of the city, or for the loops, which show no city, the channel and the loops' credit.
 function roomPlateText(tuned) {
-  const { label, loops } = ROOM_CHANNELS[tuned.channel];
-  return loops ? [label, ROOM_LOOP_CREDIT] : [tuned.city, label];
+  const { label, loops, entry } = ROOM_CHANNELS[tuned.channel];
+  if (loops) return [label, ROOM_LOOP_CREDIT];
+  return [entry ? roomEntries.get(tuned.entry).label : tuned.city, label];
+}
+
+// The Pick tracker's tuner asks for an entry, and the other channels' for a city.
+function roomShowTunerFields(tuner, channel) {
+  const entry = ROOM_CHANNELS[channel].entry === true;
+  tuner.querySelector(".tuner-search").hidden = entry;
+  tuner.querySelector(".tuner-city").hidden = entry;
+  const entries = tuner.querySelector(".tuner-entry");
+  if (entries) entries.hidden = !entry;
 }
 
 // A loop's file is named for its date and CIRA's description, such as "2019-06-24 The eruption
@@ -1076,16 +1097,30 @@ function roomWireMonitor(room, monitor, index, state, update) {
   monitor
     .querySelector(".tune")
     .addEventListener("click", () => roomShowTuner(monitor, tuner.hidden));
+  channel.addEventListener("change", () => roomShowTunerFields(tuner, channel.value));
   tuner.addEventListener("submit", (event) => {
     event.preventDefault();
-    const place = city.selectedOptions[0];
-    if (!place) return;
-    state.monitors[index] = {
-      city: place.value,
-      lat: Number(place.dataset.lat),
-      lon: Number(place.dataset.lon),
-      channel: channel.value,
-    };
+    const entry = ROOM_CHANNELS[channel.value].entry
+      ? tuner.querySelector("select[name=entry]").selectedOptions[0]
+      : null;
+    if (entry) {
+      state.monitors[index] = {
+        city: entry.dataset.city,
+        lat: Number(entry.dataset.lat),
+        lon: Number(entry.dataset.lon),
+        channel: channel.value,
+        entry: entry.value,
+      };
+    } else {
+      const place = city.selectedOptions[0];
+      if (!place) return;
+      state.monitors[index] = {
+        city: place.value,
+        lat: Number(place.dataset.lat),
+        lon: Number(place.dataset.lon),
+        channel: channel.value,
+      };
+    }
     roomShowTuner(monitor, false);
     update();
   });
@@ -1130,6 +1165,12 @@ function setupWatchRoom(room) {
   const contests = new Set([...(contest?.options ?? [])].map((option) => option.value));
   contests.delete("");
   roomLoops = JSON.parse(room.dataset.loops ?? "[]");
+  roomEntries = new Map(
+    [...(room.querySelector(".monitor select[name=entry]")?.options ?? [])].map((option) => [
+      option.value,
+      { label: option.textContent },
+    ]),
+  );
   const state = roomLoad(places, contests);
   const update = () => {
     roomSave(state);
