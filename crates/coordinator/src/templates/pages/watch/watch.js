@@ -538,7 +538,7 @@ const ROOM_CHANNELS = {
     ],
   },
   city: {
-    label: "City tracker",
+    label: "Nowcast",
     displays: [
       "hazards",
       "current-weather",
@@ -676,7 +676,7 @@ function roomPlace(monitor, places) {
 }
 
 // Tunes the monitors at wall positions `from` up to the screens shown to the picked contest's
-// cities and the City tracker, repeating the cities when there are more screens than cities.
+// cities and the Nowcast, repeating the cities when there are more screens than cities.
 function roomTuneContest(state, from) {
   const cities = state.contest?.cities ?? [];
   if (cities.length === 0) return;
