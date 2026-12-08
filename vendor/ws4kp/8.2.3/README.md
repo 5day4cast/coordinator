@@ -21,8 +21,8 @@ upstream commit `1af63f9` (2026-11-12) plus these changes:
   new leader or an entry moving into or out of the money runs in the crawl;
 - a City Board display (`city-board`), which the Contest Desk channel shows after Standings:
   how many of the contest's entries took each side of each pick, from the same board, with the
-  side the reading so far is on. A reading that crosses to another side, or locks one in, runs
-  in the crawl;
+  side the reading so far is on, boxed in green beside a lock once the reading can't leave it.
+  A reading that crosses to another side, or locks one in, runs in the crawl;
 - a display list with nothing ready yet no longer throws while loading, which stopped a lone
   display's first load.
 

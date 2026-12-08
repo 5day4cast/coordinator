@@ -1970,7 +1970,7 @@ struct CityLine {
     sides: Vec<Side>,
     /// The side the reading so far is on.
     right: Option<usize>,
-    /// The reading can't leave its side before the window closes.
+    /// The reading can't leave its side before the window closes, or the result is final.
     locked: bool,
 }
 
@@ -2028,7 +2028,7 @@ fn contest_board_view(
                     .map(|(covers, entries)| Side { covers, entries })
                     .collect(),
                 right: row.right,
-                locked: row.locked,
+                locked: row.locked || board.phase == Phase::Scored,
             })
             .collect(),
     }
@@ -2497,6 +2497,11 @@ mod tests {
             covers(&cities[1]),
             ["Under 53 kt 1", "Exactly 53 kt 0", "Over 53 kt 2"]
         );
+        assert!(!cities[0].locked);
+        // Once the result is final, no reading can leave its side.
+        board.phase = Phase::Scored;
+        let cities = contest_board_view(&board, opens_at, true, &[], &[]).cities;
+        assert!(cities.iter().all(|line| line.locked));
 
         // Before the window opens nobody has scored, so there are no places or winnings yet.
         for row in &mut board.rows {
