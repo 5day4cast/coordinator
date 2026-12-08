@@ -386,6 +386,22 @@ fn monitor(channel: usize, cities: &[TuningGroup], entries: &[TrackedEntry]) -> 
                         }
                     }
                 }
+                // The Standings channel follows a contest instead of a city.
+                @if !cities.is_empty() {
+                    label class="tuner-contest" hidden {
+                        "Contest"
+                        select name="contest" {
+                            @for group in cities {
+                                @if let Some(city) = group.cities.first() {
+                                    option value=(group.id) data-city=(city.name)
+                                           data-lat=(city.lat) data-lon=(city.lon) {
+                                        (group.label)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
                 // watch.js lists the channels, beside the screens each one shows.
                 label { "Showing" select name="channel" {} }
                 button type="submit" { "Tune in" }
@@ -578,11 +594,20 @@ mod tests {
         let country = r#"<optgroup label="Around the country">"#;
         assert_eq!(html.matches(country).count(), 4);
         assert!(html.find("Lake Effect") < html.find(country));
+        // The Standings channel follows the competition, with WeatherStar at its first city.
+        assert_eq!(
+            html.matches(
+                r#"<option value="0193f3a0" data-city="Buffalo, NY" data-lat="42.94" data-lon="-78.73">Lake Effect</option>"#
+            )
+            .count(),
+            4
+        );
 
         // With no contest running, the cities across the country are all there is.
         let html = watch_page("lobby", Viewer::Named, &[], &NONE, &[], &[]).into_string();
         assert_eq!(html.matches("<optgroup").count(), 4);
         assert_eq!(html.matches(r#"value="Seattle, WA""#).count(), 4);
+        assert!(!html.contains("tuner-contest"));
     }
 
     #[test]

@@ -35,8 +35,8 @@ use crate::{
     api::extractors::NostrAuth,
     domain::{
         leaderboard::{
-            progress::pick_state, Leaderboard, Metric, Phase, PickProgress, PickState,
-            FIRST_READ_WAIT,
+            progress::{pick_state, Trend},
+            Leaderboard, Metric, Phase, PickProgress, PickState, FIRST_READ_WAIT,
         },
         Competition, Error, LedgerTotals, RefundProgress, Returned, SearchBy, UnenteredTickets,
         UnpaidTicket,
@@ -49,7 +49,7 @@ use crate::{
     startup::AppState,
     templates::{
         components::RecoveryHelp,
-        format::{city_name, ordinal, short_npub, Explorers, MetricText},
+        format::{city_name, ordinal, pick_word, short_npub, Explorers, MetricText},
         fragments::{
             entries_paused_banner,
             entry_form::{
@@ -59,8 +59,9 @@ use crate::{
             },
             hourly_forecast::{hourly_forecast, hourly_id, hourly_url, Area},
             leaderboard::{
-                in_the_money, leaderboard, leaderboard_scores, pick_text, queue_pools, rows_url,
-                LeaderboardRow, LeaderboardView, Ownership, PickMark, PickSquare, StationReadings,
+                bound, in_the_money, leaderboard, leaderboard_scores, pick_text, queue_pools, ran,
+                rows_url, side_bounds, LeaderboardRow, LeaderboardView, Ownership, PickMark,
+                PickSquare, StationReadings,
             },
             loading::{placeholder, placeholder_from, Pending, MAX_ASKS},
             picks::{
@@ -1594,11 +1595,8 @@ fn ownership(board: &Leaderboard, locations: &[String], stations: &StationsById)
         rows[index].counts[side] += 1;
     }
     for row in &mut rows {
-        let states = [ValueOptions::Under, ValueOptions::Par, ValueOptions::Over]
-            .map(|pick| pick_state(&pick, row.metric, row.rule, row.forecast, row.observed));
-        row.right = states
-            .iter()
-            .position(|state| matches!(state, PickState::LockedIn | PickState::OnTrack));
+        let states = side_states(row, row.observed);
+        row.right = right_side(&states);
         row.locked = board.phase == Phase::Live && states.contains(&PickState::LockedIn);
     }
     // Entries can skip picks, so the order they come in can split a station's rows.
@@ -1607,6 +1605,19 @@ fn ownership(board: &Leaderboard, locations: &[String], stations: &StationsById)
         (station, row.metric)
     });
     rows
+}
+
+/// How Under, In range and Over stand on a row of picks with the reading at `observed`.
+fn side_states(row: &Ownership, observed: Option<f64>) -> [PickState; 3] {
+    [ValueOptions::Under, ValueOptions::Par, ValueOptions::Over]
+        .map(|pick| pick_state(&pick, row.metric, row.rule, row.forecast, observed))
+}
+
+/// The side that is right so far, of a row's `states`.
+fn right_side(states: &[PickState; 3]) -> Option<usize> {
+    states
+        .iter()
+        .position(|state| matches!(state, PickState::LockedIn | PickState::OnTrack))
 }
 
 /// Public, like the leaderboard; ownership is highlighted locally without a signature.
@@ -1876,6 +1887,255 @@ fn entry_progress_view(
             })
             .collect(),
     }
+}
+
+/// A competition's leaderboard and how its entries split on each row of picks, as the Watch
+/// party's contest channels show them on our WeatherStar's `standings` and `city-board` screens.
+/// Public like the leaderboard.
+pub async fn contest_board(
+    State(state): State<Arc<AppState>>,
+    Path(competition_id): Path<Uuid>,
+) -> Response {
+    let competition = match find_competition(&state, competition_id).await {
+        Ok(Some(competition)) => competition,
+        Ok(None) => return StatusCode::NOT_FOUND.into_response(),
+        Err(error) => {
+            error!("board of {competition_id}: {error}");
+            return StatusCode::SERVICE_UNAVAILABLE.into_response();
+        }
+    };
+    let (board, stations) = tokio::join!(
+        state.leaderboards.get(&competition, FIRST_READ_WAIT),
+        state.leaderboards.stations(FIRST_READ_WAIT),
+    );
+    let board = match board {
+        Ok(board) => board,
+        Err(error) => {
+            error!("leaderboard for the board of {competition_id}: {error}");
+            return StatusCode::SERVICE_UNAVAILABLE.into_response();
+        }
+    };
+    let stations = stations_by_id(stations.value().map(Vec::as_slice).unwrap_or_default());
+    let view = CompetitionView::new(&competition, now());
+    let board = leaderboard_view(&board, &competition.event_submission.locations, &stations);
+    let scored = ran(board.phase) && view.has_ranked_prizes();
+    let prizes: Vec<u64> = if scored {
+        view.prizes()
+            .into_iter()
+            .map(|(_, amount)| amount)
+            .collect()
+    } else {
+        vec![]
+    };
+    let money = in_the_money(
+        &view,
+        board.phase,
+        board.rows.iter().any(|row| row.score > 0),
+    );
+    (
+        [(header::CACHE_CONTROL, "no-store")],
+        Json(contest_board_view(
+            &board, view.start, scored, &prizes, &money,
+        )),
+    )
+        .into_response()
+}
+
+#[derive(Debug, PartialEq, Serialize)]
+struct ContestBoard {
+    #[serde(with = "time::serde::rfc3339")]
+    opens_at: OffsetDateTime,
+    /// The leaderboard's phase in a word or two, none before the window opens.
+    status: Option<&'static str>,
+    /// What each paid place wins, best first.
+    prizes: Vec<u64>,
+    rows: Vec<StandingsRow>,
+    /// Each row of picks, in the competition's order; none before the window opens, while picks
+    /// are private.
+    cities: Vec<CityLine>,
+    /// The rows of picks nearest to putting another side right while the window is open, nearest
+    /// first.
+    close_calls: Vec<CloseCall>,
+}
+
+#[derive(Debug, PartialEq, Serialize)]
+struct StandingsRow {
+    /// Follows a row as it moves.
+    entry: String,
+    /// `2nd`, shared by ties, once anyone has scored.
+    place: Option<String>,
+    player: String,
+    points: Option<i32>,
+    /// What the row's place would win if the result were the scores now.
+    sats: Option<u64>,
+    /// Each pick's class, as the leaderboard colours it: `is-right`.
+    picks: Vec<&'static str>,
+}
+
+#[derive(Debug, PartialEq, Serialize)]
+struct CityLine {
+    city: String,
+    /// The oracle's metric id: `temp_high`.
+    stat: &'static str,
+    /// The reading so far: `54°`.
+    now: Option<String>,
+    /// Under, In range and Over.
+    sides: Vec<Side>,
+    /// The side the reading so far is on.
+    right: Option<usize>,
+    /// The reading can't leave its side before the window closes, or the result is final.
+    locked: bool,
+}
+
+#[derive(Debug, PartialEq, Serialize)]
+struct CloseCall {
+    city: String,
+    /// The oracle's metric id: `temp_high`.
+    stat: &'static str,
+    /// The reading so far: `53°`.
+    now: Option<String>,
+    /// How far the reading has to move, to the nearest whole degree or knot, at least one: `2°`.
+    gap: String,
+    /// The side that would be right then: `Over 54.5°`.
+    next: String,
+    /// The entries on that side, who would gain its points.
+    gain: usize,
+    /// The entries on the side right now, who would lose them.
+    lose: usize,
+}
+
+#[derive(Debug, PartialEq, Serialize)]
+struct Side {
+    /// `Under 52°`, `52-54°`, `Over 54°`.
+    covers: String,
+    entries: usize,
+}
+
+/// `scored`: the entries have scores, as the leaderboard shows them; `money`: what each place
+/// would win now, in the rows' order.
+fn contest_board_view(
+    board: &LeaderboardView,
+    opens_at: OffsetDateTime,
+    scored: bool,
+    prizes: &[u64],
+    money: &[u64],
+) -> ContestBoard {
+    // Until someone scores, everyone would share first place: no places yet.
+    let ranked = scored && board.rows.iter().any(|row| row.score != 0);
+    ContestBoard {
+        opens_at,
+        status: match board.phase {
+            Phase::Upcoming => None,
+            Phase::Live => Some("Live"),
+            Phase::AwaitingResult => Some("Window closed"),
+            Phase::Scored | Phase::Expired => Some("Final"),
+            Phase::Unfilled | Phase::Cancelled | Phase::Failed => Some("Didn't run"),
+        },
+        prizes: prizes.to_vec(),
+        rows: board
+            .rows
+            .iter()
+            .enumerate()
+            .map(|(position, row)| StandingsRow {
+                entry: row.entry_id.clone(),
+                place: ranked.then(|| ordinal(row.rank)),
+                player: row.player.clone(),
+                points: scored.then_some(row.score),
+                sats: money.get(position).copied(),
+                picks: row.picks.iter().map(|square| square.mark.class()).collect(),
+            })
+            .collect(),
+        cities: board
+            .ownership
+            .iter()
+            .map(|row| CityLine {
+                city: row.city.clone().unwrap_or_else(|| row.station_id.clone()),
+                stat: row.metric.id(),
+                now: row.observed.map(|value| row.metric.short_value(value)),
+                sides: side_covers(row)
+                    .into_iter()
+                    .zip(row.counts)
+                    .map(|(covers, entries)| Side { covers, entries })
+                    .collect(),
+                right: row.right,
+                locked: row.locked || board.phase == Phase::Scored,
+            })
+            .collect(),
+        close_calls: close_calls(board),
+    }
+}
+
+/// How many close calls the board names at most.
+const CLOSE_CALLS: usize = 5;
+/// How far a reading can be from another side and still be a close call: five degrees or knots,
+/// in tenths.
+const CLOSE_CALL_TENTHS: u32 = 50;
+
+/// The rows whose reading is nearest to putting another side right, moving the way it still can,
+/// while the window is open and anyone has a pick on either side.
+fn close_calls(board: &LeaderboardView) -> Vec<CloseCall> {
+    if board.phase != Phase::Live {
+        return vec![];
+    }
+    let mut calls: Vec<(u32, &Ownership, usize, usize)> = board
+        .ownership
+        .iter()
+        .filter(|row| !row.locked)
+        .filter_map(|row| {
+            let (observed, right) = (row.observed?, row.right?);
+            let step = match row.metric.trend() {
+                Trend::Rises => 0.1,
+                Trend::Falls => -0.1,
+            };
+            // The scorer's own comparisons, so rounding and inclusive bounds count as it counts them.
+            (1..=CLOSE_CALL_TENTHS).find_map(|tenths| {
+                let next =
+                    right_side(&side_states(row, Some(observed + step * f64::from(tenths))))?;
+                (next != right).then_some((tenths, row, right, next))
+            })
+        })
+        .filter(|&(_, row, right, next)| row.counts[right] + row.counts[next] > 0)
+        .collect();
+    calls.sort_by_key(|&(tenths, ..)| tenths);
+    calls
+        .into_iter()
+        .take(CLOSE_CALLS)
+        .map(|(tenths, row, right, next)| CloseCall {
+            city: row.city.clone().unwrap_or_else(|| row.station_id.clone()),
+            stat: row.metric.id(),
+            now: row.observed.map(|value| row.metric.short_value(value)),
+            gap: row
+                .metric
+                .short_value((f64::from(tenths) / 10.0).round().max(1.0)),
+            next: side_covers(row)[next].clone(),
+            gain: row.counts[next],
+            lose: row.counts[right],
+        })
+        .collect()
+}
+
+/// What Under, In range and Over cover on a row of picks, short enough for a third of a
+/// WeatherStar line, or with no forecast to measure from, just their names.
+fn side_covers(row: &Ownership) -> [String; 3] {
+    let Some((low, high)) = side_bounds(row.forecast, row.rule) else {
+        return [ValueOptions::Under, ValueOptions::Par, ValueOptions::Over]
+            .map(|side| pick_word(&side, row.rule).to_owned());
+    };
+    let (metric, unit) = (row.metric, row.metric.short_unit());
+    let middle = if high > low {
+        format!(
+            "{}-{}",
+            bound(metric, low).trim_end_matches(unit),
+            bound(metric, high)
+        )
+    } else {
+        format!("Exactly {}", bound(metric, low))
+    };
+    [
+        format!("Under {}", bound(metric, low)),
+        middle,
+        format!("Over {}", bound(metric, high)),
+    ]
 }
 
 #[cfg(test)]
@@ -2224,6 +2484,145 @@ mod tests {
                 picks: vec![],
             }
         );
+    }
+
+    /// The Standings screen places the rows once anyone has scored, ties sharing a place, with
+    /// what each place in the money would win now, and the City board says what each side of a
+    /// row of picks covers and how many entries took it.
+    #[test]
+    fn a_contest_board_places_the_rows_and_splits_the_picks() {
+        let row =
+            |entry: &str, rank, score| crate::templates::fragments::leaderboard::LeaderboardRow {
+                rank,
+                entry_id: entry.into(),
+                player: format!("Player {entry}"),
+                avatar: None,
+                owner: String::new(),
+                score,
+                picks: vec![PickSquare {
+                    mark: PickMark::Right,
+                    pick: String::new(),
+                }],
+                max: None,
+            };
+        let mut board = LeaderboardView {
+            rows: vec![row("a", 1, 20), row("b", 2, 10), row("c", 2, 10)],
+            phase: Phase::Live,
+            updated_at: None,
+            any_readings: true,
+            unverified: false,
+            readings: vec![],
+            pins: vec![],
+            ownership: vec![],
+        };
+        let opens_at = OffsetDateTime::UNIX_EPOCH;
+
+        let standings = contest_board_view(&board, opens_at, true, &[700, 300], &[700, 300]);
+        assert_eq!(standings.status, Some("Live"));
+        let places: Vec<_> = standings
+            .rows
+            .iter()
+            .map(|row| (row.place.as_deref(), row.points, row.sats))
+            .collect();
+        assert_eq!(
+            places,
+            [
+                (Some("1st"), Some(20), Some(700)),
+                (Some("2nd"), Some(10), Some(300)),
+                (Some("2nd"), Some(10), None),
+            ]
+        );
+        assert_eq!(standings.rows[0].picks, ["is-right"]);
+
+        let split = |metric, rule, counts, observed, right| Ownership {
+            station_id: "KBUF".into(),
+            city: Some("Buffalo, NY".into()),
+            metric,
+            forecast: Some(53.0),
+            observed,
+            rule: Some(rule),
+            counts,
+            right,
+            locked: false,
+        };
+        board.ownership = vec![
+            split(
+                Metric::TempHigh,
+                Rule::Line {
+                    lower: -1.0,
+                    upper: 1.5,
+                },
+                [4, 9, 7],
+                Some(53.4),
+                Some(1),
+            ),
+            split(Metric::WindSpeed, Rule::Fixed, [1, 0, 2], None, None),
+            split(
+                Metric::TempLow,
+                Rule::Line {
+                    lower: -1.0,
+                    upper: 1.5,
+                },
+                [5, 3, 2],
+                Some(52.3),
+                Some(1),
+            ),
+        ];
+        let cities = contest_board_view(&board, opens_at, true, &[], &[]).cities;
+        let covers = |line: &CityLine| {
+            line.sides
+                .iter()
+                .map(|side| format!("{} {}", side.covers, side.entries))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            covers(&cities[0]),
+            ["Under 52° 4", "52-54.5° 9", "Over 54.5° 7"]
+        );
+        assert_eq!(
+            (cities[0].stat, cities[0].now.as_deref(), cities[0].right),
+            ("temp_high", Some("53°"), Some(1))
+        );
+        assert_eq!(
+            covers(&cities[1]),
+            ["Under 53 kt 1", "Exactly 53 kt 0", "Over 53 kt 2"]
+        );
+        assert!(!cities[0].locked);
+
+        // The low has 0.4° to fall before Under is right, and the high 1.4° to rise before Over
+        // is; a row without a reading is no close call.
+        let calls = contest_board_view(&board, opens_at, true, &[], &[]).close_calls;
+        let call = |call: &CloseCall| {
+            format!(
+                "{} {} {} from {}: {} gain, {} lose",
+                call.city, call.stat, call.gap, call.next, call.gain, call.lose
+            )
+        };
+        assert_eq!(
+            calls.iter().map(call).collect::<Vec<_>>(),
+            [
+                "Buffalo, NY temp_low 1° from Under 52°: 5 gain, 3 lose",
+                "Buffalo, NY temp_high 1° from Over 54.5°: 7 gain, 9 lose",
+            ]
+        );
+
+        // Once the result is final, no reading can leave its side.
+        board.phase = Phase::Scored;
+        let final_board = contest_board_view(&board, opens_at, true, &[], &[]);
+        assert!(final_board.cities.iter().all(|line| line.locked));
+        assert!(final_board.close_calls.is_empty());
+
+        // Before the window opens nobody has scored, so there are no places or winnings yet.
+        for row in &mut board.rows {
+            row.score = 0;
+        }
+        board.phase = Phase::Upcoming;
+        let standings = contest_board_view(&board, opens_at, true, &[700, 300], &[]);
+        assert_eq!(standings.status, None);
+        assert!(standings
+            .rows
+            .iter()
+            .all(|row| row.place.is_none() && row.sats.is_none()));
     }
 
     /// Buffalo and Syracuse, as the oracle lists them.
