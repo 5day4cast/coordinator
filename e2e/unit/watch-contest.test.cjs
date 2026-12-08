@@ -60,3 +60,14 @@ test("the Pick tracker asks WeatherStar for its own screen of the entry it follo
   assert.equal(city.get("pick-tracker"), "false");
   assert.equal(city.has("entry"), false);
 });
+
+test("Standings asks WeatherStar for its own screen of the contest it follows", () => {
+  const { roomWeatherstarUrl } = loadBundle(["pages/watch/watch.js"], { URLSearchParams }, ["roomWeatherstarUrl"]);
+  const query = new URLSearchParams(
+    roomWeatherstarUrl({ channel: "standings", contest: "0193f3a0", lat: 1, lon: 2 }, false).split("?")[1],
+  );
+  assert.equal(query.get("standings"), "true");
+  assert.equal(query.get("pick-tracker"), "false");
+  assert.equal(query.get("contest"), "0193f3a0");
+  assert.equal(query.has("entry"), false);
+});

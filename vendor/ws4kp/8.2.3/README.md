@@ -15,13 +15,17 @@ upstream commit `1af63f9` (2026-11-12) plus these changes:
   the entry named by `entry=<id>`, read each minute from this site's
   `/api/v1/entries/<id>/progress`, and a countdown until its window opens. A pick whose reading
   or standing moves flickers, and its news runs in the crawl, for five minutes;
+- a Standings display (`standings`), the Watch party's Standings channel: the leaderboard of
+  the contest named by `contest=<id>`, read each minute from this site's
+  `/api/v1/competitions/<id>/standings`. A row whose place moves flickers for five minutes, and
+  a new leader or an entry moving into or out of the money runs in the crawl;
 - a display list with nothing ready yet no longer throws while loading, which stopped a lone
   display's first load.
 
-`resources/ws.min.js`, `resources/ws.min.css` and the Pick Tracker's markup in `index.html`
-differ from the upstream build. `index.html` loads both by their hash, `?_=` and the first 12
-hex digits of the file's SHA-256, which `api/weatherstar.rs` tests. The site serves the page
-uncached, so a rebuilt script never meets an older page whose markup it does not know.
+`resources/ws.min.js`, `resources/ws.min.css` and the Pick Tracker's and Standings' markup in
+`index.html` differ from the upstream build. `index.html` loads both by their hash, `?_=` and
+the first 12 hex digits of the file's SHA-256, which `api/weatherstar.rs` tests. The site serves
+the page uncached, so a rebuilt script never meets an older page whose markup it does not know.
 
 The build was then trimmed:
 

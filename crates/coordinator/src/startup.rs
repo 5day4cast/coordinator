@@ -1200,6 +1200,10 @@ pub fn app(app_state: Arc<AppState>, api: &APISettings) -> Result<Router, anyhow
             get(crate::api::routes::get_network_fee),
         )
         .route(
+            "/api/v1/competitions/{competition_id}/standings",
+            get(crate::api::routes::competition_standings),
+        )
+        .route(
             "/api/v1/competitions/{competition_id}/payout-terms",
             get(crate::api::routes::get_payout_terms),
         )

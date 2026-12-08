@@ -59,8 +59,9 @@ use crate::{
             },
             hourly_forecast::{hourly_forecast, hourly_id, hourly_url, Area},
             leaderboard::{
-                in_the_money, leaderboard, leaderboard_scores, pick_text, queue_pools, rows_url,
-                LeaderboardRow, LeaderboardView, Ownership, PickMark, PickSquare, StationReadings,
+                in_the_money, leaderboard, leaderboard_scores, pick_text, queue_pools, ran,
+                rows_url, LeaderboardRow, LeaderboardView, Ownership, PickMark, PickSquare,
+                StationReadings,
             },
             loading::{placeholder, placeholder_from, Pending, MAX_ASKS},
             picks::{
@@ -1878,6 +1879,117 @@ fn entry_progress_view(
     }
 }
 
+/// A competition's leaderboard as the Watch party's Standings channel shows it, on our
+/// WeatherStar's `standings` screen. Public like the leaderboard.
+pub async fn competition_standings(
+    State(state): State<Arc<AppState>>,
+    Path(competition_id): Path<Uuid>,
+) -> Response {
+    let competition = match find_competition(&state, competition_id).await {
+        Ok(Some(competition)) => competition,
+        Ok(None) => return StatusCode::NOT_FOUND.into_response(),
+        Err(error) => {
+            error!("standings of {competition_id}: {error}");
+            return StatusCode::SERVICE_UNAVAILABLE.into_response();
+        }
+    };
+    let (board, stations) = tokio::join!(
+        state.leaderboards.get(&competition, FIRST_READ_WAIT),
+        state.leaderboards.stations(FIRST_READ_WAIT),
+    );
+    let board = match board {
+        Ok(board) => board,
+        Err(error) => {
+            error!("leaderboard for the standings of {competition_id}: {error}");
+            return StatusCode::SERVICE_UNAVAILABLE.into_response();
+        }
+    };
+    let stations = stations_by_id(stations.value().map(Vec::as_slice).unwrap_or_default());
+    let view = CompetitionView::new(&competition, now());
+    let board = leaderboard_view(&board, &competition.event_submission.locations, &stations);
+    let scored = ran(board.phase) && view.has_ranked_prizes();
+    let prizes: Vec<u64> = if scored {
+        view.prizes()
+            .into_iter()
+            .map(|(_, amount)| amount)
+            .collect()
+    } else {
+        vec![]
+    };
+    let money = in_the_money(
+        &view,
+        board.phase,
+        board.rows.iter().any(|row| row.score > 0),
+    );
+    (
+        [(header::CACHE_CONTROL, "no-store")],
+        Json(standings_view(&board, view.start, scored, &prizes, &money)),
+    )
+        .into_response()
+}
+
+#[derive(Debug, PartialEq, Serialize)]
+struct Standings {
+    #[serde(with = "time::serde::rfc3339")]
+    opens_at: OffsetDateTime,
+    /// The leaderboard's phase in a word or two, none before the window opens.
+    status: Option<&'static str>,
+    /// What each paid place wins, best first.
+    prizes: Vec<u64>,
+    rows: Vec<StandingsRow>,
+}
+
+#[derive(Debug, PartialEq, Serialize)]
+struct StandingsRow {
+    /// Follows a row as it moves.
+    entry: String,
+    /// `2nd`, shared by ties, once anyone has scored.
+    place: Option<String>,
+    player: String,
+    points: Option<i32>,
+    /// What the row's place would win if the result were the scores now.
+    sats: Option<u64>,
+    /// Each pick's class, as the leaderboard colours it: `is-right`.
+    picks: Vec<&'static str>,
+}
+
+/// `scored`: the entries have scores, as the leaderboard shows them; `money`: what each place
+/// would win now, in the rows' order.
+fn standings_view(
+    board: &LeaderboardView,
+    opens_at: OffsetDateTime,
+    scored: bool,
+    prizes: &[u64],
+    money: &[u64],
+) -> Standings {
+    // Until someone scores, everyone would share first place: no places yet.
+    let ranked = scored && board.rows.iter().any(|row| row.score != 0);
+    Standings {
+        opens_at,
+        status: match board.phase {
+            Phase::Upcoming => None,
+            Phase::Live => Some("Live"),
+            Phase::AwaitingResult => Some("Window closed"),
+            Phase::Scored | Phase::Expired => Some("Final"),
+            Phase::Unfilled | Phase::Cancelled | Phase::Failed => Some("Didn't run"),
+        },
+        prizes: prizes.to_vec(),
+        rows: board
+            .rows
+            .iter()
+            .enumerate()
+            .map(|(position, row)| StandingsRow {
+                entry: row.entry_id.clone(),
+                place: ranked.then(|| ordinal(row.rank)),
+                player: row.player.clone(),
+                points: scored.then_some(row.score),
+                sats: money.get(position).copied(),
+                picks: row.picks.iter().map(|square| square.mark.class()).collect(),
+            })
+            .collect(),
+    }
+}
+
 #[cfg(test)]
 mod account_page_tests {
     use crate::api::routes::ACCOUNT_PAGES;
@@ -2224,6 +2336,66 @@ mod tests {
                 picks: vec![],
             }
         );
+    }
+
+    /// The Standings channel places the rows once anyone has scored, ties sharing a place, with
+    /// what each place in the money would win now.
+    #[test]
+    fn standings_place_the_rows_and_say_what_the_money_places_win() {
+        let row =
+            |entry: &str, rank, score| crate::templates::fragments::leaderboard::LeaderboardRow {
+                rank,
+                entry_id: entry.into(),
+                player: format!("Player {entry}"),
+                avatar: None,
+                owner: String::new(),
+                score,
+                picks: vec![PickSquare {
+                    mark: PickMark::Right,
+                    pick: String::new(),
+                }],
+                max: None,
+            };
+        let mut board = LeaderboardView {
+            rows: vec![row("a", 1, 20), row("b", 2, 10), row("c", 2, 10)],
+            phase: Phase::Live,
+            updated_at: None,
+            any_readings: true,
+            unverified: false,
+            readings: vec![],
+            pins: vec![],
+            ownership: vec![],
+        };
+        let opens_at = OffsetDateTime::UNIX_EPOCH;
+
+        let standings = standings_view(&board, opens_at, true, &[700, 300], &[700, 300]);
+        assert_eq!(standings.status, Some("Live"));
+        let places: Vec<_> = standings
+            .rows
+            .iter()
+            .map(|row| (row.place.as_deref(), row.points, row.sats))
+            .collect();
+        assert_eq!(
+            places,
+            [
+                (Some("1st"), Some(20), Some(700)),
+                (Some("2nd"), Some(10), Some(300)),
+                (Some("2nd"), Some(10), None),
+            ]
+        );
+        assert_eq!(standings.rows[0].picks, ["is-right"]);
+
+        // Before the window opens nobody has scored, so there are no places or winnings yet.
+        for row in &mut board.rows {
+            row.score = 0;
+        }
+        board.phase = Phase::Upcoming;
+        let standings = standings_view(&board, opens_at, true, &[700, 300], &[]);
+        assert_eq!(standings.status, None);
+        assert!(standings
+            .rows
+            .iter()
+            .all(|row| row.place.is_none() && row.sats.is_none()));
     }
 
     /// Buffalo and Syracuse, as the oracle lists them.
