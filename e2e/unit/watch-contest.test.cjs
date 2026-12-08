@@ -2,7 +2,7 @@ const assert = require("node:assert/strict");
 const test = require("node:test");
 const { loadBundle } = require("./bundle.cjs");
 
-test("a contest tunes the screens shown in wall order to the City tracker, repeating its cities", () => {
+test("a contest tunes the screens shown in wall order to the Nowcast, repeating its cities", () => {
   const { roomTuneContest } = loadBundle(["pages/watch/watch.js"], {}, ["roomTuneContest"]);
   const room = (screens, cities) => ({
     screens,
@@ -32,7 +32,7 @@ test("a contest tunes the screens shown in wall order to the City tracker, repea
   ]);
 });
 
-test("the City tracker asks WeatherStar for only the first pages of four of its screens", () => {
+test("the Nowcast asks WeatherStar for only the first pages of four of its screens", () => {
   const { roomWeatherstarUrl } = loadBundle(["pages/watch/watch.js"], { URLSearchParams }, ["roomWeatherstarUrl"]);
   const query = (channel) =>
     new URLSearchParams(roomWeatherstarUrl({ channel, lat: 1, lon: 2 }, false).split("?")[1]);

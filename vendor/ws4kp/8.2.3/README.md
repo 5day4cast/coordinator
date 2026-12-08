@@ -8,7 +8,7 @@ Built with `npm ci && npm run build` from the `5day4cast` branch of our copy of 
 upstream commit `1af63f9` (2026-11-12) plus these changes:
 
 - a `<display>-pages=N` URL setting that shows only the first N screens of a display, where a
-  scrolling display's screens are screenfuls of its list (the Watch party's City tracker uses it);
+  scrolling display's screens are screenfuls of its list (the Watch party's Nowcast uses it);
 - scrolling displays (hourly, travel, hazards) shown as soon as they load no longer hold their
   first page for hours: their timer restarts at the scroll's 40 ms tick;
 - a Pick Tracker display (`pick-tracker`), the Watch party's Pick tracker channel: the picks of
