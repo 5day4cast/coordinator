@@ -24,12 +24,15 @@ upstream commit `1af63f9` (2026-11-12) plus these changes:
   how many of the contest's entries took each side of each pick, from the same board, with the
   side the reading so far is on, boxed in green beside a lock once the reading can't leave it.
   A reading that crosses to another side, or locks one in, runs in the crawl;
+- a Close Calls display (`close-calls`), which the Contest Desk channel shows after City Board:
+  the contest's picks nearest to flipping, from the same board, with how far each reading has
+  to move and how many entries would gain or lose. With none, it leaves the rotation;
 - a display list with nothing ready yet no longer throws while loading, which stopped a lone
   display's first load.
 
-`resources/ws.min.js`, `resources/ws.min.css` and the markup of the Pick Tracker, Standings and
-City Board in `index.html` differ from the upstream build. `index.html` loads both by their
-hash, `?_=` and the first 12 hex digits of the file's SHA-256, which `api/weatherstar.rs`
+`resources/ws.min.js`, `resources/ws.min.css` and the markup of the Pick Tracker, Standings, City
+Board and Close Calls in `index.html` differ from the upstream build. `index.html` loads both by
+their hash, `?_=` and the first 12 hex digits of the file's SHA-256, which `api/weatherstar.rs`
 tests. The site serves the page uncached, so a rebuilt script never meets an older page whose
 markup it does not know.
 

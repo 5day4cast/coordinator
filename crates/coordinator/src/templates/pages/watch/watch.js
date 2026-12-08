@@ -519,6 +519,7 @@ const ROOM_DISPLAYS = [
   "pick-tracker",
   "standings",
   "city-board",
+  "close-calls",
 ];
 
 // What a monitor can show: the screens it loops through, and how many pages of some of them (a
@@ -558,10 +559,11 @@ const ROOM_CHANNELS = {
   entry: { label: "Pick tracker", displays: ["pick-tracker"], follows: "entry" },
   // A contest's leaderboard, on our WeatherStar's own screen of it.
   standings: { label: "Standings", displays: ["standings"], follows: "contest" },
-  // A contest at a glance for a room watching one big screen: its standings and its cities.
+  // A contest at a glance for a room watching one big screen: its standings, how everyone picked
+  // its cities, and the picks nearest to flipping, which WeatherStar skips while there are none.
   desk: {
     label: "Contest Desk",
-    displays: ["standings", "city-board"],
+    displays: ["standings", "city-board", "close-calls"],
     follows: "contest",
     alone: "standings",
   },

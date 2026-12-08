@@ -35,8 +35,8 @@ use crate::{
     api::extractors::NostrAuth,
     domain::{
         leaderboard::{
-            progress::pick_state, Leaderboard, Metric, Phase, PickProgress, PickState,
-            FIRST_READ_WAIT,
+            progress::{pick_state, Trend},
+            Leaderboard, Metric, Phase, PickProgress, PickState, FIRST_READ_WAIT,
         },
         Competition, Error, LedgerTotals, RefundProgress, Returned, SearchBy, UnenteredTickets,
         UnpaidTicket,
@@ -1595,11 +1595,8 @@ fn ownership(board: &Leaderboard, locations: &[String], stations: &StationsById)
         rows[index].counts[side] += 1;
     }
     for row in &mut rows {
-        let states = [ValueOptions::Under, ValueOptions::Par, ValueOptions::Over]
-            .map(|pick| pick_state(&pick, row.metric, row.rule, row.forecast, row.observed));
-        row.right = states
-            .iter()
-            .position(|state| matches!(state, PickState::LockedIn | PickState::OnTrack));
+        let states = side_states(row, row.observed);
+        row.right = right_side(&states);
         row.locked = board.phase == Phase::Live && states.contains(&PickState::LockedIn);
     }
     // Entries can skip picks, so the order they come in can split a station's rows.
@@ -1608,6 +1605,19 @@ fn ownership(board: &Leaderboard, locations: &[String], stations: &StationsById)
         (station, row.metric)
     });
     rows
+}
+
+/// How Under, In range and Over stand on a row of picks with the reading at `observed`.
+fn side_states(row: &Ownership, observed: Option<f64>) -> [PickState; 3] {
+    [ValueOptions::Under, ValueOptions::Par, ValueOptions::Over]
+        .map(|pick| pick_state(&pick, row.metric, row.rule, row.forecast, observed))
+}
+
+/// The side that is right so far, of a row's `states`.
+fn right_side(states: &[PickState; 3]) -> Option<usize> {
+    states
+        .iter()
+        .position(|state| matches!(state, PickState::LockedIn | PickState::OnTrack))
 }
 
 /// Public, like the leaderboard; ownership is highlighted locally without a signature.
@@ -1943,6 +1953,9 @@ struct ContestBoard {
     /// Each row of picks, in the competition's order; none before the window opens, while picks
     /// are private.
     cities: Vec<CityLine>,
+    /// The rows of picks nearest to putting another side right while the window is open, nearest
+    /// first.
+    close_calls: Vec<CloseCall>,
 }
 
 #[derive(Debug, PartialEq, Serialize)]
@@ -1972,6 +1985,23 @@ struct CityLine {
     right: Option<usize>,
     /// The reading can't leave its side before the window closes, or the result is final.
     locked: bool,
+}
+
+#[derive(Debug, PartialEq, Serialize)]
+struct CloseCall {
+    city: String,
+    /// The oracle's metric id: `temp_high`.
+    stat: &'static str,
+    /// The reading so far: `53°`.
+    now: Option<String>,
+    /// How far the reading has to move, to the nearest whole degree or knot, at least one: `2°`.
+    gap: String,
+    /// The side that would be right then: `Over 54.5°`.
+    next: String,
+    /// The entries on that side, who would gain its points.
+    gain: usize,
+    /// The entries on the side right now, who would lose them.
+    lose: usize,
 }
 
 #[derive(Debug, PartialEq, Serialize)]
@@ -2031,7 +2061,57 @@ fn contest_board_view(
                 locked: row.locked || board.phase == Phase::Scored,
             })
             .collect(),
+        close_calls: close_calls(board),
     }
+}
+
+/// How many close calls the board names at most.
+const CLOSE_CALLS: usize = 5;
+/// How far a reading can be from another side and still be a close call: five degrees or knots,
+/// in tenths.
+const CLOSE_CALL_TENTHS: u32 = 50;
+
+/// The rows whose reading is nearest to putting another side right, moving the way it still can,
+/// while the window is open and anyone has a pick on either side.
+fn close_calls(board: &LeaderboardView) -> Vec<CloseCall> {
+    if board.phase != Phase::Live {
+        return vec![];
+    }
+    let mut calls: Vec<(u32, &Ownership, usize, usize)> = board
+        .ownership
+        .iter()
+        .filter(|row| !row.locked)
+        .filter_map(|row| {
+            let (observed, right) = (row.observed?, row.right?);
+            let step = match row.metric.trend() {
+                Trend::Rises => 0.1,
+                Trend::Falls => -0.1,
+            };
+            // The scorer's own comparisons, so rounding and inclusive bounds count as it counts them.
+            (1..=CLOSE_CALL_TENTHS).find_map(|tenths| {
+                let next =
+                    right_side(&side_states(row, Some(observed + step * f64::from(tenths))))?;
+                (next != right).then_some((tenths, row, right, next))
+            })
+        })
+        .filter(|&(_, row, right, next)| row.counts[right] + row.counts[next] > 0)
+        .collect();
+    calls.sort_by_key(|&(tenths, ..)| tenths);
+    calls
+        .into_iter()
+        .take(CLOSE_CALLS)
+        .map(|(tenths, row, right, next)| CloseCall {
+            city: row.city.clone().unwrap_or_else(|| row.station_id.clone()),
+            stat: row.metric.id(),
+            now: row.observed.map(|value| row.metric.short_value(value)),
+            gap: row
+                .metric
+                .short_value((f64::from(tenths) / 10.0).round().max(1.0)),
+            next: side_covers(row)[next].clone(),
+            gain: row.counts[next],
+            lose: row.counts[right],
+        })
+        .collect()
 }
 
 /// What Under, In range and Over cover on a row of picks, short enough for a third of a
@@ -2477,6 +2557,16 @@ mod tests {
                 Some(1),
             ),
             split(Metric::WindSpeed, Rule::Fixed, [1, 0, 2], None, None),
+            split(
+                Metric::TempLow,
+                Rule::Line {
+                    lower: -1.0,
+                    upper: 1.5,
+                },
+                [5, 3, 2],
+                Some(52.3),
+                Some(1),
+            ),
         ];
         let cities = contest_board_view(&board, opens_at, true, &[], &[]).cities;
         let covers = |line: &CityLine| {
@@ -2498,10 +2588,29 @@ mod tests {
             ["Under 53 kt 1", "Exactly 53 kt 0", "Over 53 kt 2"]
         );
         assert!(!cities[0].locked);
+
+        // The low has 0.4° to fall before Under is right, and the high 1.4° to rise before Over
+        // is; a row without a reading is no close call.
+        let calls = contest_board_view(&board, opens_at, true, &[], &[]).close_calls;
+        let call = |call: &CloseCall| {
+            format!(
+                "{} {} {} from {}: {} gain, {} lose",
+                call.city, call.stat, call.gap, call.next, call.gain, call.lose
+            )
+        };
+        assert_eq!(
+            calls.iter().map(call).collect::<Vec<_>>(),
+            [
+                "Buffalo, NY temp_low 1° from Under 52°: 5 gain, 3 lose",
+                "Buffalo, NY temp_high 1° from Over 54.5°: 7 gain, 9 lose",
+            ]
+        );
+
         // Once the result is final, no reading can leave its side.
         board.phase = Phase::Scored;
-        let cities = contest_board_view(&board, opens_at, true, &[], &[]).cities;
-        assert!(cities.iter().all(|line| line.locked));
+        let final_board = contest_board_view(&board, opens_at, true, &[], &[]);
+        assert!(final_board.cities.iter().all(|line| line.locked));
+        assert!(final_board.close_calls.is_empty());
 
         // Before the window opens nobody has scored, so there are no places or winnings yet.
         for row in &mut board.rows {

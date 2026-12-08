@@ -83,6 +83,7 @@ test("the Contest Desk shows alone, and becomes Standings when more screens come
   );
   assert.equal(query.get("standings"), "true");
   assert.equal(query.get("city-board"), "true");
+  assert.equal(query.get("close-calls"), "true");
   assert.equal(query.get("contest"), "0193f3a0");
 
   const state = {
