@@ -71,3 +71,43 @@ test("Standings asks WeatherStar for its own screen of the contest it follows", 
   assert.equal(query.get("contest"), "0193f3a0");
   assert.equal(query.has("entry"), false);
 });
+
+test("the Contest Desk shows alone, and becomes Standings when more screens come on", () => {
+  const { roomShowAlone, roomLeaveAlone, roomWeatherstarUrl } = loadBundle(
+    ["pages/watch/watch.js"],
+    { URLSearchParams },
+    ["roomShowAlone", "roomLeaveAlone", "roomWeatherstarUrl"],
+  );
+  const query = new URLSearchParams(
+    roomWeatherstarUrl({ channel: "desk", contest: "0193f3a0", lat: 1, lon: 2 }, false).split("?")[1],
+  );
+  assert.equal(query.get("standings"), "true");
+  assert.equal(query.get("city-board"), "true");
+  assert.equal(query.get("contest"), "0193f3a0");
+
+  const state = {
+    screens: 4,
+    order: [0, 1, 2, 3],
+    monitors: [
+      { channel: "full" },
+      { channel: "current" },
+      { channel: "desk", contest: "0193f3a0" },
+      { channel: "loops" },
+    ],
+  };
+  roomShowAlone(state, 2);
+  assert.equal(state.screens, 1);
+  assert.deepEqual([...state.order], [2, 0, 1, 3]);
+  roomLeaveAlone(state);
+  assert.equal(state.monitors[2].channel, "desk");
+
+  state.screens = 2;
+  roomLeaveAlone(state);
+  assert.deepEqual(
+    state.monitors.map(({ channel }) => channel),
+    ["full", "current", "standings", "loops"],
+  );
+  // Only a channel made to show alone makes the wall one screen.
+  roomShowAlone(state, 0);
+  assert.equal(state.screens, 2);
+});

@@ -618,13 +618,7 @@ fn ownership_city(rows: &[Ownership]) -> Markup {
 /// CSP allows no inline styles.
 fn ownership_row(row: &Ownership) -> Markup {
     let entries: usize = row.counts.iter().sum();
-    let bounds = row
-        .forecast
-        .zip(row.rule)
-        .map(|(forecast, rule)| match rule {
-            Rule::Line { lower, upper } => (forecast + lower, forecast + upper),
-            Rule::Fixed => (forecast, forecast),
-        });
+    let bounds = side_bounds(row.forecast, row.rule);
     // Held inside its side's third, where a rounded comparison can put it past a bound.
     let reading = row
         .observed
@@ -696,6 +690,15 @@ fn ownership_row(row: &Ownership) -> Markup {
             }
         }
     }
+}
+
+/// The bounds of the In range side: the forecast plus the rule's offsets, or both the forecast
+/// itself for an exact pick.
+pub(crate) fn side_bounds(forecast: Option<f64>, rule: Option<Rule>) -> Option<(f64, f64)> {
+    forecast.zip(rule).map(|(forecast, rule)| match rule {
+        Rule::Line { lower, upper } => (forecast + lower, forecast + upper),
+        Rule::Fixed => (forecast, forecast),
+    })
 }
 
 /// Where `value` sits on an ownership strip, or a pick line on the entry form, in percent. Under,

@@ -17,15 +17,20 @@ upstream commit `1af63f9` (2026-11-12) plus these changes:
   or standing moves flickers, and its news runs in the crawl, for five minutes;
 - a Standings display (`standings`), the Watch party's Standings channel: the leaderboard of
   the contest named by `contest=<id>`, read each minute from this site's
-  `/api/v1/competitions/<id>/standings`. A row whose place moves flickers for five minutes, and
-  a new leader or an entry moving into or out of the money runs in the crawl;
+  `/api/v1/competitions/<id>/board`. A row whose place moves flickers for five minutes, and a
+  new leader or an entry moving into or out of the money runs in the crawl;
+- a City Board display (`city-board`), which the Contest Desk channel shows after Standings:
+  how many of the contest's entries took each side of each pick, from the same board, with the
+  side the reading so far is on. A reading that crosses to another side, or locks one in, runs
+  in the crawl;
 - a display list with nothing ready yet no longer throws while loading, which stopped a lone
   display's first load.
 
-`resources/ws.min.js`, `resources/ws.min.css` and the Pick Tracker's and Standings' markup in
-`index.html` differ from the upstream build. `index.html` loads both by their hash, `?_=` and
-the first 12 hex digits of the file's SHA-256, which `api/weatherstar.rs` tests. The site serves
-the page uncached, so a rebuilt script never meets an older page whose markup it does not know.
+`resources/ws.min.js`, `resources/ws.min.css` and the markup of the Pick Tracker, Standings and
+City Board in `index.html` differ from the upstream build. `index.html` loads both by their
+hash, `?_=` and the first 12 hex digits of the file's SHA-256, which `api/weatherstar.rs`
+tests. The site serves the page uncached, so a rebuilt script never meets an older page whose
+markup it does not know.
 
 The build was then trimmed:
 

@@ -518,11 +518,13 @@ const ROOM_DISPLAYS = [
   "future-radar",
   "pick-tracker",
   "standings",
+  "city-board",
 ];
 
 // What a monitor can show: the screens it loops through, and how many pages of some of them (a
 // scrolling screen's pages are screenfuls of its list), which only our WeatherStar build reads.
-// A channel that `follows` an entry or a contest is tuned to one in place of a city.
+// A channel that `follows` an entry or a contest is tuned to one in place of a city. One made to
+// show `alone` makes the wall one screen of it, and with more screens becomes the channel named.
 // Radar, the severe weather outlook and climate fetch from sites WeatherStar's CSP does not allow
 // (api/public_headers.rs).
 const ROOM_CHANNELS = {
@@ -556,6 +558,13 @@ const ROOM_CHANNELS = {
   entry: { label: "Pick tracker", displays: ["pick-tracker"], follows: "entry" },
   // A contest's leaderboard, on our WeatherStar's own screen of it.
   standings: { label: "Standings", displays: ["standings"], follows: "contest" },
+  // A contest at a glance for a room watching one big screen: its standings and its cities.
+  desk: {
+    label: "Contest Desk",
+    displays: ["standings", "city-board"],
+    follows: "contest",
+    alone: "standings",
+  },
   current: { label: "Current conditions", displays: ["current-weather", "latest-observations"] },
   extended: { label: "Extended forecast", displays: ["local-forecast", "extended-forecast"] },
   // The graph draws from the hourly screen's data, so it needs that screen on too.
@@ -696,6 +705,21 @@ function roomTuneContest(state, from) {
       ...cities[position % cities.length],
       channel: "city",
     };
+  }
+}
+
+// Tuning monitor `index` to a channel made to show alone makes the wall that screen alone.
+function roomShowAlone(state, index) {
+  if (!ROOM_CHANNELS[state.monitors[index].channel].alone) return;
+  state.screens = 1;
+  state.order = [index, ...state.order.filter((other) => other !== index)];
+}
+
+// With more than one screen, a channel made to show alone becomes the one it names.
+function roomLeaveAlone(state) {
+  if (state.screens === 1) return;
+  for (const monitor of state.monitors) {
+    monitor.channel = ROOM_CHANNELS[monitor.channel].alone ?? monitor.channel;
   }
 }
 
@@ -1137,6 +1161,7 @@ function roomWireMonitor(room, monitor, index, state, update) {
         channel: channel.value,
       };
     }
+    roomShowAlone(state, index);
     roomShowTuner(monitor, false);
     update();
   });
@@ -1193,7 +1218,9 @@ function setupWatchRoom(room) {
     ]),
   );
   const state = roomLoad(places, contests);
+  roomLeaveAlone(state);
   const update = () => {
+    roomLeaveAlone(state);
     roomSave(state);
     roomRender(room, state);
   };
