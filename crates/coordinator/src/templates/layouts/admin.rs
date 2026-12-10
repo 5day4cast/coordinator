@@ -56,6 +56,7 @@ pub fn admin_base(config: &AdminPageConfig, content: Markup) -> Markup {
                     a href="/admin/operations" aria-current=[config.title.starts_with("Competition").then_some("page")] { "Operations" }
                     a href="/admin/payments" aria-current=[config.title.starts_with("Payments").then_some("page")] { "Payments" }
                     a href="/admin/scorecard" aria-current=[(config.title == "Scorecard").then_some("page")] { "Scorecard" }
+                    a href="/admin/stats" aria-current=[(config.title == "Stats").then_some("page")] { "Stats" }
                     a href="/admin/funds" aria-current=[config.title.starts_with("Funds").then_some("page")] { "Find customer funds" }
                     a href="/admin/competition" aria-current=[config.title.starts_with("Weather").then_some("page")] { "Discover games" }
                     a href="/admin/wallet" aria-current=[config.title.starts_with("Node").then_some("page")] { "Node & wallets" }

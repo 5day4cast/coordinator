@@ -1448,6 +1448,7 @@ pub fn admin_app(app_state: Arc<AppState>, access: Arc<AdminAccess>, network: Ne
             "/scorecard",
             get(crate::api::routes::scorecard_page_handler),
         )
+        .route("/stats", get(crate::api::routes::stats_page_handler))
         .route("/keymeld", get(crate::api::routes::keymeld_page))
         .route("/services", get(crate::api::routes::services_page))
         .route(
@@ -1808,6 +1809,7 @@ mod startup_tests {
         ("GET", "/admin/funds"),
         ("GET", "/admin/payments"),
         ("GET", "/admin/scorecard"),
+        ("GET", "/admin/stats"),
         (
             "GET",
             "/admin/funds/tickets/00000000-0000-0000-0000-000000000001",
@@ -3239,6 +3241,15 @@ mod startup_tests {
         assert!(sc.contains("Competition scorecard"), "{sc}");
         assert!(sc.contains("Payout issues (stop-the-line)"), "{sc}");
         assert!(sc.contains("City &amp; station reliability Pareto"), "{sc}");
+
+        let (status, _, st) = send(&admin, request("GET", "/admin/stats", &bearer, "")).await;
+        assert_eq!(status, StatusCode::OK, "{st}");
+        assert!(st.contains("Game &amp; player stats"), "{st}");
+        assert!(
+            st.contains("Tie pressure &amp; payout tie-breakers"),
+            "{st}"
+        );
+        assert!(st.contains("Repeat player skill"), "{st}");
         test.stop().await;
     }
 

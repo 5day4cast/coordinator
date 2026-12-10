@@ -128,6 +128,7 @@ fn main() -> anyhow::Result<()> {
     wallet_preview(&out)?;
     payments_preview(&out)?;
     scorecard_preview(&out)?;
+    stats_preview(&out)?;
     Ok(())
 }
 
@@ -872,5 +873,226 @@ fn scorecard_preview(out: &std::path::Path) -> anyhow::Result<()> {
     )
     .into_string();
     std::fs::write(out.join("scorecard-andon.html"), page)?;
+    Ok(())
+}
+
+fn stats_preview(out: &std::path::Path) -> anyhow::Result<()> {
+    use coordinator::{
+        domain::{
+            admin_stats::{
+                MetricBreakdown, PlayerSkillRow, RulesFilter, SideCounts, SkillAnalysis,
+                SkillVerdict, StatsReport, StatsWindow, TieAnalysis, TieExample, TieFormatBucket,
+            },
+            leaderboard::progress::Metric,
+        },
+        templates::admin::stats::stats_page,
+    };
+    let now = time::OffsetDateTime::now_utc();
+    let report = StatsReport {
+        window: StatsWindow::Month,
+        rules: RulesFilter::All,
+        generated_at: now,
+        total_entries: 92,
+        total_picks: 460,
+        overall_picks: SideCounts {
+            over: 204,
+            par: 146,
+            under: 110,
+            over_evaluated: 180,
+            par_evaluated: 130,
+            under_evaluated: 100,
+            over_hits: 78,
+            par_hits: 44,
+            under_hits: 41,
+            actual_over: 45,
+            actual_par: 41,
+            actual_under: 34,
+        },
+        lines_picks: SideCounts {
+            over: 172,
+            par: 132,
+            under: 96,
+            over_evaluated: 156,
+            par_evaluated: 120,
+            under_evaluated: 88,
+            over_hits: 68,
+            par_hits: 42,
+            under_hits: 36,
+            actual_over: 38,
+            actual_par: 37,
+            actual_under: 29,
+        },
+        fixed_picks: SideCounts {
+            over: 32,
+            par: 14,
+            under: 14,
+            over_evaluated: 24,
+            par_evaluated: 10,
+            under_evaluated: 12,
+            over_hits: 10,
+            par_hits: 2,
+            under_hits: 5,
+            actual_over: 7,
+            actual_par: 4,
+            actual_under: 5,
+        },
+        by_metric: vec![
+            MetricBreakdown {
+                metric: Metric::TempHigh,
+                label: "Temp High",
+                counts: SideCounts {
+                    over: 96,
+                    par: 48,
+                    under: 36,
+                    over_evaluated: 84,
+                    par_evaluated: 44,
+                    under_evaluated: 32,
+                    over_hits: 38,
+                    par_hits: 16,
+                    under_hits: 14,
+                    ..Default::default()
+                },
+                share_of_all_picks_pct: 39.1,
+            },
+            MetricBreakdown {
+                metric: Metric::TempLow,
+                label: "Temp Low",
+                counts: SideCounts {
+                    over: 64,
+                    par: 54,
+                    under: 42,
+                    over_evaluated: 58,
+                    par_evaluated: 48,
+                    under_evaluated: 38,
+                    over_hits: 24,
+                    par_hits: 18,
+                    under_hits: 15,
+                    ..Default::default()
+                },
+                share_of_all_picks_pct: 34.8,
+            },
+            MetricBreakdown {
+                metric: Metric::WindSpeed,
+                label: "Wind Speed",
+                counts: SideCounts {
+                    over: 44,
+                    par: 44,
+                    under: 32,
+                    over_evaluated: 38,
+                    par_evaluated: 38,
+                    under_evaluated: 30,
+                    over_hits: 16,
+                    par_hits: 10,
+                    under_hits: 12,
+                    ..Default::default()
+                },
+                share_of_all_picks_pct: 26.1,
+            },
+        ],
+        ties: TieAnalysis {
+            scored_competitions: 16,
+            unsynced_settled_competitions: 0,
+            any_tie_competitions: 9,
+            payout_deciding_tie_competitions: 3,
+            first_place_tie_competitions: 2,
+            all_zero_refund_competitions: 0,
+            tied_out_entries: 4,
+            by_format: vec![
+                TieFormatBucket {
+                    rules_label: "Lines",
+                    picks_per_entry: 3,
+                    pool_bucket: "4–6 players",
+                    competitions: 6,
+                    any_tie: 5,
+                    payout_deciding_ties: 2,
+                    first_place_ties: 1,
+                    all_zero_refunds: 0,
+                },
+                TieFormatBucket {
+                    rules_label: "Lines",
+                    picks_per_entry: 6,
+                    pool_bucket: "4–6 players",
+                    competitions: 10,
+                    any_tie: 4,
+                    payout_deciding_ties: 1,
+                    first_place_ties: 1,
+                    all_zero_refunds: 0,
+                },
+            ],
+            recent_payout_ties: vec![TieExample {
+                competition_id: uuid::Uuid::from_u128(100),
+                locations: "KDEN · KSEA".into(),
+                created_at: now - time::Duration::days(1),
+                rules_label: "Lines",
+                pool_size: 5,
+                places_win: 1,
+                cutoff_score: 30,
+                tied_at_cutoff: 2,
+                tied_out_count: 1,
+            }],
+        },
+        skill: SkillAnalysis {
+            unique_players: 18,
+            repeat_players: 6,
+            field_accuracy_pct: Some(39.8),
+            top_quartile_accuracy_pct: Some(56.7),
+            bottom_quartile_accuracy_pct: Some(26.7),
+            top_quartile_percentile: Some(79.5),
+            bottom_quartile_percentile: Some(29.0),
+            verdict: SkillVerdict::SkillEmerging,
+            leaderboard: vec![
+                PlayerSkillRow {
+                    pubkey: "aa11bb22cc33dd44".into(),
+                    display_name: "stormchaser".into(),
+                    entries_total: 10,
+                    scored_entries: 9,
+                    wins: 5,
+                    expected_wins: 2.1,
+                    avg_pool_percentile: 81.4,
+                    evaluated_picks: 45,
+                    correct_picks: 26,
+                    pick_accuracy_pct: Some(57.8),
+                    over_pct: 42.0,
+                    par_pct: 36.0,
+                    under_pct: 22.0,
+                    paid_sats: 50_000,
+                    won_sats: 112_000,
+                },
+                PlayerSkillRow {
+                    pubkey: "ee55ff6677889900".into(),
+                    display_name: "windwatcher".into(),
+                    entries_total: 8,
+                    scored_entries: 7,
+                    wins: 1,
+                    expected_wins: 1.6,
+                    avg_pool_percentile: 34.2,
+                    evaluated_picks: 35,
+                    correct_picks: 10,
+                    pick_accuracy_pct: Some(28.6),
+                    over_pct: 62.0,
+                    par_pct: 18.0,
+                    under_pct: 20.0,
+                    paid_sats: 40_000,
+                    won_sats: 19_000,
+                },
+            ],
+        },
+    };
+    let page = admin_base(
+        &AdminPageConfig {
+            title: "Stats preview",
+            api_base: "",
+            oracle_base: "",
+            explorer_url: "",
+            network: "signet",
+            csrf_token: None,
+        },
+        maud::html! {
+            p.notice { "Synthetic layout preview · no real entries or scores" }
+            (stats_page(&report))
+        },
+    )
+    .into_string();
+    std::fs::write(out.join("stats-andon.html"), page)?;
     Ok(())
 }
