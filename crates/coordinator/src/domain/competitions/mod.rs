@@ -1,6 +1,7 @@
 pub mod admin_funds;
 pub mod admin_payments;
 pub mod admin_scorecard;
+pub mod admin_stats;
 pub mod admin_wallet;
 mod admission;
 #[cfg(test)]
