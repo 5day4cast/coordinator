@@ -360,8 +360,8 @@ fn factory_floor_andon(
                 ),
                 target: Some("0 owed winners".into()),
                 link: Some((
-                    "Review queue".into(),
-                    "/admin/operations?show=attention".into(),
+                    "Scorecard & payouts".into(),
+                    "/admin/scorecard#payout-exceptions".into(),
                 )),
             }
         }
@@ -372,7 +372,7 @@ fn factory_floor_andon(
             value: "Unknown".into(),
             detail: "Payout coverage could not be verified.".into(),
             target: Some("0 owed winners".into()),
-            link: Some(("Trace funds".into(), "/admin/funds".into())),
+            link: Some(("Scorecard".into(), "/admin/scorecard".into())),
         },
     };
 
@@ -381,7 +381,7 @@ fn factory_floor_andon(
         .filter(|c| late_results::is_late(c, now))
         .count();
     let oracle_lamp = AndonLamp {
-        title: "Oracle Settlement".into(),
+        title: "Oracle & Cities".into(),
         level: if late_count > 0 {
             AndonLevel::Action
         } else {
@@ -400,8 +400,8 @@ fn factory_floor_andon(
         },
         target: Some("0 results past signing".into()),
         link: Some((
-            "Oracle checks".into(),
-            "/admin/services#late-results".into(),
+            "Oracle & city Pareto".into(),
+            "/admin/scorecard#oracle-issues".into(),
         )),
     };
 

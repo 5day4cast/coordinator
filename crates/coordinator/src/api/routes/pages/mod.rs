@@ -6,6 +6,8 @@ mod operations;
 pub use operations::*;
 mod payments;
 pub use payments::*;
+mod scorecard;
+pub use scorecard::*;
 mod admin;
 mod admin_feedback;
 pub use admin_feedback::*;
