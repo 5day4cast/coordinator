@@ -50,6 +50,17 @@ impl MediaFolder {
             .map(|listed| listed.value.clone())
             .unwrap_or_default()
     }
+
+    /// Wait up to `wait` for a first or due listing, then return the cached files.
+    pub async fn files_wait(&self, wait: Duration) -> Vec<String> {
+        let (folder, kinds) = (self.folder.clone(), self.kinds);
+        self.files
+            .get_fresh("files", REFRESH_AFTER, wait, move || list(folder, kinds))
+            .await
+            .value()
+            .cloned()
+            .unwrap_or_default()
+    }
 }
 
 async fn list(folder: Url, kinds: &[&str]) -> anyhow::Result<Vec<String>> {

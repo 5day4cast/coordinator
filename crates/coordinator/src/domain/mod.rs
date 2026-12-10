@@ -5,6 +5,7 @@ pub mod leaderboard;
 pub mod mainnet_signup;
 pub mod recovery;
 pub mod users;
+pub mod watch_videos;
 
 pub use competitions::*;
 pub use invoices::*;

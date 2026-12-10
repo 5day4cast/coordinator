@@ -91,6 +91,7 @@ fn main() -> Result<(), Box<dyn Error>> {
                 &[
                     templates.join("admin/theme.js"),
                     templates.join("admin/create_form.js"),
+                    templates.join("admin/watch_videos.js"),
                 ],
                 "admin-theme",
             )?),

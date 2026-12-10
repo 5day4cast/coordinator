@@ -13,6 +13,8 @@ pub use stats::*;
 mod admin;
 mod admin_feedback;
 pub use admin_feedback::*;
+mod admin_watch_videos;
+pub use admin_watch_videos::*;
 mod mainnet_signup;
 pub use mainnet_signup::*;
 mod feedback;

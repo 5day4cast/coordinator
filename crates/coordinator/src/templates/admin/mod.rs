@@ -8,6 +8,7 @@ pub mod scorecard;
 pub mod stats;
 pub mod visitors;
 pub mod wallet;
+pub mod watch_videos;
 pub mod weather_map;
 
 pub use wallet::wallet_page;

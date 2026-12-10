@@ -460,3 +460,22 @@ html[data-theme=dark] .admin-workspace .signal-review { color:#efb15b; }
 .admin-workspace .signal-values dt { color:var(--muted); overflow-wrap:anywhere; }
 .admin-workspace .signal-values dd { margin:0; font-weight:650; text-align:right; }
 .admin-workspace .service-signal details { font-size:.85rem; }
+
+.admin-workspace .video-summary-grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,340px),1fr)); gap:1rem; margin:1.25rem 0 2rem; }
+.admin-workspace .video-curation-section { margin:2rem 0; padding:1.25rem; border:1px solid var(--line); border-radius:12px; background:var(--panel); }
+.admin-workspace .video-section-head { display:flex; align-items:flex-start; justify-content:space-between; gap:1rem; flex-wrap:wrap; margin-bottom:1rem; }
+.admin-workspace .video-section-head h2 { margin:0 0 .25rem; }
+.admin-workspace .video-save-actions { display:flex; align-items:center; gap:.6rem; flex-wrap:wrap; }
+.admin-workspace .video-secondary { background:transparent; color:var(--ink); border:1px solid var(--line); }
+.admin-workspace .video-saved { font-size:.85rem; font-weight:650; color:var(--accent); }
+.admin-workspace .video-curation-bar { display:flex; align-items:center; justify-content:space-between; gap:.75rem; flex-wrap:wrap; margin:1rem 0; }
+.admin-workspace .video-filter-label { flex:1 1 280px; margin:0; }
+.admin-workspace .video-filter-label input { margin-top:0; }
+.admin-workspace .video-bulk-actions { display:flex; gap:.5rem; flex-wrap:wrap; }
+.admin-workspace .video-group-head { margin:1.25rem 0 .5rem; }
+.admin-workspace .video-table td { vertical-align:top; }
+.admin-workspace .video-table tr[hidden] { display:none; }
+.admin-workspace .video-date { white-space:nowrap; font-variant-numeric:tabular-nums; }
+.admin-workspace .video-badge { display:inline-block; padding:.05rem .4rem; border:1px solid var(--line); border-radius:999px; font-size:.7rem; color:var(--muted); vertical-align:middle; }
+.admin-workspace .video-preview summary { cursor:pointer; color:var(--accent); font-weight:600; white-space:nowrap; }
+.admin-workspace .video-preview-player { display:block; margin-top:.5rem; width:min(360px, 70vw); max-height:240px; border-radius:6px; background:#000; }

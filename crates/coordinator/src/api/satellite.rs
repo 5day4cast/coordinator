@@ -117,14 +117,239 @@ impl LoopSource {
     }
 }
 
-/// Every NOAA GOES loop the site uses: the public background plus each sector and view.
+/// Wide continental and ocean-basin NOAA GOES loops for the Watch party's live "22,000 Miles Up"
+/// channel. Each entry is mirrored alongside the regional sector loops by `sync-satellite` and
+/// served on demand at `/satellite/{sector}/{view}` when CDN mirroring is unconfigured.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct WideLoop {
+    pub sector: &'static str,
+    pub view: &'static str,
+    pub region_name: &'static str,
+    pub view_name: &'static str,
+    pub satellite: &'static str,
+    pub noaa_path: &'static str,
+}
+
+pub const WIDE_LOOPS: &[WideLoop] = &[
+    WideLoop {
+        sector: "conus",
+        view: "geocolor",
+        region_name: "Continental US",
+        view_name: "GeoColor",
+        satellite: "GOES-19",
+        noaa_path: "/GOES19/ABI/CONUS/GEOCOLOR/GOES19-CONUS-GEOCOLOR-625x375.mp4",
+    },
+    WideLoop {
+        sector: "conus",
+        view: "lightning",
+        region_name: "Continental US",
+        view_name: "Lightning",
+        satellite: "GOES-19",
+        noaa_path: "/GOES19/GLM/CONUS/EXTENT3/GOES19-CONUS-EXTENT3-625x375.mp4",
+    },
+    WideLoop {
+        sector: "conus",
+        view: "air-mass",
+        region_name: "Continental US",
+        view_name: "Air Mass",
+        satellite: "GOES-19",
+        noaa_path: "/GOES19/ABI/CONUS/AirMass/GOES19-CONUS-AirMass-625x375.mp4",
+    },
+    WideLoop {
+        sector: "conus",
+        view: "vapor",
+        region_name: "Continental US",
+        view_name: "Water Vapor",
+        satellite: "GOES-19",
+        noaa_path: "/GOES19/ABI/CONUS/08/GOES19-CONUS-08-625x375.mp4",
+    },
+    WideLoop {
+        sector: "conus-west",
+        view: "geocolor",
+        region_name: "Western US & Pacific",
+        view_name: "GeoColor",
+        satellite: "GOES-18",
+        noaa_path: "/GOES18/ABI/CONUS/GEOCOLOR/GOES18-CONUS-GEOCOLOR-625x375.mp4",
+    },
+    WideLoop {
+        sector: "eus",
+        view: "geocolor",
+        region_name: "Eastern US",
+        view_name: "GeoColor",
+        satellite: "GOES-19",
+        noaa_path: "/GOES19/ABI/SECTOR/eus/GEOCOLOR/GOES19-EUS-GEOCOLOR-1000x1000.mp4",
+    },
+    WideLoop {
+        sector: "eus",
+        view: "lightning",
+        region_name: "Eastern US",
+        view_name: "Lightning",
+        satellite: "GOES-19",
+        noaa_path: "/GOES19/GLM/SECTOR/eus/EXTENT3/GOES19-EUS-EXTENT3-1000x1000.mp4",
+    },
+    WideLoop {
+        sector: "wus",
+        view: "geocolor",
+        region_name: "Western US",
+        view_name: "GeoColor",
+        satellite: "GOES-18",
+        noaa_path: "/GOES18/ABI/SECTOR/wus/GEOCOLOR/GOES18-WUS-GEOCOLOR-1000x1000.mp4",
+    },
+    WideLoop {
+        sector: "wus",
+        view: "lightning",
+        region_name: "Western US",
+        view_name: "Lightning",
+        satellite: "GOES-18",
+        noaa_path: "/GOES18/GLM/SECTOR/wus/EXTENT3/GOES18-WUS-EXTENT3-1000x1000.mp4",
+    },
+    WideLoop {
+        sector: "taw",
+        view: "geocolor",
+        region_name: "Tropical Atlantic",
+        view_name: "GeoColor",
+        satellite: "GOES-19",
+        noaa_path: "/GOES19/ABI/SECTOR/taw/GEOCOLOR/GOES19-TAW-GEOCOLOR-900x540.mp4",
+    },
+    WideLoop {
+        sector: "tpw",
+        view: "geocolor",
+        region_name: "Tropical Pacific",
+        view_name: "GeoColor",
+        satellite: "GOES-18",
+        noaa_path: "/GOES18/ABI/SECTOR/tpw/GEOCOLOR/GOES18-TPW-GEOCOLOR-900x540.mp4",
+    },
+    WideLoop {
+        sector: "car",
+        view: "geocolor",
+        region_name: "Caribbean",
+        view_name: "GeoColor",
+        satellite: "GOES-19",
+        noaa_path: "/GOES19/ABI/SECTOR/car/GEOCOLOR/GOES19-CAR-GEOCOLOR-1000x1000.mp4",
+    },
+    WideLoop {
+        sector: "na",
+        view: "geocolor",
+        region_name: "North Atlantic",
+        view_name: "GeoColor",
+        satellite: "GOES-19",
+        noaa_path: "/GOES19/ABI/SECTOR/na/GEOCOLOR/GOES19-NA-GEOCOLOR-900x540.mp4",
+    },
+    WideLoop {
+        sector: "np",
+        view: "geocolor",
+        region_name: "North Pacific",
+        view_name: "GeoColor",
+        satellite: "GOES-18",
+        noaa_path: "/GOES18/ABI/SECTOR/np/GEOCOLOR/GOES18-NP-GEOCOLOR-900x540.mp4",
+    },
+];
+
+/// One live NOAA GOES loop selectable for the Watch party's "22,000 Miles Up" channel.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LiveLoopOption {
+    /// Manifest key (`"{sector}/{view}"`), e.g. `"conus/geocolor"` or `"ne/geocolor"`.
+    pub key: String,
+    pub sector: &'static str,
+    pub view: &'static str,
+    /// Section heading in the admin curation screen.
+    pub group: &'static str,
+    /// Human-readable title shown on Watch party captions and in Admin.
+    pub title: String,
+    /// Satellite name (`"GOES-19"` or `"GOES-18"`).
+    pub satellite: &'static str,
+    /// Whether this loop is part of the default live rotation when uncurated.
+    pub default_enabled: bool,
+}
+
+fn sector_name(code: &str) -> &'static str {
+    match code {
+        "ne" => "Northeast",
+        "se" => "Southeast",
+        "cgl" => "Great Lakes",
+        "umv" => "Upper Mississippi Valley",
+        "smv" => "Southern Mississippi Valley",
+        "sp" => "Southern Plains",
+        "nr" => "Northern Rockies",
+        "sr" => "Southern Rockies",
+        "pnw" => "Pacific Northwest",
+        "psw" => "Pacific Southwest",
+        "ak" => "Alaska",
+        "hi" => "Hawaii",
+        _ => "US Region",
+    }
+}
+
+fn view_name(code: &str) -> &'static str {
+    match code {
+        "geocolor" => "GeoColor",
+        "lightning" => "Lightning",
+        "visible" => "Visible",
+        "clean-ir" => "Clean IR",
+        "air-mass" => "Air Mass",
+        "infrared" => "Infrared",
+        "vapor" => "Water Vapor",
+        "cloud-type" => "Cloud Type",
+        _ => "Satellite",
+    }
+}
+
+fn satellite_label(code: &str) -> &'static str {
+    match code {
+        "GOES19" => "GOES-19",
+        "GOES18" => "GOES-18",
+        _ => "GOES",
+    }
+}
+
+/// Every live NOAA GOES loop the Watch party can play: wide views first, then regional sectors.
+pub fn live_loop_options() -> Vec<LiveLoopOption> {
+    let mut options = Vec::with_capacity(WIDE_LOOPS.len() + SECTORS.len() * VIEWS.len());
+    for wide in WIDE_LOOPS {
+        options.push(LiveLoopOption {
+            key: format!("{}/{}", wide.sector, wide.view),
+            sector: wide.sector,
+            view: wide.view,
+            group: "Wide & Continental",
+            title: format!("{} — {}", wide.region_name, wide.view_name),
+            satellite: wide.satellite,
+            default_enabled: true,
+        });
+    }
+    for &(sector, satellite, _, _) in SECTORS {
+        let region = sector_name(sector);
+        let sat = satellite_label(satellite);
+        for &(view, _, _) in VIEWS {
+            options.push(LiveLoopOption {
+                key: format!("{sector}/{view}"),
+                sector,
+                view,
+                group: "Regional Sectors",
+                title: format!("{region} — {}", view_name(view)),
+                satellite: sat,
+                default_enabled: matches!(view, "geocolor" | "lightning"),
+            });
+        }
+    }
+    options
+}
+
+/// Every NOAA GOES loop the site uses: the public background, wide Watch party views, and each
+/// regional sector and view.
 pub fn all_sources() -> Vec<LoopSource> {
-    let mut sources = Vec::with_capacity(1 + SECTORS.len() * VIEWS.len());
+    let mut sources = Vec::with_capacity(1 + WIDE_LOOPS.len() + SECTORS.len() * VIEWS.len());
     sources.push(LoopSource {
         key: "conus".to_owned(),
         slug: "conus".to_owned(),
         noaa_path: SOURCE_PATH.to_owned(),
     });
+    for wide in WIDE_LOOPS {
+        sources.push(LoopSource {
+            key: format!("{}/{}", wide.sector, wide.view),
+            slug: format!("{}-{}", wide.sector, wide.view),
+            noaa_path: wide.noaa_path.to_owned(),
+        });
+    }
     for &(sector, satellite, size, _) in SECTORS {
         let region = sector.to_uppercase();
         for &(view, instrument, product) in VIEWS {
@@ -215,9 +440,15 @@ pub fn sector_loop(state: &str, longitude: f64) -> Option<String> {
     Some(format!("/satellite/{sector}"))
 }
 
-/// NOAA's loop of `view` over `sector`, when both are ours.
+/// NOAA's loop of `view` over `sector`, when both are ours (wide or regional).
 fn sector_source(sector: &str, view: &str) -> Option<String> {
     let view = view.strip_suffix(".mp4").unwrap_or(view);
+    if let Some(wide) = WIDE_LOOPS
+        .iter()
+        .find(|wide| wide.sector == sector && wide.view == view)
+    {
+        return Some(format!("{NOAA_BASE_URL}{}", wide.noaa_path));
+    }
     let (_, satellite, size, _) = SECTORS.iter().find(|(code, ..)| *code == sector)?;
     let (_, instrument, product) = VIEWS.iter().find(|(name, ..)| *name == view)?;
     let region = sector.to_uppercase();
@@ -429,15 +660,58 @@ mod tests {
     }
 
     #[test]
-    fn all_sources_covers_conus_and_every_sector_view_and_accepts_mp4_suffix() {
+    fn all_sources_covers_conus_wide_and_every_sector_view_and_accepts_mp4_suffix() {
         let sources = all_sources();
-        assert_eq!(sources.len(), 1 + SECTORS.len() * VIEWS.len());
+        assert_eq!(
+            sources.len(),
+            1 + WIDE_LOOPS.len() + SECTORS.len() * VIEWS.len()
+        );
         assert_eq!(sources[0].key, "conus");
         assert_eq!(sources[0].url(NOAA_BASE_URL), SOURCE);
+
+        let keys: std::collections::HashSet<&str> =
+            sources.iter().map(|s| s.key.as_str()).collect();
+        let slugs: std::collections::HashSet<&str> =
+            sources.iter().map(|s| s.slug.as_str()).collect();
+        assert_eq!(keys.len(), sources.len(), "every loop key must be unique");
+        assert_eq!(slugs.len(), sources.len(), "every loop slug must be unique");
+
         assert_eq!(
             sector_source("ne", "geocolor.mp4"),
             sector_source("ne", "geocolor")
         );
+        assert_eq!(
+            sector_source("conus", "geocolor").as_deref(),
+            Some(
+                "https://cdn.star.nesdis.noaa.gov/GOES19/ABI/CONUS/GEOCOLOR/GOES19-CONUS-GEOCOLOR-625x375.mp4"
+            )
+        );
+        assert_eq!(
+            sector_source("eus", "lightning.mp4").as_deref(),
+            Some(
+                "https://cdn.star.nesdis.noaa.gov/GOES19/GLM/SECTOR/eus/EXTENT3/GOES19-EUS-EXTENT3-1000x1000.mp4"
+            )
+        );
+
+        let options = live_loop_options();
+        assert_eq!(
+            options.len(),
+            WIDE_LOOPS.len() + SECTORS.len() * VIEWS.len()
+        );
+        let defaults = options.iter().filter(|opt| opt.default_enabled).count();
+        assert_eq!(defaults, WIDE_LOOPS.len() + SECTORS.len() * 2);
+        for opt in &options {
+            assert!(
+                keys.contains(opt.key.as_str()),
+                "live option {} missing from all_sources()",
+                opt.key
+            );
+            assert!(
+                sector_source(opt.sector, opt.view).is_some(),
+                "live option {} has no local fallback route",
+                opt.key
+            );
+        }
     }
 
     #[test]

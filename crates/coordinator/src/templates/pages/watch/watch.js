@@ -572,8 +572,10 @@ const ROOM_CHANNELS = {
   // The graph draws from the hourly screen's data, so it needs that screen on too.
   hourly: { label: "Hourly forecast", displays: ["hourly", "hourly-graph"] },
   regional: { label: "Regional and travel", displays: ["regional-forecast", "travel"] },
-  // GOES loops from the site's media folder instead of WeatherStar, when it has some.
-  loops: { label: "22,000 Miles Up", displays: [], loops: true },
+  // Live auto-updating NOAA GOES satellite loops.
+  loops: { label: "22,000 Miles Up", displays: [], loops: "live", credit: "NOAA GOES · Live" },
+  // Manually curated highlight clips from the site's media folder.
+  highlights: { label: "Highlights", displays: [], loops: "highlights", credit: "CSU/CIRA & NOAA" },
 };
 
 // Each monitor's channel until the player tunes it. A site with no satellite loops shows the
@@ -582,6 +584,9 @@ const ROOM_DEFAULT_CHANNELS = ["full", "current", "extended", "loops"];
 
 // How long a monitor shows each satellite loop, in milliseconds.
 const ROOM_LOOP_MS = 20_000;
+// Refresh live NOAA URLs and curated highlights in long-running tabs before R2 hashes expire.
+const ROOM_LOOPS_REFRESH_MS = 10 * 60_000;
+const ROOM_LOOPS_RETRY_MS = 30_000;
 const ROOM_LOOP_CREDIT = "CSU/CIRA & NOAA";
 
 // A double tap is two taps this close together, in milliseconds.
@@ -623,10 +628,14 @@ const roomsWired = new WeakSet();
 
 // Every city the oracle has a station in, fetched the first time a search needs it.
 let roomCitiesLoading = null;
-// The satellite loops' addresses, from the page.
-let roomLoops = [];
-// The loop player of each monitor tuned to the loops channel.
+// The satellite channels' playlists, from the page and periodic `/watch/loops` refreshes.
+let roomLoopChannels = { live: [], highlights: [] };
+let roomLoopsRefreshTimer = 0;
+let roomLoopsLastFetch = 0;
+// The loop player of each monitor tuned to a satellite loop channel.
 const roomLoopPlayers = new WeakMap();
+// Per-room sync hook so `/watch/loops` updates channel dropdowns and rescues emptied channels.
+const roomLoopSyncs = new WeakMap();
 // What the channels that follow something can follow, by id, from the page: the player's running
 // entries, and the running contests.
 let roomFollowed = { entry: new Map(), contest: new Map() };
@@ -681,12 +690,15 @@ function roomLoad(places, contests) {
   };
 }
 
-// A channel the monitors can show: the loops channel needs loops to play, and one that follows
+// A channel the monitors can show: a loop channel needs clips to play, and one that follows
 // something needs something to follow.
 function roomOffered(channel) {
   if (!Object.hasOwn(ROOM_CHANNELS, channel ?? "")) return false;
   const { loops, follows } = ROOM_CHANNELS[channel];
-  return (!loops || roomLoops.length > 0) && (!follows || roomFollowed[follows].size > 0);
+  return (
+    (!loops || (roomLoopChannels[loops]?.length ?? 0) > 0) &&
+    (!follows || roomFollowed[follows].size > 0)
+  );
 }
 
 function roomPlace(monitor, places) {
@@ -791,29 +803,30 @@ function roomRenderMonitor(monitor, tuned, position, shown, scanLines) {
   monitor.querySelector(".plate-city").textContent = city;
   monitor.querySelector(".plate-channel").textContent = channel;
   // A monitor that is off unloads, rather than play unseen.
-  const loops = ROOM_CHANNELS[tuned.channel].loops === true;
+  const loopKind = ROOM_CHANNELS[tuned.channel].loops ?? null;
   const frame = monitor.querySelector("iframe");
-  const src = shown && !loops ? roomWeatherstarUrl(tuned, scanLines) : "about:blank";
+  const src = shown && !loopKind ? roomWeatherstarUrl(tuned, scanLines) : "about:blank";
   if (frame.dataset.src !== src) {
     frame.dataset.src = src;
     frame.src = src;
   }
-  roomPlayLoops(monitor, shown && loops);
+  roomPlayLoops(monitor, shown ? loopKind : null);
 }
 
 // What a monitor's plate says: its city and channel, what the channel follows in place of the
-// city, or for the loops, which show no city, the channel and the loops' credit.
+// city, or for a satellite loop channel, which shows no city, the channel and its credit.
 function roomPlateText(tuned) {
-  const { label, loops, follows } = ROOM_CHANNELS[tuned.channel];
-  if (loops) return [label, ROOM_LOOP_CREDIT];
+  const { label, loops, credit, follows } = ROOM_CHANNELS[tuned.channel];
+  if (loops) return [label, credit ?? ROOM_LOOP_CREDIT];
   return [follows ? roomFollowed[follows].get(tuned[follows]).label : tuned.city, label];
 }
 
-// A channel that follows an entry or a contest asks for one, and the others for a city.
+// A channel that follows an entry or a contest asks for one; loop channels need no city.
 function roomShowTunerFields(tuner, channel) {
-  const { follows } = ROOM_CHANNELS[channel];
-  tuner.querySelector(".tuner-search").hidden = Boolean(follows);
-  tuner.querySelector(".tuner-city").hidden = Boolean(follows);
+  const { follows, loops } = ROOM_CHANNELS[channel];
+  const hideCity = Boolean(follows) || Boolean(loops);
+  tuner.querySelector(".tuner-search").hidden = hideCity;
+  tuner.querySelector(".tuner-city").hidden = hideCity;
   for (const kind of Object.keys(roomFollowed)) {
     const field = tuner.querySelector(`.tuner-${kind}`);
     if (field) field.hidden = kind !== follows;
@@ -832,34 +845,122 @@ function roomLoopCaption(url) {
   };
 }
 
-// Plays the loops on `monitor` in a random order, each for ROOM_LOOP_MS, or stops them.
-function roomPlayLoops(monitor, on) {
+// Normalizes either a structured `{ url, title, about }` item or a legacy plain URL string.
+function roomLoopItem(entry) {
+  if (typeof entry === "string") return { url: entry, ...roomLoopCaption(entry) };
+  return {
+    url: entry?.url ?? "",
+    title: entry?.title ?? "",
+    about: entry?.about ?? "",
+  };
+}
+
+// Refreshes live NOAA URLs and curated highlights from `/watch/loops` so open tabs pick up
+// freshly mirrored weather loops before older R2 hashes expire.
+async function roomRefreshLoops(room, { force = false } = {}) {
+  if (!room?.isConnected || typeof fetch !== "function") return;
+  const now = Date.now();
+  if (!force && now - roomLoopsLastFetch < ROOM_LOOPS_RETRY_MS) return;
+  roomLoopsLastFetch = now;
+  try {
+    const response = await fetch("/watch/loops", { headers: { Accept: "application/json" } });
+    if (!response.ok) return;
+    const data = await response.json();
+    if (Array.isArray(data?.live)) roomLoopChannels.live = data.live;
+    if (Array.isArray(data?.highlights)) roomLoopChannels.highlights = data.highlights;
+    // Empty each active player's remaining shuffle so the next rotation uses the fresh list.
+    for (const monitor of room.querySelectorAll(".monitor")) {
+      const player = roomLoopPlayers.get(monitor);
+      if (player) player.order = [];
+    }
+    roomLoopSyncs.get(room)?.();
+  } catch (_) {
+    // Keep playing the current list; the next scheduled refresh will try again.
+  }
+}
+
+// Rebuilds a tuner's channel dropdown when channels appear or disappear after a live refresh.
+function roomSyncChannels(room, state) {
+  let changed = false;
+  for (const monitor of state.monitors) {
+    if (!roomOffered(monitor.channel)) {
+      monitor.channel = "hourly";
+      changed = true;
+    }
+  }
+  for (const monitor of room.querySelectorAll(".monitor")) {
+    const select = monitor.querySelector("select[name=channel]");
+    if (!select) continue;
+    const current = select.value;
+    select.replaceChildren(
+      ...Object.entries(ROOM_CHANNELS)
+        .filter(([id]) => roomOffered(id))
+        .map(([id, { label }]) => new Option(label, id)),
+    );
+    if (roomOffered(current)) select.value = current;
+  }
+  if (changed) {
+    roomLeaveAlone(state);
+    roomSave(state);
+    roomRender(room, state);
+  } else {
+    room.querySelectorAll(".monitor").forEach((monitor, index) => {
+      const select = monitor.querySelector("select[name=channel]");
+      if (select && state.monitors[index]) select.value = state.monitors[index].channel;
+    });
+  }
+}
+
+// Plays the `kind` ("live" or "highlights") loops on `monitor` in a random order, each for
+// ROOM_LOOP_MS, or stops them when `kind` is null.
+function roomPlayLoops(monitor, kind) {
   const box = monitor.querySelector(".loop");
   const video = box.querySelector("video");
   const player = roomLoopPlayers.get(monitor);
-  box.hidden = !on;
-  if (!on) {
-    if (!player) return;
+  const on = Boolean(kind) && (roomLoopChannels[kind]?.length ?? 0) > 0;
+  if (player && (!on || player.kind !== kind)) {
     clearInterval(player.timer);
+    clearTimeout(player.skipTimer);
+    video.removeEventListener("error", player.onError);
+    video.removeEventListener("playing", player.onPlaying);
     roomLoopPlayers.delete(monitor);
     video.pause();
     video.removeAttribute("src");
     video.load();
-    return;
   }
-  if (player) return;
-  const started = { order: [], timer: 0 };
+  box.hidden = !on;
+  if (!on) return;
+  if (roomLoopPlayers.get(monitor)?.kind === kind) return;
+
+  const started = { kind, order: [], timer: 0, skipTimer: 0, errors: 0, onError: null, onPlaying: null };
   const play = () => {
     // The page was left: htmx swapped the room out.
-    if (!monitor.isConnected) return roomPlayLoops(monitor, false);
-    if (started.order.length === 0) started.order = roomShuffle([...roomLoops]);
-    const url = started.order.pop();
-    const { title, about } = roomLoopCaption(url);
+    if (!monitor.isConnected) return roomPlayLoops(monitor, null);
+    const list = roomLoopChannels[kind] ?? [];
+    if (list.length === 0) return roomPlayLoops(monitor, null);
+    if (started.order.length === 0) started.order = roomShuffle([...list]);
+    const { url, title, about } = roomLoopItem(started.order.pop());
+    if (!url) return;
     box.querySelector(".loop-title").textContent = title;
     box.querySelector(".loop-about").textContent = about;
     video.src = url;
     video.play().catch(() => {});
   };
+  started.onPlaying = () => {
+    started.errors = 0;
+  };
+  started.onError = () => {
+    if (roomLoopPlayers.get(monitor) !== started || !video.getAttribute("src")) return;
+    started.errors += 1;
+    roomRefreshLoops(monitor.closest("#watchRoom"));
+    const limit = Math.max((roomLoopChannels[kind] ?? []).length, 1);
+    if (started.errors <= limit) {
+      clearTimeout(started.skipTimer);
+      started.skipTimer = setTimeout(play, 500);
+    }
+  };
+  video.addEventListener("playing", started.onPlaying);
+  video.addEventListener("error", started.onError);
   started.timer = setInterval(play, ROOM_LOOP_MS);
   roomLoopPlayers.set(monitor, started);
   play();
@@ -1207,7 +1308,19 @@ function setupWatchRoom(room) {
   const contest = room.querySelector("#roomContest");
   const contests = new Set([...(contest?.options ?? [])].map((option) => option.value));
   contests.delete("");
-  roomLoops = JSON.parse(room.dataset.loops ?? "[]");
+  roomLoopChannels = {
+    live: JSON.parse(room.dataset.loops ?? "[]"),
+    highlights: JSON.parse(room.dataset.highlights ?? "[]"),
+  };
+  clearInterval(roomLoopsRefreshTimer);
+  roomLoopsRefreshTimer = setInterval(() => {
+    if (!room.isConnected) {
+      clearInterval(roomLoopsRefreshTimer);
+      roomLoopsRefreshTimer = 0;
+      return;
+    }
+    roomRefreshLoops(room, { force: true });
+  }, ROOM_LOOPS_REFRESH_MS);
   roomFollowed = Object.fromEntries(
     Object.keys(roomFollowed).map((kind) => [
       kind,
@@ -1221,6 +1334,7 @@ function setupWatchRoom(room) {
   );
   const state = roomLoad(places, contests);
   roomLeaveAlone(state);
+  roomLoopSyncs.set(room, () => roomSyncChannels(room, state));
   const update = () => {
     roomLeaveAlone(state);
     roomSave(state);
