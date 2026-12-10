@@ -1,0 +1,279 @@
+/* Visual management (Mieruka / Andon) primitives for operator data boards.
+   Normal states stay calm and quiet; abnormalities float to the top with
+   high-contrast borders, status chips, and 1-click Gemba drill-downs. */
+.admin-shell {
+  --ok:#006e69;
+  --ok-bg:#edf7f6;
+  --warn:#9b4800;
+  --warn-bg:#fdf5e8;
+  --alert:#b01c1c;
+  --alert-bg:#fdeeee;
+  --unknown:#526878;
+  --unknown-bg:#eef2f4;
+  --seg-over:#1f6f9f;
+  --seg-par:#006e69;
+  --seg-under:#9b5b00;
+}
+:root[data-theme="dark"] .admin-shell {
+  --ok:#54c6b7;
+  --ok-bg:#123338;
+  --warn:#ffc782;
+  --warn-bg:#362815;
+  --alert:#ff9c9c;
+  --alert-bg:#3b1c22;
+  --unknown:#a4bac5;
+  --unknown-bg:#1f313b;
+  --seg-over:#6bb8e8;
+  --seg-par:#54c6b7;
+  --seg-under:#f0b25c;
+}
+@media(prefers-color-scheme:dark) {
+  :root:not([data-theme]) .admin-shell {
+    --ok:#54c6b7;
+    --ok-bg:#123338;
+    --warn:#ffc782;
+    --warn-bg:#362815;
+    --alert:#ff9c9c;
+    --alert-bg:#3b1c22;
+    --unknown:#a4bac5;
+    --unknown-bg:#1f313b;
+    --seg-over:#6bb8e8;
+    --seg-par:#54c6b7;
+    --seg-under:#f0b25c;
+  }
+}
+
+/* 3-second glance Andon strip */
+.admin-workspace .andon-strip {
+  display:grid;
+  grid-template-columns:repeat(auto-fit,minmax(min(220px,100%),1fr));
+  gap:.85rem;
+  margin:1rem 0 1.4rem;
+}
+.admin-workspace .andon-lamp {
+  display:grid;
+  gap:.35rem;
+  align-content:start;
+  padding:.9rem 1rem;
+  background:var(--panel);
+  border:1px solid var(--line);
+  border-top:4px solid var(--ok);
+  border-radius:8px;
+  min-width:0;
+}
+.admin-workspace .andon-lamp.level-ok { border-top-color:var(--ok); }
+.admin-workspace .andon-lamp.level-watch { border-top-color:var(--warn); background:var(--warn-bg); }
+.admin-workspace .andon-lamp.level-action { border-top-color:var(--alert); background:var(--alert-bg); }
+.admin-workspace .andon-lamp.level-unknown { border-top-color:var(--unknown); border-top-style:dashed; }
+.admin-workspace .andon-lamp-head {
+  display:flex;
+  justify-content:space-between;
+  align-items:baseline;
+  gap:.5rem;
+}
+.admin-workspace .andon-lamp-title {
+  font-size:.78rem;
+  font-weight:700;
+  text-transform:uppercase;
+  letter-spacing:.08em;
+  color:var(--muted);
+}
+.admin-workspace .andon-lamp-value {
+  font-size:1.45rem;
+  font-weight:700;
+  font-variant-numeric:tabular-nums;
+  line-height:1.2;
+}
+.admin-workspace .andon-lamp-target {
+  font-size:.78rem;
+  color:var(--muted);
+  margin:0;
+}
+.admin-workspace .andon-lamp-link {
+  font-size:.82rem;
+  font-weight:600;
+  margin-top:.15rem;
+}
+
+/* Status chips */
+.admin-workspace .andon-chip {
+  display:inline-block;
+  padding:.12rem .48rem;
+  border-radius:4px;
+  font-size:.72rem;
+  font-weight:700;
+  letter-spacing:.04em;
+  text-transform:uppercase;
+  white-space:nowrap;
+  border:1px solid currentColor;
+}
+.admin-workspace .andon-chip.level-ok { color:var(--ok); background:var(--ok-bg); }
+.admin-workspace .andon-chip.level-watch { color:var(--warn); background:var(--warn-bg); }
+.admin-workspace .andon-chip.level-action { color:var(--alert); background:var(--alert-bg); }
+.admin-workspace .andon-chip.level-unknown { color:var(--unknown); background:var(--unknown-bg); border-style:dashed; }
+
+/* Stop-the-line exception board */
+.admin-workspace .andon-board {
+  margin:1.25rem 0;
+  padding:1.1rem 1.25rem;
+  background:var(--panel);
+  border:1px solid var(--line);
+  border-left:5px solid var(--ok);
+  border-radius:10px;
+}
+.admin-workspace .andon-board.level-ok { border-left-color:var(--ok); }
+.admin-workspace .andon-board.level-watch { border-left-color:var(--warn); }
+.admin-workspace .andon-board.level-action { border-left-color:var(--alert); }
+.admin-workspace .andon-board.level-unknown { border-left-color:var(--unknown); border-left-style:dashed; }
+.admin-workspace .andon-board-head {
+  display:flex;
+  justify-content:space-between;
+  align-items:baseline;
+  flex-wrap:wrap;
+  gap:.6rem;
+  margin-bottom:.6rem;
+}
+.admin-workspace .andon-board-head h2 { margin:0; }
+
+/* Window / filter bar */
+.admin-workspace .window-bar {
+  display:flex;
+  flex-wrap:wrap;
+  align-items:center;
+  gap:.5rem;
+  margin:.9rem 0 1.25rem;
+}
+.admin-workspace .window-pill {
+  display:inline-block;
+  padding:.35rem .75rem;
+  border:1px solid var(--line);
+  border-radius:6px;
+  background:var(--panel);
+  font-size:.82rem;
+  font-weight:600;
+  text-decoration:none;
+}
+.admin-workspace .window-pill[aria-current="page"] {
+  border-color:var(--accent);
+  box-shadow:inset 0 0 0 1px var(--accent);
+}
+
+/* Assembly-line value stream (Kanban / Funnel stations) */
+.admin-workspace .flow-line {
+  display:flex;
+  align-items:stretch;
+  gap:.5rem;
+  margin:1rem 0 1.4rem;
+  overflow-x:auto;
+  padding-bottom:.25rem;
+}
+.admin-workspace .flow-stage {
+  flex:1 1 150px;
+  min-width:140px;
+  padding:.85rem .95rem;
+  background:var(--panel);
+  border:1px solid var(--line);
+  border-top:3px solid var(--line);
+  border-radius:8px;
+  display:grid;
+  gap:.25rem;
+  align-content:start;
+}
+.admin-workspace .flow-stage.level-ok { border-top-color:var(--ok); }
+.admin-workspace .flow-stage.level-watch { border-top-color:var(--warn); }
+.admin-workspace .flow-stage.level-action { border-top-color:var(--alert); }
+.admin-workspace .flow-stage-label {
+  font-size:.76rem;
+  font-weight:700;
+  color:var(--muted);
+  text-transform:uppercase;
+  letter-spacing:.06em;
+}
+.admin-workspace .flow-stage-count {
+  font-size:1.5rem;
+  font-weight:700;
+  font-variant-numeric:tabular-nums;
+  line-height:1.15;
+}
+.admin-workspace .flow-stage-meta {
+  font-size:.78rem;
+  color:var(--muted);
+  font-variant-numeric:tabular-nums;
+}
+.admin-workspace .flow-exit {
+  margin-top:.35rem;
+  padding-top:.35rem;
+  border-top:1px dashed var(--line);
+  font-size:.76rem;
+  color:var(--warn);
+  font-weight:600;
+}
+.admin-workspace .flow-exit.level-action { color:var(--alert); }
+.admin-workspace .flow-arrow {
+  align-self:center;
+  font-size:1.25rem;
+  color:var(--muted);
+  flex:0 0 auto;
+  user-select:none;
+}
+
+/* Segmented proportional bars & Pareto meters */
+.admin-workspace .meter-track {
+  display:flex;
+  height:.65rem;
+  width:100%;
+  background:var(--unknown-bg);
+  border:1px solid var(--line);
+  border-radius:4px;
+  overflow:hidden;
+  margin:.35rem 0;
+}
+.admin-workspace .meter-seg { height:100%; min-width:0; }
+.admin-workspace .meter-seg.seg-ok { background:var(--ok); }
+.admin-workspace .meter-seg.seg-warn { background:var(--warn); }
+.admin-workspace .meter-seg.seg-alert { background:var(--alert); }
+.admin-workspace .meter-seg.seg-muted { background:var(--unknown); }
+.admin-workspace .meter-seg.seg-over { background:var(--seg-over); }
+.admin-workspace .meter-seg.seg-par { background:var(--seg-par); }
+.admin-workspace .meter-seg.seg-under { background:var(--seg-under); }
+
+.admin-workspace .pareto-cell {
+  display:grid;
+  grid-template-columns:minmax(56px,auto) minmax(70px,1fr);
+  gap:.6rem;
+  align-items:center;
+  font-variant-numeric:tabular-nums;
+}
+.admin-workspace .pareto-track {
+  height:.5rem;
+  background:var(--unknown-bg);
+  border-radius:3px;
+  overflow:hidden;
+}
+.admin-workspace .pareto-fill {
+  height:100%;
+  background:var(--warn);
+}
+.admin-workspace .pareto-fill.level-action { background:var(--alert); }
+.admin-workspace .pareto-fill.level-ok { background:var(--ok); }
+
+.admin-workspace .num { font-variant-numeric:tabular-nums; white-space:nowrap; }
+.admin-workspace .split-grid {
+  display:grid;
+  grid-template-columns:repeat(auto-fit,minmax(min(420px,100%),1fr));
+  gap:1.25rem;
+  margin:1rem 0;
+}
+.admin-workspace .panel-card {
+  padding:1.1rem 1.2rem;
+  background:var(--panel);
+  border:1px solid var(--line);
+  border-radius:10px;
+  min-width:0;
+}
+.admin-workspace .panel-card h2,.admin-workspace .panel-card h3 { margin-top:0; }
+
+@media(max-width:700px) {
+  .admin-workspace .flow-line { flex-direction:column; }
+  .admin-workspace .flow-arrow { transform:rotate(90deg); }
+}

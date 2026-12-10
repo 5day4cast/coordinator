@@ -268,17 +268,158 @@ fn next(
     )
 }
 
+fn factory_floor_andon(
+    competitions: &[Competition],
+    now: OffsetDateTime,
+    owed: Option<&[crate::domain::OwedWinner]>,
+    payout_progress: Option<&std::collections::HashMap<Uuid, OperatorPayoutProgress>>,
+    payments: Option<&crate::domain::admin_payments::PaymentsAndonSummary>,
+) -> Markup {
+    use crate::templates::{
+        admin::andon::{andon_strip, AndonLamp, AndonLevel},
+        format::{sats, thousands},
+    };
+
+    let payments_lamp = match payments {
+        Some(summary) => {
+            let level = if summary.arkade_unavailable || summary.action_exceptions > 0 {
+                AndonLevel::Action
+            } else if summary.watch_exceptions > 0 {
+                AndonLevel::Watch
+            } else {
+                AndonLevel::Ok
+            };
+            let value = if summary.arkade_unavailable {
+                "Arkade paused".into()
+            } else if summary.action_exceptions > 0 {
+                format!("{} need action", summary.action_exceptions)
+            } else if summary.watch_exceptions > 0 {
+                format!("{} to watch", summary.watch_exceptions)
+            } else {
+                format!("{} paid (24h)", thousands(summary.paid_24h))
+            };
+            AndonLamp {
+                title: "Payments & Refunds".into(),
+                level,
+                status_text: None,
+                value,
+                detail: format!(
+                    "{} expired (24h) · {} active refunds · {} errors",
+                    thousands(summary.expired_24h),
+                    thousands(summary.active_refunds),
+                    thousands(summary.refund_errors)
+                ),
+                target: Some("0 stuck payments or refund errors".into()),
+                link: Some(("Payments board".into(), "/admin/payments".into())),
+            }
+        }
+        None => AndonLamp {
+            title: "Payments & Refunds".into(),
+            level: AndonLevel::Unknown,
+            status_text: None,
+            value: "Unknown".into(),
+            detail: "Payment records could not be read.".into(),
+            target: Some("0 stuck payments or refund errors".into()),
+            link: Some(("Payments board".into(), "/admin/payments".into())),
+        },
+    };
+
+    let payouts_lamp = match (owed, payout_progress) {
+        (Some(owed), Some(progress)) => {
+            let still_owed: Vec<_> = owed.iter().filter(|w| w.is_owed()).collect();
+            let owed_sats: u64 = still_owed.iter().map(|w| w.amount_sats).sum();
+            let unpaid_finished = competitions
+                .iter()
+                .filter(|c| {
+                    finished(c, now)
+                        && c.kind != CompetitionKind::Queued
+                        && progress.get(&c.id).is_some_and(|p| !p.all_paid())
+                })
+                .count();
+            let level = if !still_owed.is_empty() {
+                AndonLevel::Action
+            } else if unpaid_finished > 0 {
+                AndonLevel::Watch
+            } else {
+                AndonLevel::Ok
+            };
+            AndonLamp {
+                title: "Payouts & Winners".into(),
+                level,
+                status_text: None,
+                value: if !still_owed.is_empty() {
+                    format!("{} owed ({})", still_owed.len(), sats(owed_sats))
+                } else if unpaid_finished > 0 {
+                    format!("{unpaid_finished} awaiting LN")
+                } else {
+                    "All covered".into()
+                },
+                detail: format!(
+                    "{} finished games with incomplete LN payout coverage",
+                    unpaid_finished
+                ),
+                target: Some("0 owed winners".into()),
+                link: Some((
+                    "Review queue".into(),
+                    "/admin/operations?show=attention".into(),
+                )),
+            }
+        }
+        _ => AndonLamp {
+            title: "Payouts & Winners".into(),
+            level: AndonLevel::Unknown,
+            status_text: None,
+            value: "Unknown".into(),
+            detail: "Payout coverage could not be verified.".into(),
+            target: Some("0 owed winners".into()),
+            link: Some(("Trace funds".into(), "/admin/funds".into())),
+        },
+    };
+
+    let late_count = competitions
+        .iter()
+        .filter(|c| late_results::is_late(c, now))
+        .count();
+    let oracle_lamp = AndonLamp {
+        title: "Oracle Settlement".into(),
+        level: if late_count > 0 {
+            AndonLevel::Action
+        } else {
+            AndonLevel::Ok
+        },
+        status_text: None,
+        value: if late_count > 0 {
+            format!("{late_count} late")
+        } else {
+            "On schedule".into()
+        },
+        detail: if late_count > 0 {
+            "Funded competitions past signing time without an attestation.".into()
+        } else {
+            "No funded competition is overdue for oracle signing.".into()
+        },
+        target: Some("0 results past signing".into()),
+        link: Some((
+            "Oracle checks".into(),
+            "/admin/services#late-results".into(),
+        )),
+    };
+
+    andon_strip("Floor status", &[payments_lamp, payouts_lamp, oracle_lamp])
+}
+
 pub async fn operations_page(
     State(state): State<Arc<AppState>>,
     Extension(csrf): Extension<AdminCsrf>,
     Query(filter): Query<QueueFilter>,
     headers: HeaderMap,
 ) -> Html<String> {
-    let (competitions, refunds, monitoring, owed) = tokio::join!(
+    let (competitions, refunds, monitoring, owed, payments_summary) = tokio::join!(
         state.coordinator.list_competitions(),
         state.coordinator.refund_progress(None),
         state.admin_monitoring.read(),
-        state.coordinator.owed_winners(false)
+        state.coordinator.owed_winners(false),
+        state.coordinator.admin_payments_andon_summary()
     );
     let content = match (competitions, refunds) {
         (Ok(mut competitions), Ok(refunds)) => {
@@ -287,6 +428,13 @@ pub async fn operations_page(
                 .coordinator
                 .operator_payout_progress(&competitions)
                 .await;
+            let floor_andon = factory_floor_andon(
+                &competitions,
+                now,
+                owed.as_deref().ok(),
+                payout_progress.as_ref().ok(),
+                payments_summary.as_ref().ok(),
+            );
             sort_competitions(&mut competitions, filter.sort);
             let search = filter.q.trim().to_lowercase();
             let rows: Vec<_> = competitions
@@ -316,6 +464,7 @@ pub async fn operations_page(
                 main.admin-workspace {
                     p.eyebrow { "Operator desk" } h1 { "Competition operations" }
                     p { "Follow the next step, inspect the money, and distinguish expected waiting from a competition that needs review." }
+                    (floor_andon)
                     (state.admin_monitoring.render(&monitoring))
                     @match &owed {
                         Ok(owed) => (crate::templates::admin::owed_winners::owed_winners_notice(owed)),

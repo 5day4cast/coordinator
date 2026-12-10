@@ -54,6 +54,7 @@ pub fn admin_base(config: &AdminPageConfig, content: Markup) -> Markup {
                 nav.admin-nav aria-label="Administration" {
                     strong { "5day4cast / Admin" }
                     a href="/admin/operations" aria-current=[config.title.starts_with("Competition").then_some("page")] { "Operations" }
+                    a href="/admin/payments" aria-current=[config.title.starts_with("Payments").then_some("page")] { "Payments" }
                     a href="/admin/funds" aria-current=[config.title.starts_with("Funds").then_some("page")] { "Find customer funds" }
                     a href="/admin/competition" aria-current=[config.title.starts_with("Weather").then_some("page")] { "Discover games" }
                     a href="/admin/wallet" aria-current=[config.title.starts_with("Node").then_some("page")] { "Node & wallets" }

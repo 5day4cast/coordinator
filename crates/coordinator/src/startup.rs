@@ -1443,6 +1443,7 @@ pub fn admin_app(app_state: Arc<AppState>, access: Arc<AdminAccess>, network: Ne
         .route("/competition", get(admin_competition_fragment))
         .route("/competition/map", get(admin_competition_map))
         .route("/operations", get(crate::api::routes::operations_page))
+        .route("/payments", get(crate::api::routes::payments_page_handler))
         .route("/keymeld", get(crate::api::routes::keymeld_page))
         .route("/services", get(crate::api::routes::services_page))
         .route(
@@ -1801,6 +1802,7 @@ mod startup_tests {
     /// Every operator route, including the sign-in form, as (method, path).
     const OPERATOR_ROUTES: &[(&str, &str)] = &[
         ("GET", "/admin/funds"),
+        ("GET", "/admin/payments"),
         (
             "GET",
             "/admin/funds/tickets/00000000-0000-0000-0000-000000000001",
@@ -3207,6 +3209,24 @@ mod startup_tests {
         )
         .await;
         assert!(body.contains("Visitor logs are not configured."), "{body}");
+        test.stop().await;
+    }
+
+    #[tokio::test]
+    async fn admin_payments_board_renders_with_operator_auth() {
+        let test = TestState::start().await;
+        let admin = test.admin(token_access(), Network::Regtest);
+        let bearer = [("authorization", BEARER)];
+        let (status, _, body) = send(&admin, request("GET", "/admin/payments", &bearer, "")).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert!(body.contains("Payments &amp; refunds"), "{body}");
+        assert!(body.contains("Stop-the-line exceptions"), "{body}");
+        assert!(body.contains("All clear"), "{body}");
+
+        let (status, _, ops) = send(&admin, request("GET", "/admin/operations", &bearer, "")).await;
+        assert_eq!(status, StatusCode::OK, "{ops}");
+        assert!(ops.contains("/admin/payments"), "{ops}");
+        assert!(ops.contains("Floor status"), "{ops}");
         test.stop().await;
     }
 

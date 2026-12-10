@@ -126,6 +126,7 @@ fn main() -> anyhow::Result<()> {
 
     funds_preview(&out, &tx)?;
     wallet_preview(&out)?;
+    payments_preview(&out)?;
     Ok(())
 }
 
@@ -554,5 +555,152 @@ fn wallet_preview(out: &std::path::Path) -> anyhow::Result<()> {
         let page = admin_base(&AdminPageConfig { title: "Node & wallets preview", api_base:"", oracle_base:"", explorer_url:"", network:"signet", csrf_token:None }, maud::html! { p.notice { "Synthetic layout preview · balances are examples" } (wallet_page("signet", &data)) }).into_string();
         std::fs::write(out.join(format!("{name}.html")), page)?;
     }
+    Ok(())
+}
+
+fn payments_preview(out: &std::path::Path) -> anyhow::Result<()> {
+    use coordinator::{
+        domain::admin_payments::{
+            ErrorBucket, LatencySummary, PaymentException, PaymentExceptionKind, PaymentFunnel,
+            PaymentsReport, PaymentsWindow, RefundActivityRow, RefundPipeline,
+        },
+        templates::admin::payments::payments_page,
+    };
+    let now = time::OffsetDateTime::now_utc();
+    let report = PaymentsReport {
+        window: PaymentsWindow::Week,
+        generated_at: now,
+        arkade_unavailable: false,
+        funnel: PaymentFunnel {
+            reserved: 120,
+            active_reserved: 3,
+            expired_unpaid: 21,
+            paid: 96,
+            escrow_funded: 95,
+            entry_used: 94,
+            settled: 95,
+            hold_released: 1,
+            total_paid_sats: 480_000,
+            reserved_to_paid: LatencySummary {
+                count: 96,
+                p50_secs: Some(34),
+                p95_secs: Some(182),
+                max_secs: Some(410),
+            },
+            paid_to_funded: LatencySummary {
+                count: 95,
+                p50_secs: Some(4),
+                p95_secs: Some(19),
+                max_secs: Some(61),
+            },
+        },
+        refunds: RefundPipeline {
+            timelocked: 4,
+            timelocked_sats: 21_200,
+            earliest_opens_at: Some(now + time::Duration::hours(3)),
+            ready_unstarted: 1,
+            ready_unstarted_sats: 5_300,
+            minted: 1,
+            submitting: 0,
+            submitted: 1,
+            in_progress_sats: 10_600,
+            ln_hold_waiting: 0,
+            active_errors: 1,
+            missing_registration: 0,
+            reminted_active: 1,
+            paid_in_window: 2,
+            settled_in_window: 14,
+            ln_released_in_window: 3,
+            written_off_in_window: 0,
+            written_off_total: 1,
+            written_off_sats: 5_000,
+            refunded_sats_in_window: 84_420,
+            refund_fees_sats_in_window: 380,
+            time_to_refund: LatencySummary {
+                count: 16,
+                p50_secs: Some(48),
+                p95_secs: Some(320),
+                max_secs: Some(900),
+            },
+        },
+        exceptions: vec![
+            PaymentException {
+                kind: PaymentExceptionKind::RefundError,
+                is_action: true,
+                ticket_id: uuid::Uuid::from_u128(9001).to_string(),
+                competition_id: uuid::Uuid::from_u128(100).to_string(),
+                locations: "KDEN · KSEA".into(),
+                sats: Some(5_300),
+                age_secs: 2_700,
+                stage: "Refund minted (2 recovery remints)".into(),
+                detail: "lightning address provider returned 503".into(),
+            },
+            PaymentException {
+                kind: PaymentExceptionKind::PaidWithoutEntry,
+                is_action: true,
+                ticket_id: uuid::Uuid::from_u128(9002).to_string(),
+                competition_id: uuid::Uuid::from_u128(100).to_string(),
+                locations: "KDEN · KSEA".into(),
+                sats: Some(5_300),
+                age_secs: 720,
+                stage: "Escrow funded · no entry".into(),
+                detail: "Player paid but entry submission did not finish.".into(),
+            },
+        ],
+        error_pareto: vec![
+            ErrorBucket {
+                reason: "lightning address provider returned 503".into(),
+                count: 4,
+                share_pct: 80.0,
+            },
+            ErrorBucket {
+                reason: "the escrow's VTXO expired on Arkade".into(),
+                count: 1,
+                share_pct: 20.0,
+            },
+        ],
+        recent_refunds: vec![
+            RefundActivityRow {
+                ticket_id: uuid::Uuid::from_u128(9001).to_string(),
+                competition_id: uuid::Uuid::from_u128(100).to_string(),
+                locations: "KDEN · KSEA".into(),
+                state: "minted".into(),
+                escrow_sats: Some(5_300),
+                fee_sats: 25,
+                recovery_remints: 2,
+                error: Some("lightning address provider returned 503".into()),
+                duration_secs: 2_700,
+                updated_at: now - time::Duration::minutes(45),
+            },
+            RefundActivityRow {
+                ticket_id: uuid::Uuid::from_u128(9003).to_string(),
+                competition_id: uuid::Uuid::from_u128(101).to_string(),
+                locations: "KJFK · KBOS".into(),
+                state: "settled".into(),
+                escrow_sats: Some(5_300),
+                fee_sats: 22,
+                recovery_remints: 0,
+                error: None,
+                duration_secs: 52,
+                updated_at: now - time::Duration::minutes(12),
+            },
+        ],
+    };
+    let page = admin_base(
+        &AdminPageConfig {
+            title: "Payments & refunds preview",
+            api_base: "",
+            oracle_base: "",
+            explorer_url: "",
+            network: "signet",
+            csrf_token: None,
+        },
+        maud::html! {
+            p.notice { "Synthetic layout preview · no real payments or refunds" }
+            (payments_page(&report))
+        },
+    )
+    .into_string();
+    std::fs::write(out.join("payments-andon.html"), page)?;
     Ok(())
 }
