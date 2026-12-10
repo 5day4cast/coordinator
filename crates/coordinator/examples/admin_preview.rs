@@ -127,6 +127,7 @@ fn main() -> anyhow::Result<()> {
     funds_preview(&out, &tx)?;
     wallet_preview(&out)?;
     payments_preview(&out)?;
+    scorecard_preview(&out)?;
     Ok(())
 }
 
@@ -702,5 +703,174 @@ fn payments_preview(out: &std::path::Path) -> anyhow::Result<()> {
     )
     .into_string();
     std::fs::write(out.join("payments-andon.html"), page)?;
+    Ok(())
+}
+
+fn scorecard_preview(out: &std::path::Path) -> anyhow::Result<()> {
+    use coordinator::{
+        domain::{
+            admin_scorecard::{
+                CompetitionScoreRow, FailureBucket, OracleIssue, OracleIssueKind, OracleVerdict,
+                PayoutIssue, PayoutIssueKind, ScorecardReport, ScorecardTotals, ScorecardWindow,
+                StationReliabilityRow,
+            },
+            oracle_snapshots::ReadingRevision,
+            OperatorPayoutProgress,
+        },
+        templates::admin::scorecard::scorecard_page,
+    };
+    use std::collections::BTreeMap;
+    let now = time::OffsetDateTime::now_utc();
+    let report = ScorecardReport {
+        window: ScorecardWindow::Month,
+        generated_at: now,
+        totals: ScorecardTotals {
+            finished_competitions: 14,
+            clean_success_competitions: 12,
+            failed_or_expired_competitions: 1,
+            active_payout_holds: 1,
+            unpaid_owed_winners: 1,
+            unpaid_owed_sats: 14_550,
+            failing_or_retrying_payouts: 2,
+            late_oracle_competitions: 1,
+            expired_unsigned_in_window: 1,
+            revised_oracle_in_window: 1,
+            previously_blocked_in_window: 2,
+            snapshots_synced: 13,
+            settled_total: 14,
+        },
+        payout_issues: vec![
+            PayoutIssue {
+                kind: PayoutIssueKind::PayoutHold,
+                is_action: true,
+                competition_id: uuid::Uuid::from_u128(100).to_string(),
+                locations: "KDEN · KSEA".into(),
+                entry_id: uuid::Uuid::from_u128(201).to_string(),
+                amount_sats: Some(14_550),
+                attempts: 0,
+                age_secs: 3_900,
+                detail: "LND reported unrecorded payment after restore".into(),
+                target_href: format!("/admin/funds?q={}", uuid::Uuid::from_u128(201)),
+            },
+            PayoutIssue {
+                kind: PayoutIssueKind::JobRetrying,
+                is_action: false,
+                competition_id: uuid::Uuid::from_u128(101).to_string(),
+                locations: "KJFK · KBOS".into(),
+                entry_id: uuid::Uuid::from_u128(202).to_string(),
+                amount_sats: Some(9_700),
+                attempts: 2,
+                age_secs: 720,
+                detail: "LNURL callback timed out".into(),
+                target_href: format!("/admin/funds?q={}", uuid::Uuid::from_u128(202)),
+            },
+        ],
+        payout_error_pareto: vec![
+            FailureBucket {
+                reason: "LNURL callback timed out".into(),
+                count: 2,
+                share_pct: 66.7,
+            },
+            FailureBucket {
+                reason: "LND reported unrecorded payment after restore".into(),
+                count: 1,
+                share_pct: 33.3,
+            },
+        ],
+        oracle_issues: vec![
+            OracleIssue {
+                kind: OracleIssueKind::LateBlocked,
+                is_action: true,
+                competition_id: uuid::Uuid::from_u128(102).to_string(),
+                locations: "PAGK · PAMD".into(),
+                signing_date: now - time::Duration::hours(2),
+                block_code: Some("incomplete_readings".into()),
+                detail: "verified baseline and observation required".into(),
+                incomplete_labels: vec!["PAGK wind_speed (no forecast)".into()],
+            },
+            OracleIssue {
+                kind: OracleIssueKind::RevisedBeforeSigning,
+                is_action: false,
+                competition_id: uuid::Uuid::from_u128(100).to_string(),
+                locations: "KDEN · KSEA".into(),
+                signing_date: now - time::Duration::days(1),
+                block_code: Some("data_quality".into()),
+                detail: "1 post-window reading revisions · 1 pre-sign blocks".into(),
+                incomplete_labels: vec![],
+            },
+        ],
+        competitions: vec![CompetitionScoreRow {
+            competition_id: uuid::Uuid::from_u128(100),
+            locations: "KDEN · KSEA".into(),
+            created_at: now - time::Duration::days(2),
+            kind: "single",
+            contract_label: "Completed",
+            contract_is_ok: true,
+            contract_is_action: false,
+            paid_entries: 4,
+            allowed_entries: 4,
+            retained_errors: 0,
+            oracle_verdict: OracleVerdict::Revised,
+            oracle_note: "1 post-window reading revisions · 1 pre-sign blocks".into(),
+            signing_delay_secs: Some(940),
+            block_count: 1,
+            revisions: vec![ReadingRevision {
+                station: "KDEN".into(),
+                metric: "temp_high".into(),
+                prev_baseline: Some(71.0),
+                new_baseline: Some(71.0),
+                prev_observed: Some(74.0),
+                new_observed: Some(75.5),
+                recorded_at: now.unix_timestamp(),
+            }],
+            incomplete_pairs: vec![],
+            payout_progress: Some(OperatorPayoutProgress {
+                paid: 1,
+                expected: 2,
+            }),
+            payout_issues_count: 1,
+            refund_progress: None,
+        }],
+        stations: vec![
+            StationReliabilityRow {
+                station_id: "PAGK".into(),
+                city_name: Some("Gulkana, AK".into()),
+                competitions_run: 3,
+                clean_attested: 1,
+                delayed_or_blocked: 1,
+                revised_readings: 0,
+                expired_unsigned: 1,
+                incomplete_by_metric: BTreeMap::from([("wind_speed".into(), 2)]),
+                issue_rate_pct: 66.7,
+            },
+            StationReliabilityRow {
+                station_id: "KDEN".into(),
+                city_name: Some("Denver, CO".into()),
+                competitions_run: 8,
+                clean_attested: 7,
+                delayed_or_blocked: 0,
+                revised_readings: 1,
+                expired_unsigned: 0,
+                incomplete_by_metric: BTreeMap::new(),
+                issue_rate_pct: 12.5,
+            },
+        ],
+    };
+    let page = admin_base(
+        &AdminPageConfig {
+            title: "Scorecard preview",
+            api_base: "",
+            oracle_base: "",
+            explorer_url: "",
+            network: "signet",
+            csrf_token: None,
+        },
+        maud::html! {
+            p.notice { "Synthetic layout preview · no real competitions or payouts" }
+            (scorecard_page(&report))
+        },
+    )
+    .into_string();
+    std::fs::write(out.join("scorecard-andon.html"), page)?;
     Ok(())
 }

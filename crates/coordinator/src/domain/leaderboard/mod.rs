@@ -254,10 +254,11 @@ impl Leaderboards {
         users: Arc<UserInfo>,
         oracle_url: &str,
     ) -> anyhow::Result<Self> {
+        let weather = WeatherCache::with_coordinator(oracle_url, Arc::clone(&coordinator))?;
         Ok(Self {
             coordinator,
             users,
-            weather: WeatherCache::new(oracle_url)?,
+            weather,
         })
     }
 
@@ -394,10 +395,12 @@ impl Leaderboards {
             }
         };
         let now = OffsetDateTime::now_utc();
+        let mut by_id: HashMap<Uuid, &Competition> = HashMap::with_capacity(competitions.len());
         let mut forms_unavailable = 0;
-        for competition in competitions {
+        for competition in &competitions {
+            by_id.insert(competition.id, competition);
             // Upcoming ones too: the entry form shows their forecasts.
-            let phase = Phase::of(&competition, now);
+            let phase = Phase::of(competition, now);
             let current = match phase {
                 Phase::Upcoming | Phase::Live => true,
                 // Scored too, so the attested result reaches the cache without a page asking.
@@ -410,17 +413,29 @@ impl Leaderboards {
             if !current {
                 continue;
             }
-            if phase == Phase::Upcoming && takes_entries(&competition) {
+            if phase == Phase::Upcoming && takes_entries(competition) {
                 // A zero wait reads what is cached, and starts the refresh that is due.
-                let weather = self.weather(&competition, Duration::ZERO).await;
-                if entry_form_unavailable(&competition, &weather) == Some(true) {
+                let weather = self.weather(competition, Duration::ZERO).await;
+                if entry_form_unavailable(competition, &weather) == Some(true) {
                     forms_unavailable += 1;
                 }
             } else {
-                self.warm(&competition);
+                self.warm(competition);
             }
         }
         crate::metrics::ENTRY_FORM_UNAVAILABLE.set(forms_unavailable);
+        // Gradually backfill local oracle snapshots for older settled/expired competitions.
+        if let Ok(missing) = self
+            .coordinator
+            .competitions_needing_oracle_snapshot(4)
+            .await
+        {
+            for id in missing {
+                if let Some(competition) = by_id.get(&id) {
+                    self.warm(competition);
+                }
+            }
+        }
     }
 }
 
@@ -462,6 +477,7 @@ pub fn entry_form_unavailable(
 /// The oracle's weather for each competition, and its stations, refreshed in the background.
 struct WeatherCache {
     oracle: OracleWeather,
+    coordinator: Option<Arc<Coordinator>>,
     weather: Arc<RefreshCache<Uuid, CompetitionWeather>>,
     stations: Arc<RefreshCache<(), Vec<Station>>>,
     /// Oracle weather requests in flight at once.
@@ -472,9 +488,21 @@ type WeatherFetch =
     std::pin::Pin<Box<dyn std::future::Future<Output = anyhow::Result<CompetitionWeather>> + Send>>;
 
 impl WeatherCache {
+    #[cfg(test)]
     fn new(oracle_url: &str) -> anyhow::Result<Self> {
         Ok(Self {
             oracle: OracleWeather::new(oracle_url)?,
+            coordinator: None,
+            weather: Arc::new(RefreshCache::new()),
+            stations: Arc::new(RefreshCache::new()),
+            oracle_requests: Arc::new(Semaphore::new(ORACLE_REQUESTS)),
+        })
+    }
+
+    fn with_coordinator(oracle_url: &str, coordinator: Arc<Coordinator>) -> anyhow::Result<Self> {
+        Ok(Self {
+            oracle: OracleWeather::new(oracle_url)?,
+            coordinator: Some(coordinator),
             weather: Arc::new(RefreshCache::new()),
             stations: Arc::new(RefreshCache::new()),
             oracle_requests: Arc::new(Semaphore::new(ORACLE_REQUESTS)),
@@ -540,10 +568,18 @@ impl WeatherCache {
             _ => LIVE_TTL,
         };
         let oracle = self.oracle.clone();
+        let coordinator = self.coordinator.clone();
         let requests = Arc::clone(&self.oracle_requests);
         let cache = Arc::clone(&self.weather);
         let id = competition.id;
+        let signing_date = competition.event_submission.signing_date;
         let stations = competition.event_submission.locations.clone();
+        let metrics: Vec<&'static str> = competition
+            .event_submission
+            .metrics()
+            .into_iter()
+            .map(Metric::id)
+            .collect();
         let fetch = move || -> WeatherFetch {
             Box::pin(async move {
                 // The oracle answers these from DuckDB; leave it room for its own pages.
@@ -567,6 +603,22 @@ impl WeatherCache {
                 };
                 let (event, observations) = tokio::join!(oracle.event_readings(id), observed);
                 let event = event?;
+                if let Some(coordinator) = &coordinator {
+                    if let Err(err) = coordinator
+                        .record_oracle_snapshot(
+                            id,
+                            signing_date,
+                            end,
+                            stations.clone(),
+                            metrics.clone(),
+                            event.clone(),
+                            now,
+                        )
+                        .await
+                    {
+                        warn!("Oracle snapshot for competition {id}: {err}");
+                    }
+                }
                 let cached = cache.peek(&id);
                 // A successful event read must not erase more recent weather when only the
                 // observations endpoint fails. Its report time continues to expose its age.

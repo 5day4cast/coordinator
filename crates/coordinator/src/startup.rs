@@ -1444,6 +1444,10 @@ pub fn admin_app(app_state: Arc<AppState>, access: Arc<AdminAccess>, network: Ne
         .route("/competition/map", get(admin_competition_map))
         .route("/operations", get(crate::api::routes::operations_page))
         .route("/payments", get(crate::api::routes::payments_page_handler))
+        .route(
+            "/scorecard",
+            get(crate::api::routes::scorecard_page_handler),
+        )
         .route("/keymeld", get(crate::api::routes::keymeld_page))
         .route("/services", get(crate::api::routes::services_page))
         .route(
@@ -1803,6 +1807,7 @@ mod startup_tests {
     const OPERATOR_ROUTES: &[(&str, &str)] = &[
         ("GET", "/admin/funds"),
         ("GET", "/admin/payments"),
+        ("GET", "/admin/scorecard"),
         (
             "GET",
             "/admin/funds/tickets/00000000-0000-0000-0000-000000000001",
@@ -3226,7 +3231,14 @@ mod startup_tests {
         let (status, _, ops) = send(&admin, request("GET", "/admin/operations", &bearer, "")).await;
         assert_eq!(status, StatusCode::OK, "{ops}");
         assert!(ops.contains("/admin/payments"), "{ops}");
+        assert!(ops.contains("/admin/scorecard"), "{ops}");
         assert!(ops.contains("Floor status"), "{ops}");
+
+        let (status, _, sc) = send(&admin, request("GET", "/admin/scorecard", &bearer, "")).await;
+        assert_eq!(status, StatusCode::OK, "{sc}");
+        assert!(sc.contains("Competition scorecard"), "{sc}");
+        assert!(sc.contains("Payout issues (stop-the-line)"), "{sc}");
+        assert!(sc.contains("City &amp; station reliability Pareto"), "{sc}");
         test.stop().await;
     }
 

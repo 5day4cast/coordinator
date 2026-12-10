@@ -4,6 +4,7 @@ pub mod discovery;
 pub mod feedback;
 pub mod mainnet_signup;
 pub mod payments;
+pub mod scorecard;
 pub mod visitors;
 pub mod wallet;
 pub mod weather_map;

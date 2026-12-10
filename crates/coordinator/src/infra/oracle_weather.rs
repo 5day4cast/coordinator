@@ -22,7 +22,7 @@ use std::{
 use crate::api::request_context::ParentRequestId;
 use anyhow::Context;
 use log::warn;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use time::{
     format_description::well_known::Rfc3339, macros::format_description, Date, OffsetDateTime,
     UtcOffset,
@@ -39,7 +39,7 @@ pub struct OracleWeather {
 }
 
 /// The forecast and observed value of one metric at one station, as the oracle scores them.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Reading {
     pub target: String,
     pub metric: String,
@@ -49,7 +49,7 @@ pub struct Reading {
 
 /// A `lines` event's Par band for one station and metric, fixed when the oracle created the
 /// event: Par when the observed value minus the forecast is from `lower` to `upper`.
-#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct EventLine {
     pub target: String,
     pub metric: String,
@@ -58,7 +58,7 @@ pub struct EventLine {
 }
 
 /// Why the oracle could not settle an event at its last check of the data, in its own words.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SettlementBlock {
     /// The oracle's name for the reason: `incomplete_readings`.
     #[serde(default)]
