@@ -34,6 +34,8 @@ pub struct Cli {
 pub enum Command {
     /// Drive a running coordinator through its operator listener.
     Admin(crate::admin_cli::AdminArgs),
+    /// Mirror NOAA GOES satellite loops into an S3-compatible bucket and publish manifest.json.
+    SyncSatellite(crate::satellite_sync::SyncSatelliteArgs),
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, Default)]
@@ -1791,6 +1793,11 @@ pub struct UISettings {
     /// from its `url`. Each file is named for its date and description, which the monitor shows.
     #[serde(default)]
     pub loops: Option<MediaFolderSettings>,
+    /// Optional CDN-backed bucket of mirrored NOAA GOES loops (`manifest.json` + immutable
+    /// `v/<slug>/<hash>.mp4` files populated by `coordinator sync-satellite`). When unset or
+    /// still loading, pages fall back to `/satellite.mp4` and `/satellite/{sector}/{view}`.
+    #[serde(default)]
+    pub satellite: Option<MediaFolderSettings>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -1832,6 +1839,7 @@ impl Default for UISettings {
             profile_relays: Vec::new(),
             music: None,
             loops: None,
+            satellite: None,
         }
     }
 }
@@ -1845,6 +1853,9 @@ impl UISettings {
         }
         if let Some(loops) = &self.loops {
             loops.validate("ui_settings.loops")?;
+        }
+        if let Some(satellite) = &self.satellite {
+            satellite.validate("ui_settings.satellite")?;
         }
         if let Some(url) = &self.chat_relay_url {
             chat_relay_address(url)?;

@@ -4,8 +4,16 @@ use coordinator::{config::get_server_settings_with_cli, setup_logger, Applicatio
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     let mut cli = Cli::parse();
-    if let Some(Command::Admin(admin)) = cli.command.take() {
-        return coordinator::admin_cli::run(admin).await;
+    match cli.command.take() {
+        Some(Command::Admin(admin)) => return coordinator::admin_cli::run(admin).await,
+        Some(Command::SyncSatellite(args)) => {
+            setup_logger(
+                cli.level.clone().unwrap_or_else(|| String::from("info")),
+                vec![String::from("hyper")],
+            )?;
+            return coordinator::satellite_sync::run(args).await;
+        }
+        None => {}
     }
     let settings = get_server_settings_with_cli(cli.into())?;
     setup_logger(settings.level.clone(), vec![String::from("hyper")])?;

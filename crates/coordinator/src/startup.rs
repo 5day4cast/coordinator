@@ -43,6 +43,7 @@ use crate::{
         lnurl::{HttpsLnurlPay, LnurlPay},
         media_folder::{MediaFolder, AUDIO, VIDEO},
         oracle::{Oracle, OracleClient},
+        satellite_manifest::SatelliteManifest,
     },
     metrics::{metrics_app, Metrics, LN_INVOICE_SUBSCRIPTION_UP, LN_PAYMENT_SUBSCRIPTION_UP},
 };
@@ -98,7 +99,10 @@ use tower_governor::{
     governor::GovernorConfigBuilder, key_extractor::PeerIpKeyExtractor, GovernorLayer,
 };
 use tower_http::{
-    compression::CompressionLayer,
+    compression::{
+        predicate::{DefaultPredicate, Predicate},
+        CompressionLayer,
+    },
     cors::{AllowOrigin, CorsLayer},
 };
 type HttpServer = Serve<
@@ -354,6 +358,8 @@ pub struct AppState {
     pub music: Option<MediaFolder>,
     /// The satellite loops the Watch party's monitors play, when configured.
     pub loops: Option<MediaFolder>,
+    /// CDN-backed manifest of mirrored NOAA GOES loops, when configured (`ui_settings.satellite`).
+    pub satellite_manifest: Option<SatelliteManifest>,
     pub network: String,
     pub bitcoin: Arc<dyn Bitcoin>,
     pub coordinator: Arc<Coordinator>,
@@ -998,9 +1004,16 @@ pub async fn build_app(
         Some(loops) => Some(MediaFolder::new(Url::parse(&loops.url)?, VIDEO)),
         None => None,
     };
+    let satellite_manifest = match &config.ui_settings.satellite {
+        Some(satellite) => Some(SatelliteManifest::new(Url::parse(&satellite.url)?)),
+        None => None,
+    };
     // Starts the first listings, so the first pages have the files.
     for folder in [&music, &loops].into_iter().flatten() {
         folder.files();
+    }
+    if let Some(manifest) = &satellite_manifest {
+        manifest.warm();
     }
     crate::api::telemetry::set_enabled(config.telemetry.enabled);
     let app_state = AppState {
@@ -1021,6 +1034,7 @@ pub async fn build_app(
         profile_relays,
         music,
         loops,
+        satellite_manifest,
         oracle_url: config.coordinator_settings.oracle_url,
         keymeld_public_url: config
             .keymeld_settings
@@ -1336,16 +1350,24 @@ pub fn app(app_state: Arc<AppState>, api: &APISettings) -> Result<Router, anyhow
     .into_iter()
     .chain(app_state.profile_relays.iter().map(String::as_str))
     .collect();
-    let public_headers = Arc::new(PublicHeaders::new(
-        &connect,
-        &[satchel],
-        &[&app_state.music, &app_state.loops].map(|folder| {
-            folder
-                .as_ref()
-                .map(|folder| folder.folder())
-                .unwrap_or_default()
-        }),
-    ));
+    let media = [
+        app_state
+            .music
+            .as_ref()
+            .map(|folder| folder.folder())
+            .unwrap_or_default(),
+        app_state
+            .loops
+            .as_ref()
+            .map(|folder| folder.folder())
+            .unwrap_or_default(),
+        app_state
+            .satellite_manifest
+            .as_ref()
+            .map(|manifest| manifest.base_url())
+            .unwrap_or_default(),
+    ];
+    let public_headers = Arc::new(PublicHeaders::new(&connect, &[satchel], &media));
 
     let http_context = app_state.http_context.clone();
     Ok(Router::new()
@@ -1593,11 +1615,33 @@ fn static_files(state: &AppState) -> Router<Arc<AppState>> {
         )
 }
 
+/// Skip already-compressed media (`video/*`, `audio/*`) so full-file fetches from edge caches
+/// keep strong ETags and `Content-Length`, allowing Cloudflare to answer `206 Partial Content`.
+#[derive(Clone)]
+struct Compressible(DefaultPredicate);
+
+impl Predicate for Compressible {
+    fn should_compress<B>(&self, response: &axum::http::Response<B>) -> bool
+    where
+        B: axum::body::HttpBody,
+    {
+        let is_media = response
+            .headers()
+            .get(header::CONTENT_TYPE)
+            .and_then(|value| value.to_str().ok())
+            .is_some_and(|ct| {
+                let mime = ct.split(';').next().unwrap_or("").trim();
+                mime.starts_with("video/") || mime.starts_with("audio/")
+            });
+        !is_media && self.0.should_compress(response)
+    }
+}
+
 /// Gzip for browsers that accept it. The public listener compresses its static
 /// files; the operator listener compresses every response, pages included. Byte
-/// ranges, event streams and responses that already carry an encoding pass as they are.
-fn compression() -> CompressionLayer {
-    CompressionLayer::new()
+/// ranges, event streams, audio/video and responses that already carry an encoding pass as they are.
+fn compression() -> CompressionLayer<Compressible> {
+    CompressionLayer::new().compress_when(Compressible(DefaultPredicate::new()))
 }
 
 #[cfg(any(feature = "e2e-testing", debug_assertions))]

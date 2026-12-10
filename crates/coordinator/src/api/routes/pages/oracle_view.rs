@@ -6,9 +6,10 @@ use std::collections::{HashMap, HashSet};
 use crate::domain::leaderboard::{CompetitionWeather, Metric};
 use crate::infra::oracle::ScoringRules;
 use crate::infra::oracle_weather::Station;
+use crate::infra::satellite_manifest::SatelliteManifest;
 use crate::templates::{
     format::city_name,
-    fragments::entry_form::StationForecast,
+    fragments::entry_form::{SatelliteLoop, StationForecast},
     pages::watch::TuningCity,
     shared_map::{lat_lon_to_svg, StationPin},
 };
@@ -31,6 +32,7 @@ pub fn station_forecasts(
     rules: ScoringRules,
     weather: &CompetitionWeather,
     stations: &StationsById,
+    satellite_manifest: Option<&SatelliteManifest>,
 ) -> Vec<StationForecast> {
     locations
         .iter()
@@ -38,7 +40,19 @@ pub fn station_forecasts(
             station_id: station_id.clone(),
             station_name: station_name(stations, station_id),
             satellite_loop: stations.get(station_id).and_then(|station| {
-                crate::api::satellite::sector_loop(&station.state, station.longitude)
+                let sector = crate::api::satellite::sector_for(&station.state, station.longitude)?;
+                let mut view_urls = HashMap::new();
+                if let Some(manifest) = satellite_manifest {
+                    for &(view, ..) in crate::api::satellite::VIEWS {
+                        if let Some(url) = manifest.sector_view_url(sector, view) {
+                            view_urls.insert(view, url);
+                        }
+                    }
+                }
+                Some(SatelliteLoop {
+                    fallback_prefix: format!("/satellite/{sector}"),
+                    view_urls,
+                })
             }),
             forecasts: metrics
                 .iter()
