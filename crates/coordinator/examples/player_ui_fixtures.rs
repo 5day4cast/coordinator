@@ -433,6 +433,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         feedback: false,
         mainnet_signup: true,
         songs: &["https://songs.example/Song.mp3".to_owned()],
+        satellite_url: "/satellite.mp4",
     };
     for (name, content) in pages {
         let page = without_scripts(&base(&config, content).into_string());

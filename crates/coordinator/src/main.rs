@@ -7,10 +7,7 @@ async fn main() -> anyhow::Result<()> {
     match cli.command.take() {
         Some(Command::Admin(admin)) => return coordinator::admin_cli::run(admin).await,
         Some(Command::SyncSatellite(args)) => {
-            setup_logger(
-                cli.level.clone().unwrap_or_else(|| String::from("info")),
-                vec![String::from("hyper")],
-            )?;
+            setup_logger(cli.level.clone(), vec![String::from("hyper")])?;
             return coordinator::satellite_sync::run(args).await;
         }
         None => {}

@@ -85,9 +85,7 @@ pub struct SyncReport {
 }
 
 enum LoopOutcome {
-    Unchanged {
-        key: String,
-    },
+    Unchanged,
     SameContent {
         key: String,
         noaa_etag: Option<String>,
@@ -216,7 +214,7 @@ pub async fn sync_sources(
 
     for outcome in outcomes {
         match outcome {
-            LoopOutcome::Unchanged { .. } => {
+            LoopOutcome::Unchanged => {
                 report.unchanged += 1;
             }
             LoopOutcome::SameContent {
@@ -362,9 +360,7 @@ async fn sync_one_inner(
         .await
         .with_context(|| format!("requesting {url}"))?;
     if response.status() == StatusCode::NOT_MODIFIED {
-        return Ok(LoopOutcome::Unchanged {
-            key: source.key.clone(),
-        });
+        return Ok(LoopOutcome::Unchanged);
     }
     response
         .error_for_status_ref()
@@ -482,9 +478,10 @@ mod tests {
 
     #[tokio::test]
     async fn sync_uploads_versioned_mp4s_skips_304_rejects_html_and_prunes_retired() {
+        type MockNoaaFile = (StatusCode, &'static str, &'static str, Bytes);
         #[derive(Default)]
         struct NoaaState {
-            files: Mutex<HashMap<String, (StatusCode, &'static str, &'static str, Bytes)>>,
+            files: Mutex<HashMap<String, MockNoaaFile>>,
             requests: Mutex<usize>,
         }
         #[derive(Default)]

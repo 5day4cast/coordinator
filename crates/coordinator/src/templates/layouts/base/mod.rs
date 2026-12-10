@@ -1,6 +1,6 @@
 use maud::{html, Markup, DOCTYPE};
 
-use crate::api::{request_context, satellite::SATELLITE_PATH, telemetry};
+use crate::api::{request_context, telemetry};
 use crate::templates::{
     assets::{APP_JS, BULMA_CSS, HTMX_JS, LOGIN_WORKER_JS, STYLES_CSS},
     components::{
@@ -145,6 +145,7 @@ pub fn base(config: &PageConfig, content: Markup) -> Markup {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::api::satellite::SATELLITE_PATH;
 
     fn page() -> String {
         page_with(None)
