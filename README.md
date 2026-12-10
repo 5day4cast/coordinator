@@ -295,6 +295,35 @@ bucket:
 
 For Helm, set `config.ui.music.url`.
 
+### Satellite loops (CDN cache)
+
+By default, the coordinator fetches NOAA's GOES-19/GOES-18 loops on demand and serves
+them from `/satellite.mp4` and `/satellite/{sector}/{view}`. To offload video bandwidth
+to a CDN-backed S3-compatible bucket (such as Cloudflare R2, AWS S3, or Backblaze B2),
+run `coordinator sync-satellite` on a timer and point `ui_settings.satellite` at the
+bucket's public URL:
+
+```bash
+AWS_ACCESS_KEY_ID=... AWS_SECRET_ACCESS_KEY=... \
+  coordinator sync-satellite \
+    --endpoint https://<account>.r2.cloudflarestorage.com \
+    --bucket 5day4cast-satellite \
+    --region auto
+```
+
+```toml
+[ui_settings.satellite]
+# Public HTTPS origin serving manifest.json and v/<slug>/<hash>.mp4.
+url = "https://satellite.5day4cast.com"
+```
+
+`sync-satellite` reads `manifest.json` from the bucket, sends `If-None-Match` with each
+loop's last NOAA ETag so unchanged loops cost a `304 Not Modified`, uploads changed loops
+as immutable MP4s (`Cache-Control: public, max-age=31536000, immutable`), publishes the
+updated `manifest.json`, and deletes superseded objects after `--retain-hours` (default
+24). Pages fall back to the local `/satellite…` routes while unconfigured or if any loop
+is absent from the manifest.
+
 ### Sign-up proof of work
 
 Off by default. When enabled, every new account (username and password, or a

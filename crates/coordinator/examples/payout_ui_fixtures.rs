@@ -73,6 +73,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         feedback: false,
         mainnet_signup: true,
         songs: &[],
+        satellite_url: "/satellite.mp4",
     };
     for (name, rows, default_address) in [
         ("payouts", payouts.as_slice(), Some(address)),

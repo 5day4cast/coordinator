@@ -4,6 +4,7 @@ pub mod config;
 pub mod domain;
 pub mod infra;
 pub mod metrics;
+pub mod satellite_sync;
 pub mod startup;
 pub mod templates;
 

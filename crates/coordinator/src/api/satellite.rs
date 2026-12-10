@@ -9,7 +9,7 @@ use axum::{
     body::Bytes,
     extract::{Path, State},
     http::{
-        header::{CACHE_CONTROL, ETAG, IF_NONE_MATCH, IF_RANGE, RANGE},
+        header::{CACHE_CONTROL, CONTENT_TYPE, ETAG, IF_NONE_MATCH, IF_RANGE, RANGE},
         HeaderMap, HeaderValue, StatusCode,
     },
     response::{IntoResponse, Response},
@@ -20,9 +20,16 @@ use crate::{startup::AppState, templates::assets::serve_bytes};
 
 pub const SATELLITE_PATH: &str = "/satellite.mp4";
 pub const SECTOR_LOOP_PATH: &str = "/satellite/{sector}/{view}";
+pub const NOAA_BASE_URL: &str = "https://cdn.star.nesdis.noaa.gov";
+pub const USER_AGENT: &str = concat!(
+    "coordinator/",
+    env!("CARGO_PKG_VERSION"),
+    " (https://5day4cast.com/; 5day4cast@protonmail.com)"
+);
 
 /// Band 7, shortwave infrared, which shows clouds by day and night. About four hours of frames;
 /// NOAA renews the file about hourly.
+const SOURCE_PATH: &str = "/GOES19/ABI/CONUS/07/GOES19-CONUS-07-625x375.mp4";
 const SOURCE: &str =
     "https://cdn.star.nesdis.noaa.gov/GOES19/ABI/CONUS/07/GOES19-CONUS-07-625x375.mp4";
 /// Each view of a region a city's picks offer, in their order: its name in our address, and
@@ -90,46 +97,132 @@ const CACHE_POLICY: &str = "public, max-age=1800";
 /// visitor after a quiet night never gets the night's loop.
 const WAIT: Duration = Duration::from_secs(20);
 /// NOAA's loops are about 1 to 4 MB.
-const MAX_BYTES: usize = 20_000_000;
+pub const MAX_BYTES: usize = 20_000_000;
+const MIN_MP4_BYTES: usize = 12;
+
+/// One NOAA loop mirrored by `sync-satellite` and served on demand as fallback.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LoopSource {
+    /// Manifest key: `"conus"` or `"{sector}/{view}"`.
+    pub key: String,
+    /// Object path slug under `v/`: `"conus"` or `"{sector}-{view}"`.
+    pub slug: String,
+    /// Path on `cdn.star.nesdis.noaa.gov` starting with `/`.
+    pub noaa_path: String,
+}
+
+impl LoopSource {
+    pub fn url(&self, base: &str) -> String {
+        format!("{}{}", base.trim_end_matches('/'), self.noaa_path)
+    }
+}
+
+/// Every NOAA GOES loop the site uses: the public background plus each sector and view.
+pub fn all_sources() -> Vec<LoopSource> {
+    let mut sources = Vec::with_capacity(1 + SECTORS.len() * VIEWS.len());
+    sources.push(LoopSource {
+        key: "conus".to_owned(),
+        slug: "conus".to_owned(),
+        noaa_path: SOURCE_PATH.to_owned(),
+    });
+    for &(sector, satellite, size, _) in SECTORS {
+        let region = sector.to_uppercase();
+        for &(view, instrument, product) in VIEWS {
+            sources.push(LoopSource {
+                key: format!("{sector}/{view}"),
+                slug: format!("{sector}-{view}"),
+                noaa_path: format!(
+                    "/{satellite}/{instrument}/SECTOR/{sector}/{product}/\
+                     {satellite}-{region}-{product}-{size}.mp4"
+                ),
+            });
+        }
+    }
+    sources
+}
+
+/// Verify that a downloaded response looks like a valid MP4 loop rather than an HTML error page
+/// or truncated body.
+pub fn validate_mp4(content_type: Option<&str>, bytes: &[u8]) -> anyhow::Result<()> {
+    anyhow::ensure!(
+        bytes.len() >= MIN_MP4_BYTES && bytes.len() <= MAX_BYTES,
+        "NOAA satellite loop size {} is outside {MIN_MP4_BYTES}..={MAX_BYTES}",
+        bytes.len()
+    );
+    if let Some(ct) = content_type {
+        let mime = ct
+            .split(';')
+            .next()
+            .unwrap_or("")
+            .trim()
+            .to_ascii_lowercase();
+        anyhow::ensure!(
+            mime.is_empty() || mime.starts_with("video/") || mime == "application/octet-stream",
+            "unexpected NOAA satellite content-type {ct:?}"
+        );
+    }
+    anyhow::ensure!(
+        &bytes[4..8] == b"ftyp",
+        "NOAA satellite response is not an ISO MP4 container (missing ftyp box)"
+    );
+    Ok(())
+}
 
 /// A download of the loop. Its ETag is a hash of its bytes, so a copy fetched again unchanged
 /// keeps the tag browsers already hold.
+#[derive(Clone)]
 pub struct Loop {
     video: Bytes,
     etag: HeaderValue,
+    noaa_etag: Option<String>,
 }
 
 impl Loop {
-    fn new(video: Bytes) -> anyhow::Result<Self> {
+    fn new(video: Bytes, noaa_etag: Option<String>) -> anyhow::Result<Self> {
         let hash = Sha256::digest(&video);
         let etag = HeaderValue::from_str(&format!("\"{}\"", hex::encode(&hash[..8])))?;
-        Ok(Self { video, etag })
+        Ok(Self {
+            video,
+            etag,
+            noaa_etag,
+        })
     }
+
+    #[cfg(test)]
+    pub(crate) fn from_test_bytes(video: Bytes) -> anyhow::Result<Self> {
+        Self::new(video, None)
+    }
+}
+
+/// The NOAA sector code covering a station at `longitude` in `state`, if any.
+pub fn sector_for(state: &str, longitude: f64) -> Option<&'static str> {
+    let past_edge = PAST_EDGE
+        .iter()
+        .find(|(of, longitudes, _)| *of == state && longitudes.contains(&longitude))
+        .map(|(.., sector)| *sector);
+    past_edge.or_else(|| {
+        SECTORS
+            .iter()
+            .find(|(.., states)| states.contains(&state))
+            .map(|(sector, ..)| *sector)
+    })
 }
 
 /// Where the page plays the region around a station at `longitude` in `state`, if NOAA loops
 /// it: each of [`VIEWS`] is at this address followed by `/` and the view's name.
 pub fn sector_loop(state: &str, longitude: f64) -> Option<String> {
-    let past_edge = PAST_EDGE
-        .iter()
-        .find(|(of, longitudes, _)| *of == state && longitudes.contains(&longitude))
-        .map(|(.., sector)| *sector);
-    let sector = past_edge.or_else(|| {
-        SECTORS
-            .iter()
-            .find(|(.., states)| states.contains(&state))
-            .map(|(sector, ..)| *sector)
-    })?;
+    let sector = sector_for(state, longitude)?;
     Some(format!("/satellite/{sector}"))
 }
 
 /// NOAA's loop of `view` over `sector`, when both are ours.
 fn sector_source(sector: &str, view: &str) -> Option<String> {
+    let view = view.strip_suffix(".mp4").unwrap_or(view);
     let (_, satellite, size, _) = SECTORS.iter().find(|(code, ..)| *code == sector)?;
     let (_, instrument, product) = VIEWS.iter().find(|(name, ..)| *name == view)?;
     let region = sector.to_uppercase();
     Some(format!(
-        "https://cdn.star.nesdis.noaa.gov/{satellite}/{instrument}/SECTOR/{sector}/{product}/\
+        "{NOAA_BASE_URL}/{satellite}/{instrument}/SECTOR/{sector}/{product}/\
          {satellite}-{region}-{product}-{size}.mp4"
     ))
 }
@@ -153,9 +246,15 @@ pub async fn serve_sector_loop(
 }
 
 async fn serve_cached(state: &AppState, source: String, request: HeaderMap) -> Response {
+    let previous = state
+        .satellite
+        .peek(&source)
+        .map(|fetched| fetched.value.clone());
     let cached = state
         .satellite
-        .get_fresh(source.clone(), REFRESH_AFTER, WAIT, move || fetch(source))
+        .get_fresh(source.clone(), REFRESH_AFTER, WAIT, move || {
+            fetch(source, previous)
+        })
         .await;
     match cached.value() {
         Some(video) => respond(request, video),
@@ -195,11 +294,33 @@ fn respond(mut request: HeaderMap, video: &Loop) -> Response {
     response
 }
 
-async fn fetch(source: String) -> anyhow::Result<Loop> {
+async fn fetch(source: String, previous: Option<Loop>) -> anyhow::Result<Loop> {
     let client = reqwest::Client::builder()
         .timeout(Duration::from_secs(60))
+        .user_agent(USER_AGENT)
         .build()?;
-    let mut response = client.get(&source).send().await?.error_for_status()?;
+    let mut request = client.get(&source);
+    if let Some(etag) = previous.as_ref().and_then(|p| p.noaa_etag.as_deref()) {
+        request = request.header(IF_NONE_MATCH, etag);
+    }
+    let mut response = request.send().await?;
+    if response.status() == StatusCode::NOT_MODIFIED {
+        if let Some(existing) = previous {
+            return Ok(existing);
+        }
+    }
+    let response_status = response.error_for_status_ref().map(|_| ());
+    response_status?;
+    let content_type = response
+        .headers()
+        .get(CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .map(str::to_owned);
+    let noaa_etag = response
+        .headers()
+        .get(ETAG)
+        .and_then(|v| v.to_str().ok())
+        .map(str::to_owned);
     let mut video = Vec::new();
     while let Some(chunk) = response.chunk().await? {
         video.extend_from_slice(&chunk);
@@ -208,7 +329,8 @@ async fn fetch(source: String) -> anyhow::Result<Loop> {
             "NOAA's satellite loop is over {MAX_BYTES} bytes"
         );
     }
-    Loop::new(video.into())
+    validate_mp4(content_type.as_deref(), &video)?;
+    Loop::new(video.into(), noaa_etag)
 }
 
 #[cfg(test)]
@@ -277,7 +399,7 @@ mod tests {
 
     #[test]
     fn a_browser_holding_the_copy_gets_304_and_an_older_copy_is_never_finished() {
-        let video = Loop::new(Bytes::from_static(b"0123456789")).unwrap();
+        let video = Loop::new(Bytes::from_static(b"0123456789"), None).unwrap();
         let tag = video.etag.to_str().unwrap().to_owned();
         let ask = |headers: &[(axum::http::HeaderName, &str)]| {
             let mut request = HeaderMap::new();
@@ -304,5 +426,28 @@ mod tests {
         let older = ask(&[(RANGE, "bytes=4-"), (IF_RANGE, "\"older\"")]);
         assert_eq!(older.status(), StatusCode::OK);
         assert_eq!(older.headers()[ETAG], tag.as_str());
+    }
+
+    #[test]
+    fn all_sources_covers_conus_and_every_sector_view_and_accepts_mp4_suffix() {
+        let sources = all_sources();
+        assert_eq!(sources.len(), 1 + SECTORS.len() * VIEWS.len());
+        assert_eq!(sources[0].key, "conus");
+        assert_eq!(sources[0].url(NOAA_BASE_URL), SOURCE);
+        assert_eq!(
+            sector_source("ne", "geocolor.mp4"),
+            sector_source("ne", "geocolor")
+        );
+    }
+
+    #[test]
+    fn validate_mp4_accepts_iso_mp4_and_rejects_html_or_truncated_bodies() {
+        let valid = b"\x00\x00\x00\x18ftypisom\x00\x00\x02\x00";
+        assert!(validate_mp4(Some("video/mp4"), valid).is_ok());
+        assert!(validate_mp4(Some("video/mp4; charset=binary"), valid).is_ok());
+        assert!(validate_mp4(None, valid).is_ok());
+        assert!(validate_mp4(Some("text/html"), valid).is_err());
+        assert!(validate_mp4(Some("video/mp4"), b"<html>503</html>").is_err());
+        assert!(validate_mp4(Some("video/mp4"), b"short").is_err());
     }
 }

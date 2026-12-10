@@ -25,6 +25,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         feedback: true,
         mainnet_signup: true,
         songs: &[],
+        satellite_url: "/satellite.mp4",
     };
     fs::write(
         output.join("index.html"),

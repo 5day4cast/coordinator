@@ -6,6 +6,8 @@ use maud::{html, Markup};
 
 mod satellite;
 
+pub use satellite::SatelliteLoop;
+
 use crate::domain::{
     leaderboard::{Metric, Rule},
     PaidTicket, PayoutTermsQuote, TicketStatus, UnenteredTickets, UnpaidTicket, ARKADE_UNAVAILABLE,
@@ -29,7 +31,7 @@ pub struct StationForecast {
     pub station_name: Option<String>,
     /// Where NOAA's satellite loops of the station's region play, one per view under it, when
     /// NOAA has them (`api/satellite.rs`).
-    pub satellite_loop: Option<String>,
+    pub satellite_loop: Option<SatelliteLoop>,
     /// Each metric's forecast and what a pick on it is scored against; the rule is `None` while
     /// a lines competition's band is not known yet.
     pub forecasts: Vec<(Metric, Option<f64>, Option<Rule>)>,

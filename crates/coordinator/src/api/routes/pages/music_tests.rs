@@ -91,3 +91,101 @@ async fn music_is_offered_and_allowed_only_when_configured() {
         coordinator.stop().await;
     }
 }
+
+#[tokio::test]
+async fn satellite_manifest_switches_background_video_and_csp_when_configured() {
+    let manifest_json = r#"{"updated_at":"2026-12-10T00:00:00Z","loops":{"conus":{"path":"v/conus/2f74b3b9325c29d5.mp4"}}}"#;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let bucket = format!("http://{}", listener.local_addr().unwrap());
+    let server = Router::new().route("/manifest.json", get(move || async move { manifest_json }));
+    tokio::spawn(async move { axum::serve(listener, server).await.unwrap() });
+
+    let coordinator = Coordinator::start_with("http://127.0.0.1:9".into(), |settings| {
+        settings.ui_settings.satellite = Some(MediaFolderSettings {
+            url: bucket.clone(),
+        });
+    })
+    .await;
+
+    let manifest = coordinator.state.satellite_manifest.as_ref().unwrap();
+    for _ in 0..50 {
+        if manifest.conus_url().is_some() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+
+    let response = coordinator
+        .router
+        .clone()
+        .oneshot(Request::get("/competitions").body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let policy = response.headers()[header::CONTENT_SECURITY_POLICY]
+        .to_str()
+        .unwrap()
+        .to_owned();
+    assert!(
+        policy.contains(&format!("media-src 'self' {bucket};")),
+        "{policy}"
+    );
+    let body = to_bytes(response.into_body(), 1 << 20).await.unwrap();
+    let page = String::from_utf8(body.to_vec()).unwrap();
+    assert!(page.contains(&format!(
+        r#"data-src="{bucket}/v/conus/2f74b3b9325c29d5.mp4""#
+    )));
+    coordinator.stop().await;
+}
+
+#[tokio::test]
+async fn video_responses_are_not_gzipped_so_edge_caches_keep_byte_ranges() {
+    use crate::api::satellite::Loop;
+    use axum::body::Bytes;
+
+    let coordinator = Coordinator::start_with("http://127.0.0.1:9".into(), |_| {}).await;
+    let mp4 = Bytes::from(vec![b'x'; 8192]);
+    let source = "https://cdn.star.nesdis.noaa.gov/GOES19/ABI/CONUS/07/GOES19-CONUS-07-625x375.mp4"
+        .to_owned();
+    let _ = coordinator
+        .state
+        .satellite
+        .get_fresh(source, Duration::from_secs(3600), Duration::from_secs(5), {
+            let mp4 = mp4.clone();
+            move || async move { Loop::from_test_bytes(mp4) }
+        })
+        .await;
+
+    let response = coordinator
+        .router
+        .clone()
+        .oneshot(
+            Request::get("/satellite.mp4")
+                .header(header::ACCEPT_ENCODING, "gzip")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    assert!(
+        response.headers().get(header::CONTENT_ENCODING).is_none(),
+        "video/mp4 must not be gzipped"
+    );
+    assert_eq!(
+        response.headers()[header::ACCEPT_RANGES].to_str().unwrap(),
+        "bytes"
+    );
+    assert_eq!(
+        response.headers()[header::CONTENT_LENGTH].to_str().unwrap(),
+        "8192"
+    );
+    assert!(
+        !response.headers()[header::ETAG]
+            .to_str()
+            .unwrap()
+            .starts_with("W/"),
+        "ETag must stay strong"
+    );
+    coordinator.stop().await;
+}

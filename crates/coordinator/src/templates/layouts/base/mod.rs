@@ -1,6 +1,6 @@
 use maud::{html, Markup, DOCTYPE};
 
-use crate::api::{request_context, satellite::SATELLITE_PATH, telemetry};
+use crate::api::{request_context, telemetry};
 use crate::templates::{
     assets::{APP_JS, BULMA_CSS, HTMX_JS, LOGIN_WORKER_JS, STYLES_CSS},
     components::{
@@ -53,6 +53,9 @@ pub struct PageConfig<'a> {
     pub mainnet_signup: bool,
     /// Addresses of the songs the music button plays; no button without any.
     pub songs: &'a [String],
+    /// Address of the CONUS satellite loop behind the page (immutable CDN URL when configured,
+    /// otherwise `/satellite.mp4`).
+    pub satellite_url: &'a str,
 }
 
 pub fn base(config: &PageConfig, content: Markup) -> Markup {
@@ -88,7 +91,7 @@ pub fn base(config: &PageConfig, content: Markup) -> Markup {
                 // Shown while a navigation is loading (see base.css).
                 div class="page-loading" aria-hidden="true" {}
                 // NOAA's satellite loop behind the page; shared/page.js starts it.
-                video class="satellite" data-src=(SATELLITE_PATH) muted loop playsinline
+                video class="satellite" data-src=(config.satellite_url) muted loop playsinline
                       disableremoteplayback aria-hidden="true" {}
                 (navbar(
                     config.network,
@@ -142,6 +145,7 @@ pub fn base(config: &PageConfig, content: Markup) -> Markup {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::api::satellite::SATELLITE_PATH;
 
     fn page() -> String {
         page_with(None)
@@ -161,6 +165,7 @@ mod tests {
             feedback: false,
             mainnet_signup: true,
             songs: &[],
+            satellite_url: SATELLITE_PATH,
         };
         base(&config, html! { p { "content" } }).into_string()
     }
@@ -226,6 +231,7 @@ mod tests {
             feedback: true,
             mainnet_signup: true,
             songs: &[],
+            satellite_url: SATELLITE_PATH,
         };
         let html = base(&config, html! { p { "content" } }).into_string();
         let footer = &html[html.find(r#"<footer class="site-footer">"#).unwrap()..];

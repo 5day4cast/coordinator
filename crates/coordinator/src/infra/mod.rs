@@ -16,6 +16,8 @@ pub mod ndfd;
 pub mod oracle;
 pub mod oracle_weather;
 pub mod refresh_cache;
+pub mod s3_sigv4;
+pub mod satellite_manifest;
 pub mod secrets;
 pub mod visitor_logs;
 

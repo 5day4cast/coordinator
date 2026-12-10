@@ -2,7 +2,45 @@
 //! About that says what the view shows, how much it helps each pick, and whether it goes dark
 //! at night.
 
+use std::collections::HashMap;
+
 use maud::{html, Markup};
+
+/// Video addresses for a station's regional satellite panel: immutable CDN URLs from the
+/// manifest when available, with a local `/satellite/{sector}` fallback per view.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SatelliteLoop {
+    pub fallback_prefix: String,
+    pub view_urls: HashMap<&'static str, String>,
+}
+
+impl SatelliteLoop {
+    pub fn local(prefix: impl Into<String>) -> Self {
+        Self {
+            fallback_prefix: prefix.into(),
+            view_urls: HashMap::new(),
+        }
+    }
+
+    pub fn url(&self, view: &str) -> String {
+        self.view_urls
+            .get(view)
+            .cloned()
+            .unwrap_or_else(|| format!("{}/{view}", self.fallback_prefix))
+    }
+}
+
+impl From<String> for SatelliteLoop {
+    fn from(prefix: String) -> Self {
+        Self::local(prefix)
+    }
+}
+
+impl From<&str> for SatelliteLoop {
+    fn from(prefix: &str) -> Self {
+        Self::local(prefix)
+    }
+}
 
 /// How much a view helps a player guess a pick.
 #[derive(Debug, Clone, Copy)]
@@ -144,11 +182,11 @@ const VIEWS: &[View] = &[
     },
 ];
 
-/// The panel `id` of the city whose region's views are under `url`. Only the open tab's loop
+/// The panel `id` of the city whose region's views are in `loop_urls`. Only the open tab's loop
 /// downloads, and only once the panel opens (`entry_form.js`).
-pub(super) fn satellite_panel(id: &str, url: &str, city: &str) -> Markup {
+pub(super) fn satellite_panel(id: &str, loop_urls: &SatelliteLoop, city: &str) -> Markup {
     let about = format!("{id}-about");
-    let src = |view: &View| format!("{url}/{}", view.path);
+    let src = |view: &View| loop_urls.url(view.path);
     html! {
         figure class="station-loop" id=(id) hidden {
             div class="satellite-views" role="group" aria-label="Satellite view" {
@@ -214,7 +252,12 @@ mod tests {
             .collect();
         assert_eq!(paths, served);
 
-        let html = satellite_panel("loop-KPWM", "/satellite/ne", "Portland, ME").into_string();
+        let html = satellite_panel(
+            "loop-KPWM",
+            &SatelliteLoop::local("/satellite/ne"),
+            "Portland, ME",
+        )
+        .into_string();
         assert_eq!(html.matches(r#"aria-pressed="true""#).count(), 1);
         assert!(html.contains(r#"<video data-src="/satellite/ne/geocolor""#));
         assert!(html.contains(r#"data-src="/satellite/ne/cloud-type""#));

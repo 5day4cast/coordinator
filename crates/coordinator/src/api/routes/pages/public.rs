@@ -175,6 +175,11 @@ pub(super) fn page(
         .into_string()
     } else {
         let network = state.bitcoin.get_network().to_string();
+        let satellite_url = state
+            .satellite_manifest
+            .as_ref()
+            .and_then(|manifest| manifest.conus_url())
+            .unwrap_or_else(|| crate::api::satellite::SATELLITE_PATH.to_owned());
         let config = PageConfig {
             title,
             api_base: &state.remote_url,
@@ -192,6 +197,7 @@ pub(super) fn page(
             feedback: state.feedback.enabled,
             mainnet_signup: state.mainnet_signup.enabled,
             songs: &songs(state),
+            satellite_url: &satellite_url,
         };
         base(&config, content).into_string()
     };
@@ -1066,6 +1072,7 @@ async fn forecasts(state: &AppState, competition: &Competition, wait: Duration) 
                     competition.event_submission.scoring_rules(),
                     value,
                     &stations,
+                    state.satellite_manifest.as_ref(),
                 ),
                 pins: station_pins(locations, &stations),
             }
