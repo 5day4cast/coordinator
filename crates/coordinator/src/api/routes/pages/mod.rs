@@ -4,6 +4,8 @@ mod funds;
 pub use funds::*;
 mod operations;
 pub use operations::*;
+mod payments;
+pub use payments::*;
 mod admin;
 mod admin_feedback;
 pub use admin_feedback::*;
