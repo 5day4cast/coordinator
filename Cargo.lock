@@ -1568,7 +1568,7 @@ dependencies = [
 
 [[package]]
 name = "coordinator"
-version = "2.30.0"
+version = "2.31.0"
 dependencies = [
  "aes-gcm",
  "anyhow",
@@ -1645,7 +1645,7 @@ dependencies = [
 
 [[package]]
 name = "coordinator-ark"
-version = "2.30.0"
+version = "2.31.0"
 dependencies = [
  "anyhow",
  "ark-core",
@@ -1676,7 +1676,7 @@ dependencies = [
 
 [[package]]
 name = "coordinator-ark-escrow"
-version = "2.30.0"
+version = "2.31.0"
 dependencies = [
  "bitcoin",
  "hex",
@@ -1687,7 +1687,7 @@ dependencies = [
 
 [[package]]
 name = "coordinator-ark-swap"
-version = "2.30.0"
+version = "2.31.0"
 dependencies = [
  "aes-gcm",
  "anyhow",
@@ -1724,7 +1724,7 @@ dependencies = [
 
 [[package]]
 name = "coordinator-core"
-version = "2.30.0"
+version = "2.31.0"
 dependencies = [
  "axum",
  "coordinator-escrow",
@@ -1740,7 +1740,7 @@ dependencies = [
 
 [[package]]
 name = "coordinator-escrow"
-version = "2.30.0"
+version = "2.31.0"
 dependencies = [
  "anyhow",
  "coordinator-ark-escrow",
@@ -1761,7 +1761,7 @@ dependencies = [
 
 [[package]]
 name = "coordinator-escrow-verifier"
-version = "2.30.0"
+version = "2.31.0"
 dependencies = [
  "anyhow",
  "bytes",
@@ -1794,7 +1794,7 @@ dependencies = [
 
 [[package]]
 name = "coordinator-lnurl-relay"
-version = "2.30.0"
+version = "2.31.0"
 dependencies = [
  "anyhow",
  "coordinator-escrow",
@@ -1806,7 +1806,7 @@ dependencies = [
 
 [[package]]
 name = "coordinator-payout-witness"
-version = "2.30.0"
+version = "2.31.0"
 dependencies = [
  "anyhow",
  "axum",
@@ -1822,7 +1822,7 @@ dependencies = [
 
 [[package]]
 name = "coordinator-recover"
-version = "2.30.0"
+version = "2.31.0"
 dependencies = [
  "ark-core",
  "base64 0.22.1",
@@ -1851,7 +1851,7 @@ dependencies = [
 
 [[package]]
 name = "coordinator-synth"
-version = "2.30.0"
+version = "2.31.0"
 dependencies = [
  "anyhow",
  "ark-grpc",
@@ -1899,7 +1899,7 @@ dependencies = [
 
 [[package]]
 name = "coordinator-verifier-enclave"
-version = "2.30.0"
+version = "2.31.0"
 dependencies = [
  "anyhow",
  "coordinator-escrow-verifier",
@@ -1910,7 +1910,7 @@ dependencies = [
 
 [[package]]
 name = "coordinator-wasm"
-version = "2.30.0"
+version = "2.31.0"
 dependencies = [
  "base64 0.22.1",
  "bitcoin",
@@ -6421,8 +6421,9 @@ dependencies = [
 
 [[package]]
 name = "sole-writer"
-version = "0.2.3"
-source = "git+https://github.com/tee8z/sole-writer?rev=28e44a6306587add5b2349a773c636c0ba1ba56b#28e44a6306587add5b2349a773c636c0ba1ba56b"
+version = "0.2.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e706d755269a7ab1c9979c5f1dc4b003a410238aba3dff51a853344f2b05df65"
 dependencies = [
  "anyhow",
  "futures",
@@ -6437,8 +6438,9 @@ dependencies = [
 
 [[package]]
 name = "sole-writer-macros"
-version = "0.2.3"
-source = "git+https://github.com/tee8z/sole-writer?rev=28e44a6306587add5b2349a773c636c0ba1ba56b#28e44a6306587add5b2349a773c636c0ba1ba56b"
+version = "0.2.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3f9ca352e486af9f71ee2b9472df6e30ec3d2ab6058b762fc5cbfe7d1750dcd6"
 dependencies = [
  "proc-macro2",
  "quote",
