@@ -1122,42 +1122,44 @@ mod tests {
         let entry_id = Uuid::now_v7();
         let entry_s = entry_id.to_string();
         let signed_s = signed_id.to_string();
-        db.execute_write(move |pool| async move {
-            sqlx::query(
-                "INSERT INTO tickets (id, event_id, encrypted_preimage, hash, paid_at)
-                 VALUES (?, ?, 'enc', 'h1', datetime('now'))",
-            )
-            .bind(&ticket_id)
-            .bind(&signed_s)
-            .execute(&pool)
-            .await?;
-            sqlx::query(
-                "INSERT INTO entries (id, event_id, ticket_id, pubkey, ephemeral_pubkey, payout_hash, entry_submission)
-                 VALUES (?, ?, ?, 'pk1', 'epk1', 'ph1', X'7B7D')",
-            )
-            .bind(&entry_s)
-            .bind(&signed_s)
-            .bind(&ticket_id)
-            .execute(&pool)
-            .await?;
-            sqlx::query(
-                "INSERT INTO payout_holds (entry_id, payment_hash, amount_sats, reason, held_at)
-                 VALUES (?, 'payhash1', 15000, 'LND reported unrecorded payment after restore', datetime('now', '-20 minutes'))",
-            )
-            .bind(&entry_s)
-            .execute(&pool)
-            .await?;
-            sqlx::query(
-                "INSERT INTO payout_jobs (id, entry_id, request_json, created_at, retry_at, attempts, last_error, failed_at)
-                 VALUES ('job-1', ?, '{}', ?, ?, 4, 'no route to lightning address', ?)",
-            )
-            .bind(&entry_s)
-            .bind((now - Duration::minutes(30)).unix_timestamp())
-            .bind(now.unix_timestamp())
-            .bind((now - Duration::minutes(5)).unix_timestamp())
-            .execute(&pool)
-            .await?;
-            Ok::<_, sqlx::Error>(())
+        db.execute_write(move |conn| {
+            Box::pin(async move {
+                sqlx::query(
+                    "INSERT INTO tickets (id, event_id, encrypted_preimage, hash, paid_at)
+                     VALUES (?, ?, 'enc', 'h1', datetime('now'))",
+                )
+                .bind(&ticket_id)
+                .bind(&signed_s)
+                .execute(&mut *conn)
+                .await?;
+                sqlx::query(
+                    "INSERT INTO entries (id, event_id, ticket_id, pubkey, ephemeral_pubkey, payout_hash, entry_submission)
+                     VALUES (?, ?, ?, 'pk1', 'epk1', 'ph1', X'7B7D')",
+                )
+                .bind(&entry_s)
+                .bind(&signed_s)
+                .bind(&ticket_id)
+                .execute(&mut *conn)
+                .await?;
+                sqlx::query(
+                    "INSERT INTO payout_holds (entry_id, payment_hash, amount_sats, reason, held_at)
+                     VALUES (?, 'payhash1', 15000, 'LND reported unrecorded payment after restore', datetime('now', '-20 minutes'))",
+                )
+                .bind(&entry_s)
+                .execute(&mut *conn)
+                .await?;
+                sqlx::query(
+                    "INSERT INTO payout_jobs (id, entry_id, request_json, created_at, retry_at, attempts, last_error, failed_at)
+                     VALUES ('job-1', ?, '{}', ?, ?, 4, 'no route to lightning address', ?)",
+                )
+                .bind(&entry_s)
+                .bind((now - Duration::minutes(30)).unix_timestamp())
+                .bind(now.unix_timestamp())
+                .bind((now - Duration::minutes(5)).unix_timestamp())
+                .execute(&mut *conn)
+                .await?;
+                Ok::<_, sqlx::Error>(())
+            })
         })
         .await
         .unwrap();

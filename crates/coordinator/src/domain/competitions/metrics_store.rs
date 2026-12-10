@@ -214,111 +214,113 @@ mod tests {
             .unwrap();
         let now = OffsetDateTime::now_utc().unix_timestamp();
         database
-            .execute_write(move |pool| async move {
-                let event = event_id.to_string();
-                for (ticket, reserved, paid, settled) in [
-                    ("t-created", None, None, None),
-                    ("t-reserved", Some("-1 minutes"), None, None),
-                    ("t-expired", Some("-30 minutes"), None, None),
-                    ("t-paid", Some("-2 minutes"), Some("-1 minutes"), None),
-                    (
-                        "t-used-1",
-                        Some("-9 minutes"),
-                        Some("-8 minutes"),
-                        Some("-7 minutes"),
-                    ),
-                    ("t-used-2", Some("-9 minutes"), Some("-8 minutes"), None),
-                    ("t-used-3", Some("-9 minutes"), Some("-8 minutes"), None),
-                    ("t-used-4", Some("-9 minutes"), Some("-8 minutes"), None),
-                    ("t-used-5", Some("-9 minutes"), Some("-8 minutes"), None),
-                ] {
-                    sqlx::query(
-                        "INSERT INTO tickets (id, event_id, encrypted_preimage, hash,
-                             reserved_at, paid_at, settled_at)
-                         VALUES (?, ?, 'encrypted', ?,
-                             datetime('now', ?), datetime('now', ?), datetime('now', ?))",
-                    )
-                    .bind(ticket)
-                    .bind(&event)
-                    .bind(format!("hash-{ticket}"))
-                    .bind(reserved)
-                    .bind(paid)
-                    .bind(settled)
-                    .execute(&pool)
-                    .await?;
-                }
-                for (entry, ticket, signed) in [
-                    ("e-1", "t-used-1", true),
-                    ("e-2", "t-used-2", false),
-                    ("e-3", "t-used-3", false),
-                    ("e-4", "t-used-4", false),
-                    ("e-5", "t-used-5", false),
-                ] {
-                    sqlx::query(
-                        "INSERT INTO entries (id, event_id, ticket_id, pubkey, ephemeral_pubkey,
-                             payout_hash, entry_submission, signed_at)
-                         VALUES (?, ?, ?, 'owner', ?, ?, '{}',
-                             CASE WHEN ? THEN datetime('now') END)",
-                    )
-                    .bind(entry)
-                    .bind(&event)
-                    .bind(ticket)
-                    .bind(format!("pubkey-{entry}"))
-                    .bind(format!("hash-{entry}"))
-                    .bind(signed)
-                    .execute(&pool)
-                    .await?;
-                }
-                for (payout, entry, succeeded, failed) in [
-                    ("p-failed", "e-1", false, true),
-                    ("p-succeeded", "e-1", true, false),
-                    ("p-pending", "e-2", false, false),
-                    ("p-by-invoice", "e-5", true, false),
-                ] {
-                    sqlx::query(
-                        "INSERT INTO payouts (id, entry_id, payout_payment_request,
-                             payout_amount_sats, initiated_at, succeed_at, failed_at)
-                         VALUES (?, ?, 'lnbc', 1, datetime('now'),
-                             CASE WHEN ? THEN datetime('now') END,
-                             CASE WHEN ? THEN datetime('now') END)",
-                    )
-                    .bind(payout)
-                    .bind(entry)
-                    .bind(succeeded)
-                    .bind(failed)
-                    .execute(&pool)
-                    .await?;
-                }
-                // e-1's failed job was replaced by one that paid, e-3's by one still trying,
-                // and e-5 was paid by a payout no job records; only e-4's stands.
-                for (job, entry, age, attempts, completed, failed) in [
-                    ("j-done", "e-1", 900, 0, true, false),
-                    ("j-gave-up", "e-1", 800, 3, false, true),
-                    ("j-open", "e-2", 600, 0, false, false),
-                    ("j-retrying", "e-3", 60, 2, false, false),
-                    ("j-replaced", "e-3", 700, 1, false, true),
-                    ("j-failed", "e-4", 500, 1, false, true),
-                    ("j-failed-then-paid", "e-5", 400, 1, false, true),
-                ] {
-                    sqlx::query(
-                        "INSERT INTO payout_jobs (id, entry_id, request_json, created_at,
-                             retry_at, attempts, completed_at, failed_at)
-                         VALUES (?, ?, '{}', ?, ?, ?,
-                             CASE WHEN ? THEN ? END, CASE WHEN ? THEN ? END)",
-                    )
-                    .bind(job)
-                    .bind(entry)
-                    .bind(now - age)
-                    .bind(now)
-                    .bind(attempts)
-                    .bind(completed)
-                    .bind(now)
-                    .bind(failed)
-                    .bind(now)
-                    .execute(&pool)
-                    .await?;
-                }
-                Ok(())
+            .execute_write(move |conn| {
+                Box::pin(async move {
+                    let event = event_id.to_string();
+                    for (ticket, reserved, paid, settled) in [
+                        ("t-created", None, None, None),
+                        ("t-reserved", Some("-1 minutes"), None, None),
+                        ("t-expired", Some("-30 minutes"), None, None),
+                        ("t-paid", Some("-2 minutes"), Some("-1 minutes"), None),
+                        (
+                            "t-used-1",
+                            Some("-9 minutes"),
+                            Some("-8 minutes"),
+                            Some("-7 minutes"),
+                        ),
+                        ("t-used-2", Some("-9 minutes"), Some("-8 minutes"), None),
+                        ("t-used-3", Some("-9 minutes"), Some("-8 minutes"), None),
+                        ("t-used-4", Some("-9 minutes"), Some("-8 minutes"), None),
+                        ("t-used-5", Some("-9 minutes"), Some("-8 minutes"), None),
+                    ] {
+                        sqlx::query(
+                            "INSERT INTO tickets (id, event_id, encrypted_preimage, hash,
+                                 reserved_at, paid_at, settled_at)
+                             VALUES (?, ?, 'encrypted', ?,
+                                 datetime('now', ?), datetime('now', ?), datetime('now', ?))",
+                        )
+                        .bind(ticket)
+                        .bind(&event)
+                        .bind(format!("hash-{ticket}"))
+                        .bind(reserved)
+                        .bind(paid)
+                        .bind(settled)
+                        .execute(&mut *conn)
+                        .await?;
+                    }
+                    for (entry, ticket, signed) in [
+                        ("e-1", "t-used-1", true),
+                        ("e-2", "t-used-2", false),
+                        ("e-3", "t-used-3", false),
+                        ("e-4", "t-used-4", false),
+                        ("e-5", "t-used-5", false),
+                    ] {
+                        sqlx::query(
+                            "INSERT INTO entries (id, event_id, ticket_id, pubkey, ephemeral_pubkey,
+                                 payout_hash, entry_submission, signed_at)
+                             VALUES (?, ?, ?, 'owner', ?, ?, '{}',
+                                 CASE WHEN ? THEN datetime('now') END)",
+                        )
+                        .bind(entry)
+                        .bind(&event)
+                        .bind(ticket)
+                        .bind(format!("pubkey-{entry}"))
+                        .bind(format!("hash-{entry}"))
+                        .bind(signed)
+                        .execute(&mut *conn)
+                        .await?;
+                    }
+                    for (payout, entry, succeeded, failed) in [
+                        ("p-failed", "e-1", false, true),
+                        ("p-succeeded", "e-1", true, false),
+                        ("p-pending", "e-2", false, false),
+                        ("p-by-invoice", "e-5", true, false),
+                    ] {
+                        sqlx::query(
+                            "INSERT INTO payouts (id, entry_id, payout_payment_request,
+                                 payout_amount_sats, initiated_at, succeed_at, failed_at)
+                             VALUES (?, ?, 'lnbc', 1, datetime('now'),
+                                 CASE WHEN ? THEN datetime('now') END,
+                                 CASE WHEN ? THEN datetime('now') END)",
+                        )
+                        .bind(payout)
+                        .bind(entry)
+                        .bind(succeeded)
+                        .bind(failed)
+                        .execute(&mut *conn)
+                        .await?;
+                    }
+                    // e-1's failed job was replaced by one that paid, e-3's by one still trying,
+                    // and e-5 was paid by a payout no job records; only e-4's stands.
+                    for (job, entry, age, attempts, completed, failed) in [
+                        ("j-done", "e-1", 900, 0, true, false),
+                        ("j-gave-up", "e-1", 800, 3, false, true),
+                        ("j-open", "e-2", 600, 0, false, false),
+                        ("j-retrying", "e-3", 60, 2, false, false),
+                        ("j-replaced", "e-3", 700, 1, false, true),
+                        ("j-failed", "e-4", 500, 1, false, true),
+                        ("j-failed-then-paid", "e-5", 400, 1, false, true),
+                    ] {
+                        sqlx::query(
+                            "INSERT INTO payout_jobs (id, entry_id, request_json, created_at,
+                                 retry_at, attempts, completed_at, failed_at)
+                             VALUES (?, ?, '{}', ?, ?, ?,
+                                 CASE WHEN ? THEN ? END, CASE WHEN ? THEN ? END)",
+                        )
+                        .bind(job)
+                        .bind(entry)
+                        .bind(now - age)
+                        .bind(now)
+                        .bind(attempts)
+                        .bind(completed)
+                        .bind(now)
+                        .bind(failed)
+                        .bind(now)
+                        .execute(&mut *conn)
+                        .await?;
+                    }
+                    Ok(())
+                })
             })
             .await
             .unwrap();
@@ -360,11 +362,11 @@ mod tests {
             }
         );
         // Finished competitions must not decode their historical contract blobs at scrape time.
-        database.execute_write(move |pool| async move {
+        database.execute_write(move |conn| Box::pin(async move {
             sqlx::query("UPDATE competitions SET completed_at = '2026-10-08T00:00:00Z', signed_contract = 'not-json' WHERE id = ?")
-                .bind(event_id.to_string()).execute(&pool).await?;
+                .bind(event_id.to_string()).execute(&mut *conn).await?;
             Ok(())
-        }).await.unwrap();
+        })).await.unwrap();
         assert_eq!(
             store.competition_state_counts().await.unwrap().states,
             vec![("completed", 1)]

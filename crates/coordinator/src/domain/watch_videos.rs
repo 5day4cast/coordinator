@@ -275,76 +275,64 @@ impl WatchVideoStore {
         })
     }
 
+    #[sole_writer::write(conn)]
     pub async fn save_curated(
         &self,
         channel: WatchVideoChannel,
         keys: BTreeSet<String>,
         at: OffsetDateTime,
     ) -> Result<(), Error> {
-        let name = channel.as_str().to_owned();
+        let name = channel.as_str();
         let updated_at = at
             .to_offset(UtcOffset::UTC)
             .format(&Rfc3339)
             .expect("UTC timestamp formats");
-        self.db
-            .execute_write(move |pool| async move {
-                let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
-                sqlx::query(
-                    "INSERT INTO watch_video_channels (channel, curated, updated_at) \
-                     VALUES (?, 1, ?) \
-                     ON CONFLICT(channel) DO UPDATE SET curated = 1, updated_at = excluded.updated_at",
-                )
-                .bind(&name)
-                .bind(&updated_at)
-                .execute(&mut *tx)
-                .await?;
-                sqlx::query("DELETE FROM watch_video_selections WHERE channel = ?")
-                    .bind(&name)
-                    .execute(&mut *tx)
-                    .await?;
-                for key in keys {
-                    sqlx::query(
-                        "INSERT INTO watch_video_selections (channel, item_key) VALUES (?, ?)",
-                    )
-                    .bind(&name)
-                    .bind(key)
-                    .execute(&mut *tx)
-                    .await?;
-                }
-                tx.commit().await
-            })
+        sqlx::query(
+            "INSERT INTO watch_video_channels (channel, curated, updated_at) \
+             VALUES (?, 1, ?) \
+             ON CONFLICT(channel) DO UPDATE SET curated = 1, updated_at = excluded.updated_at",
+        )
+        .bind(name)
+        .bind(&updated_at)
+        .execute(&mut *conn)
+        .await?;
+        sqlx::query("DELETE FROM watch_video_selections WHERE channel = ?")
+            .bind(name)
+            .execute(&mut *conn)
             .await?;
+        for key in keys {
+            sqlx::query("INSERT INTO watch_video_selections (channel, item_key) VALUES (?, ?)")
+                .bind(name)
+                .bind(key)
+                .execute(&mut *conn)
+                .await?;
+        }
         Ok(())
     }
 
+    #[sole_writer::write(conn)]
     pub async fn reset_default(
         &self,
         channel: WatchVideoChannel,
         at: OffsetDateTime,
     ) -> Result<(), Error> {
-        let name = channel.as_str().to_owned();
+        let name = channel.as_str();
         let updated_at = at
             .to_offset(UtcOffset::UTC)
             .format(&Rfc3339)
             .expect("UTC timestamp formats");
-        self.db
-            .execute_write(move |pool| async move {
-                let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
-                sqlx::query(
-                    "INSERT INTO watch_video_channels (channel, curated, updated_at) \
-                     VALUES (?, 0, ?) \
-                     ON CONFLICT(channel) DO UPDATE SET curated = 0, updated_at = excluded.updated_at",
-                )
-                .bind(&name)
-                .bind(&updated_at)
-                .execute(&mut *tx)
-                .await?;
-                sqlx::query("DELETE FROM watch_video_selections WHERE channel = ?")
-                    .bind(&name)
-                    .execute(&mut *tx)
-                    .await?;
-                tx.commit().await
-            })
+        sqlx::query(
+            "INSERT INTO watch_video_channels (channel, curated, updated_at) \
+             VALUES (?, 0, ?) \
+             ON CONFLICT(channel) DO UPDATE SET curated = 0, updated_at = excluded.updated_at",
+        )
+        .bind(name)
+        .bind(&updated_at)
+        .execute(&mut *conn)
+        .await?;
+        sqlx::query("DELETE FROM watch_video_selections WHERE channel = ?")
+            .bind(name)
+            .execute(&mut *conn)
             .await?;
         Ok(())
     }
@@ -352,18 +340,23 @@ impl WatchVideoStore {
 
 #[cfg(test)]
 mod tests {
-    use sqlx::SqlitePool;
+    use tempfile::TempDir;
     use time::macros::datetime;
 
     use super::*;
+    use crate::infra::db::{DatabasePoolConfig, DatabaseType};
 
-    fn store(pool: SqlitePool) -> WatchVideoStore {
-        WatchVideoStore::new(DBConnection::new_with_pools(
-            "test".to_string(),
-            ":memory:".to_string(),
-            pool.clone(),
-            pool,
-        ))
+    async fn store() -> (TempDir, WatchVideoStore) {
+        let dir = tempfile::tempdir().unwrap();
+        let db = DBConnection::new(
+            dir.path().to_str().unwrap(),
+            "users",
+            DatabasePoolConfig::testing(),
+            DatabaseType::Users,
+        )
+        .await
+        .unwrap();
+        (dir, WatchVideoStore::new(db))
     }
 
     #[test]
@@ -439,9 +432,9 @@ mod tests {
         assert!(none.is_empty());
     }
 
-    #[sqlx::test(migrations = "./migrations/users")]
-    async fn store_round_trips_curated_selection_and_reset(pool: SqlitePool) {
-        let store = store(pool);
+    #[tokio::test]
+    async fn store_round_trips_curated_selection_and_reset() {
+        let (_dir, store) = store().await;
         assert_eq!(
             store.get(WatchVideoChannel::Live).await.unwrap(),
             ChannelState::default()

@@ -181,13 +181,15 @@ impl Fixture {
             .unwrap();
         let id = ticket.id.to_string();
         database
-            .execute_write(move |pool| async move {
-                sqlx::query("UPDATE tickets SET payment_request = ? WHERE id = ?")
-                    .bind(invoice.payment_request)
-                    .bind(id)
-                    .execute(&pool)
-                    .await?;
-                Ok(())
+            .execute_write(move |conn| {
+                Box::pin(async move {
+                    sqlx::query("UPDATE tickets SET payment_request = ? WHERE id = ?")
+                        .bind(invoice.payment_request)
+                        .bind(id)
+                        .execute(&mut *conn)
+                        .await?;
+                    Ok(())
+                })
             })
             .await
             .unwrap();
@@ -373,10 +375,10 @@ async fn unknown_publication_and_settlement_recover_exact_escrow_after_restart()
     f.fail_broadcast.store(false, Ordering::SeqCst);
 
     // LND settles successfully but the local settlement commit fails.
-    f.database.execute_write(|pool| async move {
-        sqlx::query("CREATE TRIGGER reject_settlement BEFORE UPDATE OF settled_at ON tickets BEGIN SELECT RAISE(ABORT, 'test lost settlement commit'); END").execute(&pool).await?;
+    f.database.execute_write(|conn| Box::pin(async move {
+        sqlx::query("CREATE TRIGGER reject_settlement BEFORE UPDATE OF settled_at ON tickets BEGIN SELECT RAISE(ABORT, 'test lost settlement commit'); END").execute(&mut *conn).await?;
         Ok(())
-    }).await.unwrap();
+    })).await.unwrap();
     f.watcher().await.handle_pending_invoices().await.unwrap();
     assert_eq!(
         f.ln.get_invoice_state(&f.ticket.hash),
@@ -384,11 +386,13 @@ async fn unknown_publication_and_settlement_recover_exact_escrow_after_restart()
     );
     assert!(f.ticket().await.settled_at.is_none());
     f.database
-        .execute_write(|pool| async move {
-            sqlx::query("DROP TRIGGER reject_settlement")
-                .execute(&pool)
-                .await?;
-            Ok(())
+        .execute_write(|conn| {
+            Box::pin(async move {
+                sqlx::query("DROP TRIGGER reject_settlement")
+                    .execute(&mut *conn)
+                    .await?;
+                Ok(())
+            })
         })
         .await
         .unwrap();
@@ -414,10 +418,10 @@ async fn unknown_publication_and_settlement_recover_exact_escrow_after_restart()
 #[tokio::test]
 async fn definite_storage_failure_releases_owned_leases_without_publication_or_ticket_reset() {
     let f = Fixture::new(true).await;
-    f.database.execute_write(|pool| async move {
-        sqlx::query("CREATE TRIGGER reject_escrow BEFORE UPDATE OF escrow_transaction ON tickets BEGIN SELECT RAISE(ABORT, 'test storage failure'); END").execute(&pool).await?;
+    f.database.execute_write(|conn| Box::pin(async move {
+        sqlx::query("CREATE TRIGGER reject_escrow BEFORE UPDATE OF escrow_transaction ON tickets BEGIN SELECT RAISE(ABORT, 'test storage failure'); END").execute(&mut *conn).await?;
         Ok(())
-    }).await.unwrap();
+    })).await.unwrap();
     f.watcher().await.handle_pending_invoices().await.unwrap();
     let ticket = f.ticket().await;
     assert_eq!(ticket.hash, f.ticket.hash);

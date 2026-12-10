@@ -12,6 +12,10 @@ impl UserInfo {
         self.user_store.auth_database()
     }
 
+    pub async fn ping(&self) -> Result<(), Error> {
+        self.user_store.ping().await.map_err(Error::from)
+    }
+
     pub fn new(user_store: UserStore) -> Self {
         Self {
             user_store: Arc::new(user_store),

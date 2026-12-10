@@ -438,7 +438,7 @@ impl Queue {
         })
         .unwrap();
         self.db
-            .execute_write(move |pool| async move {
+            .execute_write(move |conn| Box::pin(async move {
                 sqlx::query(
                     "INSERT INTO tickets (id, event_id, encrypted_preimage, hash, reserved_by,
                         reserved_at, paid_at, settled_at)
@@ -448,7 +448,7 @@ impl Queue {
                 .bind(parent.to_string())
                 .bind(&hash)
                 .bind(&player)
-                .execute(&pool)
+                .execute(&mut *conn)
                 .await?;
                 sqlx::query(
                     "INSERT INTO ticket_ark_escrows (ticket_id, ticket_hash, escrow_tap_tree,
@@ -458,7 +458,7 @@ impl Queue {
                 .bind(ticket.to_string())
                 .bind(&hash)
                 .bind(format!("{}:0", "00".repeat(32)))
-                .execute(&pool)
+                .execute(&mut *conn)
                 .await?;
                 if entered {
                     sqlx::query(
@@ -473,14 +473,14 @@ impl Queue {
                     .bind(format!("key-{ticket}"))
                     .bind(format!("payout-{ticket}"))
                     .bind(submission)
-                    .execute(&pool)
+                    .execute(&mut *conn)
                     .await?;
                     sqlx::query(
                         "INSERT INTO entry_payout_policies (entry_id, policy_json) VALUES (?, ?)",
                     )
                     .bind(ticket.to_string())
                     .bind(policy)
-                    .execute(&pool)
+                    .execute(&mut *conn)
                     .await?;
                     sqlx::query(
                         "INSERT INTO ticket_keymeld_registrations (ticket_id, ticket_hash,
@@ -488,11 +488,11 @@ impl Queue {
                     )
                     .bind(ticket.to_string())
                     .bind(&hash)
-                    .execute(&pool)
+                    .execute(&mut *conn)
                     .await?;
                 }
                 Ok(())
-            })
+            }))
             .await
             .unwrap();
         ticket
@@ -648,13 +648,17 @@ async fn queued_terms_come_from_the_reference_event_and_are_stored_with_their_di
     let id = queue.competition.id.to_string();
     queue
         .db
-        .execute_write(move |pool| async move {
-            sqlx::query("UPDATE queued_competitions SET terms_digest = ? WHERE competition_id = ?")
+        .execute_write(move |conn| {
+            Box::pin(async move {
+                sqlx::query(
+                    "UPDATE queued_competitions SET terms_digest = ? WHERE competition_id = ?",
+                )
                 .bind("00".repeat(32))
                 .bind(id)
-                .execute(&pool)
+                .execute(&mut *conn)
                 .await?;
-            Ok(())
+                Ok(())
+            })
         })
         .await
         .unwrap();
@@ -754,16 +758,16 @@ async fn queued_tickets_are_made_on_demand_up_to_the_cap() {
     let first_id = first.to_string();
     queue
         .db
-        .execute_write(move |pool| async move {
+        .execute_write(move |conn| Box::pin(async move {
             sqlx::query(
                 "UPDATE tickets SET payment_request = 'lnbc1', invoice_expires_at = datetime('now', '-1 minute')
                  WHERE id = ?",
             )
             .bind(first_id)
-            .execute(&pool)
+            .execute(&mut *conn)
             .await?;
             Ok(())
-        })
+        }))
         .await
         .unwrap();
     let QueuedReservation::Reserved(rotated) = reserve(first, "alice").await else {
@@ -779,16 +783,18 @@ async fn queued_tickets_are_made_on_demand_up_to_the_cap() {
     let first_id = first.to_string();
     queue
         .db
-        .execute_write(move |pool| async move {
-            sqlx::query(
-                "UPDATE tickets SET reserved_at = datetime('now', '-20 minutes'),
+        .execute_write(move |conn| {
+            Box::pin(async move {
+                sqlx::query(
+                    "UPDATE tickets SET reserved_at = datetime('now', '-20 minutes'),
                      payment_request = 'lnbc1', invoice_expires_at = datetime('now', '-1 minute')
                  WHERE id = ?",
-            )
-            .bind(first_id)
-            .execute(&pool)
-            .await?;
-            Ok(())
+                )
+                .bind(first_id)
+                .execute(&mut *conn)
+                .await?;
+                Ok(())
+            })
         })
         .await
         .unwrap();
@@ -1409,13 +1415,15 @@ async fn a_pool_that_cannot_get_its_session_retries_then_fails_to_be_refunded() 
     let id = pool_id.to_string();
     queue
         .db
-        .execute_write(move |pool| async move {
-            sqlx::query("UPDATE competitions SET created_at = ? WHERE id = ?")
-                .bind(long_ago)
-                .bind(id)
-                .execute(&pool)
-                .await?;
-            Ok(())
+        .execute_write(move |conn| {
+            Box::pin(async move {
+                sqlx::query("UPDATE competitions SET created_at = ? WHERE id = ?")
+                    .bind(long_ago)
+                    .bind(id)
+                    .execute(&mut *conn)
+                    .await?;
+                Ok(())
+            })
         })
         .await
         .unwrap();
@@ -1496,9 +1504,11 @@ async fn a_player_s_unpaid_tickets_are_listed_oldest_first_while_they_can_be_pai
         let ticket = ticket.to_string();
         let db = queue.db.clone();
         async move {
-            db.execute_write(move |pool| async move {
-                sqlx::query(sql).bind(ticket).execute(&pool).await?;
-                Ok(())
+            db.execute_write(move |conn| {
+                Box::pin(async move {
+                    sqlx::query(sql).bind(ticket).execute(&mut *conn).await?;
+                    Ok(())
+                })
             })
             .await
             .unwrap();
@@ -1600,16 +1610,18 @@ async fn an_unpaid_ticket_too_old_to_pay_for_is_released_for_a_new_entry() {
     let stale_id = stale.to_string();
     queue
         .db
-        .execute_write(move |pool| async move {
-            sqlx::query(
-                "UPDATE tickets SET payment_request = 'lnbc1',
+        .execute_write(move |conn| {
+            Box::pin(async move {
+                sqlx::query(
+                    "UPDATE tickets SET payment_request = 'lnbc1',
                      invoice_expires_at = datetime('now', '+1 hour')
                  WHERE id = ?",
-            )
-            .bind(stale_id)
-            .execute(&pool)
-            .await?;
-            Ok(())
+                )
+                .bind(stale_id)
+                .execute(&mut *conn)
+                .await?;
+                Ok(())
+            })
         })
         .await
         .unwrap();
@@ -1739,28 +1751,30 @@ async fn a_player_s_paid_tickets_without_an_entry_are_listed_while_entries_are_o
         let policy = queue.policy(player, ticket, &hash);
         let db = queue.db.clone();
         async move {
-            db.execute_write(move |pool| async move {
-                sqlx::query(
-                    "INSERT INTO ticket_payout_policies (ticket_id, ticket_hash, entry_pubkey,
-                        policy_json) VALUES (?, ?, ?, ?)",
-                )
-                .bind(ticket.to_string())
-                .bind(&hash)
-                .bind(format!("key-{ticket}"))
-                .bind(policy)
-                .execute(&pool)
-                .await?;
-                if registered {
+            db.execute_write(move |conn| {
+                Box::pin(async move {
                     sqlx::query(
-                        "INSERT INTO ticket_keymeld_registrations (ticket_id, ticket_hash,
-                            registration_json) VALUES (?, ?, '{}')",
+                        "INSERT INTO ticket_payout_policies (ticket_id, ticket_hash, entry_pubkey,
+                        policy_json) VALUES (?, ?, ?, ?)",
                     )
                     .bind(ticket.to_string())
                     .bind(&hash)
-                    .execute(&pool)
+                    .bind(format!("key-{ticket}"))
+                    .bind(policy)
+                    .execute(&mut *conn)
                     .await?;
-                }
-                Ok(())
+                    if registered {
+                        sqlx::query(
+                            "INSERT INTO ticket_keymeld_registrations (ticket_id, ticket_hash,
+                            registration_json) VALUES (?, ?, '{}')",
+                        )
+                        .bind(ticket.to_string())
+                        .bind(&hash)
+                        .execute(&mut *conn)
+                        .await?;
+                    }
+                    Ok(())
+                })
             })
             .await
             .unwrap();
@@ -1836,15 +1850,17 @@ async fn a_player_s_paid_tickets_without_an_entry_are_listed_while_entries_are_o
     let competition = id.to_string();
     queue
         .db
-        .execute_write(move |pool| async move {
-            sqlx::query(
+        .execute_write(move |conn| {
+            Box::pin(async move {
+                sqlx::query(
                 "UPDATE competitions SET pools_formed_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now')
                  WHERE id = ?",
             )
             .bind(competition)
-            .execute(&pool)
+            .execute(&mut *conn)
             .await?;
-            Ok(())
+                Ok(())
+            })
         })
         .await
         .unwrap();

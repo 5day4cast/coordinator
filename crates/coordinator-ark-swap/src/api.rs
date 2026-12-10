@@ -54,10 +54,20 @@ pub fn router(swapper: Arc<Swapper>, token: String, holder: String) -> Router {
         .route("/v1/wallet/board", post(board))
         .route_layer(middleware::from_fn_with_state(state.clone(), authenticate));
     Router::new()
-        .route("/health", get(|| async { "ok" }))
+        .route("/health", get(health))
         .merge(authenticated)
         .with_state(state)
         .layer(middleware::from_fn(crate::request_context::request_context))
+}
+
+async fn health(State(state): State<AppState>) -> Response {
+    match state.swapper.store.ping().await {
+        Ok(()) => "ok".into_response(),
+        Err(error) => {
+            log::warn!("health check failed: {error:#}");
+            (StatusCode::SERVICE_UNAVAILABLE, "database unavailable").into_response()
+        }
+    }
 }
 
 async fn indexer_stats(State(state): State<AppState>) -> Json<serde_json::Value> {
@@ -326,13 +336,93 @@ fn failure(status: StatusCode, error: anyhow::Error) -> Response {
             Json(json!({ "error": "Ark checks are busy. Please retry shortly.", "retry_after_secs": retry_secs })),
         ).into_response();
     }
+    if let Some(write_error) = error
+        .chain()
+        .find_map(|cause| cause.downcast_ref::<sole_writer::WriteError>())
+    {
+        log::error!("database write failed: {error:#}");
+        let (db_status, message) = match write_error {
+            sole_writer::WriteError::Unavailable => (
+                StatusCode::SERVICE_UNAVAILABLE,
+                "database write was not accepted",
+            ),
+            sole_writer::WriteError::Database(sqlx_error)
+                if sole_writer::is_sqlite_busy(sqlx_error) =>
+            {
+                (
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "database is busy; please retry shortly",
+                )
+            }
+            sole_writer::WriteError::OutcomeUnknown => (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "database write outcome is unknown; do not retry automatically",
+            ),
+            sole_writer::WriteError::Database(_) | sole_writer::WriteError::Invariant(_) => {
+                (StatusCode::INTERNAL_SERVER_ERROR, "internal database error")
+            }
+        };
+        return (db_status, Json(json!({ "error": message }))).into_response();
+    }
+    if error
+        .chain()
+        .find_map(|cause| cause.downcast_ref::<sqlx::Error>())
+        .is_some_and(sole_writer::is_sqlite_busy)
+    {
+        log::warn!("database read busy: {error:#}");
+        return (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(json!({ "error": "database is busy; please retry shortly" })),
+        )
+            .into_response();
+    }
     log::warn!("{status}: {error:#}");
     (status, Json(json!({ "error": format!("{error:#}") }))).into_response()
 }
 
 #[cfg(test)]
 mod tests {
+    use std::borrow::Cow;
+    use std::fmt;
+
     use super::*;
+
+    #[derive(Debug)]
+    struct FakeBusyDbError;
+
+    impl fmt::Display for FakeBusyDbError {
+        fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            f.write_str("database is locked (private path detail)")
+        }
+    }
+
+    impl std::error::Error for FakeBusyDbError {}
+
+    impl sqlx::error::DatabaseError for FakeBusyDbError {
+        fn message(&self) -> &str {
+            "database is locked"
+        }
+
+        fn code(&self) -> Option<Cow<'_, str>> {
+            Some(Cow::Borrowed("5"))
+        }
+
+        fn as_error(&self) -> &(dyn std::error::Error + Send + Sync + 'static) {
+            self
+        }
+
+        fn as_error_mut(&mut self) -> &mut (dyn std::error::Error + Send + Sync + 'static) {
+            self
+        }
+
+        fn into_error(self: Box<Self>) -> Box<dyn std::error::Error + Send + Sync + 'static> {
+            self
+        }
+
+        fn kind(&self) -> sqlx::error::ErrorKind {
+            sqlx::error::ErrorKind::Other
+        }
+    }
 
     #[tokio::test]
     async fn quota_deferral_is_retryable_and_does_not_blame_the_user_or_upstream() {
@@ -350,6 +440,51 @@ mod tests {
         let body: serde_json::Value = serde_json::from_slice(&body).unwrap();
         assert_eq!(body["retry_after_secs"], 240);
         assert_eq!(body["error"], "Ark checks are busy. Please retry shortly.");
+    }
+
+    #[tokio::test]
+    async fn database_write_and_busy_errors_map_to_503_or_500_without_leaking_details() {
+        for (error, expected_status, expected_message) in [
+            (
+                anyhow::Error::new(sole_writer::WriteError::Unavailable).context("insert swap"),
+                StatusCode::SERVICE_UNAVAILABLE,
+                "database write was not accepted",
+            ),
+            (
+                anyhow::Error::new(sole_writer::WriteError::Database(sqlx::Error::Database(
+                    Box::new(FakeBusyDbError),
+                )))
+                .context("insert swap"),
+                StatusCode::SERVICE_UNAVAILABLE,
+                "database is busy; please retry shortly",
+            ),
+            (
+                anyhow::Error::new(sole_writer::WriteError::OutcomeUnknown).context("insert swap"),
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "database write outcome is unknown; do not retry automatically",
+            ),
+            (
+                anyhow::Error::new(sole_writer::WriteError::Database(sqlx::Error::Protocol(
+                    "private sqlite detail".into(),
+                ))),
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "internal database error",
+            ),
+            (
+                anyhow::Error::new(sqlx::Error::Database(Box::new(FakeBusyDbError)))
+                    .context("read swap"),
+                StatusCode::SERVICE_UNAVAILABLE,
+                "database is busy; please retry shortly",
+            ),
+        ] {
+            let response = failure(StatusCode::BAD_REQUEST, error);
+            assert_eq!(response.status(), expected_status);
+            let body = axum::body::to_bytes(response.into_body(), 1_024)
+                .await
+                .unwrap();
+            let body: serde_json::Value = serde_json::from_slice(&body).unwrap();
+            assert_eq!(body["error"], expected_message);
+        }
     }
 
     #[test]

@@ -62,15 +62,17 @@ mod tests {
         PreimageKey::from_wallet_secret(&[1; 32])
     }
 
+    use crate::store::TestStore;
+
     #[tokio::test]
     async fn background_bursts_preserve_payment_capacity_even_across_restart() {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("reserved.sqlite");
         let now = 1_800_000_000_000;
-        let store = Store::open(&path, key()).await.unwrap();
+        let store = TestStore::open(&path, key()).await.unwrap();
         let mut tasks = tokio::task::JoinSet::new();
         for _ in 0..100 {
-            let store = store.clone();
+            let store = (*store).clone();
             tasks.spawn(async move {
                 store
                     .reserve_indexer_request(now, VtxoRequestPriority::Background)
@@ -87,10 +89,10 @@ mod tests {
         drop(store);
         let mut stores = Vec::new();
         for _ in 0..3 {
-            stores.push(Store::open(&path, key()).await.unwrap());
+            stores.push(TestStore::open(&path, key()).await.unwrap());
         }
         for index in 0..100 {
-            let store = stores[index % stores.len()].clone();
+            let store = (*stores[index % stores.len()]).clone();
             tasks.spawn(async move {
                 store
                     .reserve_indexer_request(now, VtxoRequestPriority::Payment)
@@ -122,12 +124,12 @@ mod tests {
         let path = directory.path().join("budget.sqlite");
         let mut stores = Vec::new();
         for _ in 0..3 {
-            stores.push(Store::open(&path, key()).await.unwrap());
+            stores.push(TestStore::open(&path, key()).await.unwrap());
         }
         let now = 1_800_000_000_000;
         let mut tasks = tokio::task::JoinSet::new();
         for index in 0..100 {
-            let store = stores[index % stores.len()].clone();
+            let store = (*stores[index % stores.len()]).clone();
             tasks.spawn(async move {
                 store
                     .reserve_indexer_request(now, VtxoRequestPriority::Payment)
@@ -144,7 +146,7 @@ mod tests {
         }
         assert_eq!(granted, REQUESTS);
         drop(stores);
-        let reopened = Store::open(&path, key()).await.unwrap();
+        let reopened = TestStore::open(&path, key()).await.unwrap();
         for tick in [0, 1_000, 60_000, 120_000, 239_999] {
             assert!(reopened
                 .reserve_indexer_request(now + tick, VtxoRequestPriority::Payment)
@@ -168,7 +170,7 @@ mod tests {
     #[tokio::test]
     async fn the_window_rolls_instead_of_resetting_at_wall_clock_boundaries() {
         let directory = tempfile::tempdir().unwrap();
-        let store = Store::open(&directory.path().join("budget.sqlite"), key())
+        let store = TestStore::open(&directory.path().join("budget.sqlite"), key())
             .await
             .unwrap();
         let now = 1_800_000_000_000;

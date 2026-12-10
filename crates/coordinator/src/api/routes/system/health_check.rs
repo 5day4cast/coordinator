@@ -14,8 +14,12 @@ pub struct Health {
 }
 
 pub async fn health(State(state): State<Arc<AppState>>) -> Result<Json<Health>, ApiError> {
-    // Ping the database
+    // Ping both SQLite databases (competitions and users)
     state.coordinator.ping().await.map_err(|e| {
+        error!("{}", e);
+        e
+    })?;
+    state.users_info.ping().await.map_err(|e| {
         error!("{}", e);
         e
     })?;

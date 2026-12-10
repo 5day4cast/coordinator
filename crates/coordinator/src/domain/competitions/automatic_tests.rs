@@ -486,18 +486,16 @@ impl Fixture {
             })
             .unwrap();
             let context = serde_json::to_string(&context).unwrap();
-            database.execute_write(move |pool| async move {
-                let mut tx = pool.begin().await?;
+            database.execute_write(move |conn| Box::pin(async move {
                 sqlx::query("INSERT INTO tickets (id, event_id, encrypted_preimage, hash, paid_at) VALUES (?, ?, 'unused', ?, datetime('now'))")
                     .bind(ticket_id.to_string()).bind(event_id.to_string()).bind(format!("ticket-{ticket_id}"))
-                    .execute(&mut *tx).await?;
+                    .execute(&mut *conn).await?;
                 sqlx::query("INSERT INTO entries (id, event_id, ticket_id, pubkey, ephemeral_pubkey, payout_hash, entry_submission, keymeld_registration_context, keymeld_escrow_policy) VALUES (?, ?, ?, 'offline-owner', ?, ?, ?, ?, ?)")
                     .bind(entry_id.to_string()).bind(event_id.to_string()).bind(ticket_id.to_string()).bind(key.to_string())
                     .bind(hex::encode(dlctix::hashlock::sha256(&[key_byte + 1; 32]))).bind(submission).bind(context).bind(signed_json)
-                    .execute(&mut *tx).await?;
-                tx.commit().await?;
+                    .execute(&mut *conn).await?;
                 Ok(())
-            }).await.unwrap();
+            })).await.unwrap();
             coordinator
                 .competition_store
                 .store_entry_payout_policy(entry_id, serde_json::to_string(&policy).unwrap())
@@ -616,11 +614,13 @@ impl Fixture {
 
     async fn ready_retries(&self) {
         self.database
-            .execute_write(|pool| async move {
-                sqlx::query("UPDATE payout_jobs SET retry_at = 0")
-                    .execute(&pool)
-                    .await?;
-                Ok(())
+            .execute_write(|conn| {
+                Box::pin(async move {
+                    sqlx::query("UPDATE payout_jobs SET retry_at = 0")
+                        .execute(&mut *conn)
+                        .await?;
+                    Ok(())
+                })
             })
             .await
             .unwrap();
@@ -1045,12 +1045,14 @@ async fn an_unreadable_competition_does_not_stall_payouts_for_other_competitions
     store.update_competitions(vec![unreadable]).await.unwrap();
     store.enable_automatic_payouts(unreadable_id).await.unwrap();
     f.database
-        .execute_write(move |pool| async move {
-            sqlx::query("UPDATE competitions SET signed_contract = 'truncated {' WHERE id = ?")
-                .bind(unreadable_id.to_string())
-                .execute(&pool)
-                .await?;
-            Ok(())
+        .execute_write(move |conn| {
+            Box::pin(async move {
+                sqlx::query("UPDATE competitions SET signed_contract = 'truncated {' WHERE id = ?")
+                    .bind(unreadable_id.to_string())
+                    .execute(&mut *conn)
+                    .await?;
+                Ok(())
+            })
         })
         .await
         .unwrap();
@@ -1120,13 +1122,17 @@ async fn contract_generation_preserves_previously_authorized_payout_tables() {
         // Seed the economics accepted before upgrading; the normal store
         // intentionally refuses to replace an entry's accepted authorization.
         f.database
-            .execute_write(move |pool| async move {
-                sqlx::query("UPDATE entry_payout_policies SET policy_json = ? WHERE entry_id = ?")
+            .execute_write(move |conn| {
+                Box::pin(async move {
+                    sqlx::query(
+                        "UPDATE entry_payout_policies SET policy_json = ? WHERE entry_id = ?",
+                    )
                     .bind(json)
                     .bind(entry_id.to_string())
-                    .execute(&pool)
+                    .execute(&mut *conn)
                     .await?;
-                Ok(())
+                    Ok(())
+                })
             })
             .await
             .unwrap();
@@ -1157,13 +1163,15 @@ async fn contract_generation_rejects_mixed_or_missing_entry_payout_authorization
     let json = serde_json::to_string(&policy).unwrap();
     let entry_id = f.loser;
     f.database
-        .execute_write(move |pool| async move {
-            sqlx::query("UPDATE entry_payout_policies SET policy_json = ? WHERE entry_id = ?")
-                .bind(json)
-                .bind(entry_id.to_string())
-                .execute(&pool)
-                .await?;
-            Ok(())
+        .execute_write(move |conn| {
+            Box::pin(async move {
+                sqlx::query("UPDATE entry_payout_policies SET policy_json = ? WHERE entry_id = ?")
+                    .bind(json)
+                    .bind(entry_id.to_string())
+                    .execute(&mut *conn)
+                    .await?;
+                Ok(())
+            })
         })
         .await
         .unwrap();
@@ -1176,12 +1184,14 @@ async fn contract_generation_rejects_mixed_or_missing_entry_payout_authorization
         .contains("different payout tables"));
 
     f.database
-        .execute_write(move |pool| async move {
-            sqlx::query("DELETE FROM entry_payout_policies WHERE entry_id = ?")
-                .bind(entry_id.to_string())
-                .execute(&pool)
-                .await?;
-            Ok(())
+        .execute_write(move |conn| {
+            Box::pin(async move {
+                sqlx::query("DELETE FROM entry_payout_policies WHERE entry_id = ?")
+                    .bind(entry_id.to_string())
+                    .execute(&mut *conn)
+                    .await?;
+                Ok(())
+            })
         })
         .await
         .unwrap();
@@ -1397,12 +1407,12 @@ impl TicketFixture {
         for (index, ticket_id) in tickets.into_iter().enumerate() {
             let preimage = [40 + index as u8; 32];
             let hash = hex::encode(dlctix::hashlock::sha256(&preimage));
-            database.execute_write(move |pool| async move {
+            database.execute_write(move |conn| Box::pin(async move {
                 sqlx::query("INSERT INTO tickets (id, event_id, encrypted_preimage, hash) VALUES (?, ?, ?, ?)")
                     .bind(ticket_id.to_string()).bind(event_id.to_string()).bind(hex::encode(preimage)).bind(hash)
-                    .execute(&pool).await?;
+                    .execute(&mut *conn).await?;
                 Ok(())
-            }).await.unwrap();
+            })).await.unwrap();
         }
         let session = session([UserId::from(tickets[0]), UserId::from(tickets[1])]);
         let stored = StoredDlcKeygenSession::from_session(

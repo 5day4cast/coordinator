@@ -74,42 +74,31 @@ impl UserStore {
         self.db_connection.ping().await
     }
 
+    #[sole_writer::write(db = self.db_connection, conn, now)]
     pub async fn register_user(
         &self,
         nostr_pubkey: String,
         user: RegisterPayload,
     ) -> Result<User, Error> {
-        let now = OffsetDateTime::now_utc();
-        let encrypted_key = user.encrypted_bitcoin_private_key.clone();
-        let network = user.network.clone();
-        let lightning_address = user.lightning_address.clone();
-
-        let user = self
-            .db_connection
-            .execute_write(move |pool| async move {
-                sqlx::query_as::<_, User>(
-                    "INSERT INTO user (
-                        nostr_pubkey,
-                        encrypted_bitcoin_private_key,
-                        network,
-                        lightning_address,
-                        created_at,
-                        updated_at
-                    ) VALUES (?, ?, ?, ?, ?, ?)
-                    RETURNING nostr_pubkey, encrypted_bitcoin_private_key, network, username, password_hash, encrypted_nsec, lightning_address, created_at, updated_at",
-                )
-                .bind(nostr_pubkey)
-                .bind(encrypted_key)
-                .bind(network)
-                .bind(lightning_address)
-                .bind(now)
-                .bind(now)
-                .fetch_one(&pool)
-                .await
-            })
-            .await
-            .map_err(Error::from)?;
-
+        let user = sqlx::query_as::<_, User>(
+            "INSERT INTO user (
+                nostr_pubkey,
+                encrypted_bitcoin_private_key,
+                network,
+                lightning_address,
+                created_at,
+                updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?)
+            RETURNING nostr_pubkey, encrypted_bitcoin_private_key, network, username, password_hash, encrypted_nsec, lightning_address, created_at, updated_at",
+        )
+        .bind(nostr_pubkey)
+        .bind(user.encrypted_bitcoin_private_key)
+        .bind(user.network)
+        .bind(user.lightning_address)
+        .bind(now)
+        .bind(now)
+        .fetch_one(&mut *conn)
+        .await?;
         Ok(user)
     }
 
@@ -140,65 +129,49 @@ impl UserStore {
         nostr_pubkey: &str,
         user: RegisterPayload,
     ) -> Result<User, Error> {
-        let now = OffsetDateTime::now_utc();
-        let nostr_pubkey_owned = nostr_pubkey.to_string();
-        let encrypted_key = user.encrypted_bitcoin_private_key.clone();
-        let network = user.network.clone();
+        self.update_user_owned(nostr_pubkey.to_string(), user).await
+    }
 
-        let rows_affected = self
-            .db_connection
-            .execute_write(move |pool| async move {
-                let result = sqlx::query(
-                    "UPDATE user
-                     SET encrypted_bitcoin_private_key = ?,
-                         network = ?,
-                         updated_at = ?
-                     WHERE nostr_pubkey = ?",
-                )
-                .bind(encrypted_key)
-                .bind(network)
-                .bind(now)
-                .bind(nostr_pubkey_owned)
-                .execute(&pool)
-                .await?;
-                Ok(result.rows_affected())
-            })
-            .await
-            .map_err(Error::from)?;
-
-        if rows_affected == 0 {
-            return Err(Error::NotFound(format!(
-                "User not found with pubkey: {}",
-                nostr_pubkey
-            )));
-        }
-
-        // Return the updated user
-        self.login(nostr_pubkey.to_string()).await
+    #[sole_writer::write(db = self.db_connection, conn, now)]
+    async fn update_user_owned(
+        &self,
+        nostr_pubkey: String,
+        user: RegisterPayload,
+    ) -> Result<User, Error> {
+        let updated = sqlx::query_as::<_, User>(
+            "UPDATE user
+             SET encrypted_bitcoin_private_key = ?,
+                 network = ?,
+                 updated_at = ?
+             WHERE nostr_pubkey = ?
+             RETURNING nostr_pubkey, encrypted_bitcoin_private_key, network, username, password_hash, encrypted_nsec, lightning_address, created_at, updated_at",
+        )
+        .bind(user.encrypted_bitcoin_private_key)
+        .bind(user.network)
+        .bind(now)
+        .bind(&nostr_pubkey)
+        .fetch_optional(&mut *conn)
+        .await?;
+        updated
+            .ok_or_else(|| Error::NotFound(format!("User not found with pubkey: {}", nostr_pubkey)))
     }
 
     pub async fn delete_user(&self, nostr_pubkey: &str) -> Result<(), Error> {
-        let nostr_pubkey_owned = nostr_pubkey.to_string();
+        self.delete_user_owned(nostr_pubkey.to_string()).await
+    }
 
-        let rows_affected = self
-            .db_connection
-            .execute_write(move |pool| async move {
-                let result = sqlx::query("DELETE FROM user WHERE nostr_pubkey = ?")
-                    .bind(nostr_pubkey_owned)
-                    .execute(&pool)
-                    .await?;
-                Ok(result.rows_affected())
-            })
-            .await
-            .map_err(Error::from)?;
-
-        if rows_affected == 0 {
+    #[sole_writer::write(db = self.db_connection, conn)]
+    async fn delete_user_owned(&self, nostr_pubkey: String) -> Result<(), Error> {
+        let result = sqlx::query("DELETE FROM user WHERE nostr_pubkey = ?")
+            .bind(&nostr_pubkey)
+            .execute(&mut *conn)
+            .await?;
+        if result.rows_affected() == 0 {
             return Err(Error::NotFound(format!(
                 "User not found with pubkey: {}",
                 nostr_pubkey
             )));
         }
-
         Ok(())
     }
 
@@ -305,26 +278,28 @@ impl UserStore {
         nostr_pubkey: &str,
         display_name: Option<String>,
     ) -> Result<(), Error> {
-        let now = OffsetDateTime::now_utc();
-        let nostr_pubkey = nostr_pubkey.to_string();
-        let updated = self
-            .db_connection
-            .execute_write(move |pool| async move {
-                sqlx::query(
-                    "UPDATE user
-                    SET display_name = ?,
-                        updated_at = ?
-                    WHERE nostr_pubkey = ?",
-                )
-                .bind(display_name)
-                .bind(now)
-                .bind(&nostr_pubkey)
-                .execute(&pool)
-                .await
-                .map(|result| result.rows_affected())
-            })
+        self.update_display_name_owned(nostr_pubkey.to_string(), display_name)
             .await
-            .map_err(Error::from)?;
+    }
+
+    #[sole_writer::write(db = self.db_connection, conn, now)]
+    async fn update_display_name_owned(
+        &self,
+        nostr_pubkey: String,
+        display_name: Option<String>,
+    ) -> Result<(), Error> {
+        let updated = sqlx::query(
+            "UPDATE user
+            SET display_name = ?,
+                updated_at = ?
+            WHERE nostr_pubkey = ?",
+        )
+        .bind(display_name)
+        .bind(now)
+        .bind(&nostr_pubkey)
+        .execute(&mut *conn)
+        .await?
+        .rows_affected();
         if updated == 0 {
             return Err(Error::NotFound("User not found".to_string()));
         }
@@ -348,26 +323,28 @@ impl UserStore {
         nostr_pubkey: &str,
         avatar: Option<String>,
     ) -> Result<(), Error> {
-        let now = OffsetDateTime::now_utc();
-        let nostr_pubkey = nostr_pubkey.to_string();
-        let updated = self
-            .db_connection
-            .execute_write(move |pool| async move {
-                sqlx::query(
-                    "UPDATE user
-                    SET avatar = ?,
-                        updated_at = ?
-                    WHERE nostr_pubkey = ?",
-                )
-                .bind(avatar)
-                .bind(now)
-                .bind(&nostr_pubkey)
-                .execute(&pool)
-                .await
-                .map(|result| result.rows_affected())
-            })
+        self.update_avatar_owned(nostr_pubkey.to_string(), avatar)
             .await
-            .map_err(Error::from)?;
+    }
+
+    #[sole_writer::write(db = self.db_connection, conn, now)]
+    async fn update_avatar_owned(
+        &self,
+        nostr_pubkey: String,
+        avatar: Option<String>,
+    ) -> Result<(), Error> {
+        let updated = sqlx::query(
+            "UPDATE user
+            SET avatar = ?,
+                updated_at = ?
+            WHERE nostr_pubkey = ?",
+        )
+        .bind(avatar)
+        .bind(now)
+        .bind(&nostr_pubkey)
+        .execute(&mut *conn)
+        .await?
+        .rows_affected();
         if updated == 0 {
             return Err(Error::NotFound("User not found".to_string()));
         }
@@ -430,6 +407,7 @@ impl UserStore {
         Ok(users)
     }
 
+    #[sole_writer::write(db = self.db_connection, conn, now)]
     pub async fn register_username_user(&self, user: NewUsernameUser) -> Result<User, Error> {
         let NewUsernameUser {
             nostr_pubkey,
@@ -440,39 +418,32 @@ impl UserStore {
             network,
             lightning_address,
         } = user;
-        let now = OffsetDateTime::now_utc();
 
-        let user = self
-            .db_connection
-            .execute_write(move |pool| async move {
-                sqlx::query_as::<_, User>(
-                    "INSERT INTO user (
-                        nostr_pubkey,
-                        encrypted_bitcoin_private_key,
-                        network,
-                        username,
-                        password_hash,
-                        encrypted_nsec,
-                        lightning_address,
-                        created_at,
-                        updated_at
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-                    RETURNING nostr_pubkey, encrypted_bitcoin_private_key, network, username, password_hash, encrypted_nsec, lightning_address, created_at, updated_at",
-                )
-                .bind(nostr_pubkey)
-                .bind(encrypted_bitcoin_private_key)
-                .bind(network)
-                .bind(username)
-                .bind(password_hash)
-                .bind(encrypted_nsec)
-                .bind(lightning_address)
-                .bind(now)
-                .bind(now)
-                .fetch_one(&pool)
-                .await
-            })
-            .await
-            .map_err(Error::from)?;
+        let user = sqlx::query_as::<_, User>(
+            "INSERT INTO user (
+                nostr_pubkey,
+                encrypted_bitcoin_private_key,
+                network,
+                username,
+                password_hash,
+                encrypted_nsec,
+                lightning_address,
+                created_at,
+                updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            RETURNING nostr_pubkey, encrypted_bitcoin_private_key, network, username, password_hash, encrypted_nsec, lightning_address, created_at, updated_at",
+        )
+        .bind(nostr_pubkey)
+        .bind(encrypted_bitcoin_private_key)
+        .bind(network)
+        .bind(username)
+        .bind(password_hash)
+        .bind(encrypted_nsec)
+        .bind(lightning_address)
+        .bind(now)
+        .bind(now)
+        .fetch_one(&mut *conn)
+        .await?;
 
         Ok(user)
     }
@@ -560,29 +531,35 @@ impl UserStore {
         new_password_hash: String,
         new_encrypted_nsec: String,
     ) -> Result<(), Error> {
-        let now = OffsetDateTime::now_utc();
-        let nostr_pubkey_owned = nostr_pubkey.to_string();
+        self.update_password_owned(
+            nostr_pubkey.to_string(),
+            new_password_hash,
+            new_encrypted_nsec,
+        )
+        .await
+    }
 
-        let rows_affected = self
-            .db_connection
-            .execute_write(move |pool| async move {
-                let result = sqlx::query(
-                    "UPDATE user
-                     SET password_hash = ?,
-                         encrypted_nsec = ?,
-                         updated_at = ?
-                     WHERE nostr_pubkey = ?",
-                )
-                .bind(new_password_hash)
-                .bind(new_encrypted_nsec)
-                .bind(now)
-                .bind(nostr_pubkey_owned)
-                .execute(&pool)
-                .await?;
-                Ok(result.rows_affected())
-            })
-            .await
-            .map_err(Error::from)?;
+    #[sole_writer::write(db = self.db_connection, conn, now)]
+    async fn update_password_owned(
+        &self,
+        nostr_pubkey: String,
+        new_password_hash: String,
+        new_encrypted_nsec: String,
+    ) -> Result<(), Error> {
+        let rows_affected = sqlx::query(
+            "UPDATE user
+             SET password_hash = ?,
+                 encrypted_nsec = ?,
+                 updated_at = ?
+             WHERE nostr_pubkey = ?",
+        )
+        .bind(new_password_hash)
+        .bind(new_encrypted_nsec)
+        .bind(now)
+        .bind(&nostr_pubkey)
+        .execute(&mut *conn)
+        .await?
+        .rows_affected();
 
         if rows_affected == 0 {
             return Err(Error::NotFound(format!(
@@ -599,26 +576,28 @@ impl UserStore {
         nostr_pubkey: &str,
         lightning_address: String,
     ) -> Result<(), Error> {
-        let now = OffsetDateTime::now_utc();
-        let nostr_pubkey = nostr_pubkey.to_string();
-        let updated = self
-            .db_connection
-            .execute_write(move |pool| async move {
-                sqlx::query(
-                    "UPDATE user
-                    SET lightning_address = ?,
-                        updated_at = ?
-                    WHERE nostr_pubkey = ?",
-                )
-                .bind(lightning_address)
-                .bind(now)
-                .bind(&nostr_pubkey)
-                .execute(&pool)
-                .await
-                .map(|result| result.rows_affected())
-            })
+        self.update_lightning_address_owned(nostr_pubkey.to_string(), lightning_address)
             .await
-            .map_err(Error::from)?;
+    }
+
+    #[sole_writer::write(db = self.db_connection, conn, now)]
+    async fn update_lightning_address_owned(
+        &self,
+        nostr_pubkey: String,
+        lightning_address: String,
+    ) -> Result<(), Error> {
+        let updated = sqlx::query(
+            "UPDATE user
+            SET lightning_address = ?,
+                updated_at = ?
+            WHERE nostr_pubkey = ?",
+        )
+        .bind(lightning_address)
+        .bind(now)
+        .bind(&nostr_pubkey)
+        .execute(&mut *conn)
+        .await?
+        .rows_affected();
         if updated == 0 {
             return Err(Error::NotFound("User not found".to_string()));
         }
@@ -636,27 +615,28 @@ impl UserStore {
     }
 
     pub async fn update_username(&self, nostr_pubkey: &str, username: String) -> Result<(), Error> {
-        let now = OffsetDateTime::now_utc();
-        let nostr_pubkey_owned = nostr_pubkey.to_string();
-
-        let rows_affected = self
-            .db_connection
-            .execute_write(move |pool| async move {
-                let result = sqlx::query(
-                    "UPDATE user
-                     SET username = ?,
-                         updated_at = ?
-                     WHERE nostr_pubkey = ?",
-                )
-                .bind(username)
-                .bind(now)
-                .bind(nostr_pubkey_owned)
-                .execute(&pool)
-                .await?;
-                Ok(result.rows_affected())
-            })
+        self.update_username_owned(nostr_pubkey.to_string(), username)
             .await
-            .map_err(Error::from)?;
+    }
+
+    #[sole_writer::write(db = self.db_connection, conn, now)]
+    async fn update_username_owned(
+        &self,
+        nostr_pubkey: String,
+        username: String,
+    ) -> Result<(), Error> {
+        let rows_affected = sqlx::query(
+            "UPDATE user
+             SET username = ?,
+                 updated_at = ?
+             WHERE nostr_pubkey = ?",
+        )
+        .bind(username)
+        .bind(now)
+        .bind(&nostr_pubkey)
+        .execute(&mut *conn)
+        .await?
+        .rows_affected();
 
         if rows_affected == 0 {
             return Err(Error::NotFound(format!(
@@ -671,23 +651,27 @@ impl UserStore {
 
 #[cfg(test)]
 mod tests {
-    use sqlx::SqlitePool;
+    use tempfile::TempDir;
 
     use super::*;
+    use crate::infra::db::{DatabasePoolConfig, DatabaseType};
 
-    fn create_store(pool: SqlitePool) -> UserStore {
-        let db = DBConnection::new_with_pools(
-            "test".to_string(),
-            ":memory:".to_string(),
-            pool.clone(),
-            pool,
-        );
-        UserStore::new(db)
+    async fn create_store() -> (TempDir, UserStore) {
+        let dir = tempfile::tempdir().unwrap();
+        let db = DBConnection::new(
+            dir.path().to_str().unwrap(),
+            "users",
+            DatabasePoolConfig::testing(),
+            DatabaseType::Users,
+        )
+        .await
+        .unwrap();
+        (dir, UserStore::new(db))
     }
 
-    #[sqlx::test(migrations = "./migrations/users")]
-    async fn test_user_registration_and_login(pool: SqlitePool) {
-        let store = create_store(pool);
+    #[tokio::test]
+    async fn test_user_registration_and_login() {
+        let (_dir, store) = create_store().await;
 
         let register_payload = RegisterPayload {
             encrypted_bitcoin_private_key: "encrypted_key_123".to_string(),
@@ -716,9 +700,9 @@ mod tests {
         assert!(matches!(result, Err(Error::NotFound(_))));
     }
 
-    #[sqlx::test(migrations = "./migrations/users")]
-    async fn test_user_exists(pool: SqlitePool) {
-        let store = create_store(pool);
+    #[tokio::test]
+    async fn test_user_exists() {
+        let (_dir, store) = create_store().await;
 
         let register_payload = RegisterPayload {
             encrypted_bitcoin_private_key: "encrypted_key_123".to_string(),
@@ -737,9 +721,9 @@ mod tests {
         assert!(store.user_exists("test_pubkey").await.unwrap());
     }
 
-    #[sqlx::test(migrations = "./migrations/users")]
-    async fn test_user_update(pool: SqlitePool) {
-        let store = create_store(pool);
+    #[tokio::test]
+    async fn test_user_update() {
+        let (_dir, store) = create_store().await;
 
         let register_payload = RegisterPayload {
             encrypted_bitcoin_private_key: "encrypted_key_123".to_string(),
@@ -771,9 +755,9 @@ mod tests {
         assert_eq!(updated_user.network, "mainnet");
     }
 
-    #[sqlx::test(migrations = "./migrations/users")]
-    async fn test_get_all_users(pool: SqlitePool) {
-        let store = create_store(pool);
+    #[tokio::test]
+    async fn test_get_all_users() {
+        let (_dir, store) = create_store().await;
 
         for i in 0..3 {
             let payload = RegisterPayload {
@@ -795,9 +779,9 @@ mod tests {
         assert_eq!(count, 3);
     }
 
-    #[sqlx::test(migrations = "./migrations/users")]
-    async fn test_get_users_by_network(pool: SqlitePool) {
-        let store = create_store(pool);
+    #[tokio::test]
+    async fn test_get_users_by_network() {
+        let (_dir, store) = create_store().await;
 
         let testnet_payload = RegisterPayload {
             encrypted_bitcoin_private_key: "testnet_key".to_string(),
@@ -830,9 +814,9 @@ mod tests {
         assert_eq!(mainnet_users[0].network, "mainnet");
     }
 
-    #[sqlx::test(migrations = "./migrations/users")]
-    async fn test_get_recent_users(pool: SqlitePool) {
-        let store = create_store(pool);
+    #[tokio::test]
+    async fn test_get_recent_users() {
+        let (_dir, store) = create_store().await;
 
         for i in 0..5 {
             let payload = RegisterPayload {
@@ -851,9 +835,9 @@ mod tests {
         assert_eq!(recent_users.len(), 3);
     }
 
-    #[sqlx::test(migrations = "./migrations/users")]
-    async fn signups_are_counted_from_a_time_on(pool: SqlitePool) {
-        let store = create_store(pool.clone());
+    #[tokio::test]
+    async fn signups_are_counted_from_a_time_on() {
+        let (_dir, store) = create_store().await;
         for i in 0..3 {
             let payload = RegisterPayload {
                 encrypted_bitcoin_private_key: format!("key_{}", i),
@@ -867,19 +851,26 @@ mod tests {
                 .unwrap();
         }
         let now = OffsetDateTime::now_utc();
-        sqlx::query("UPDATE user SET created_at = ? WHERE nostr_pubkey = 'pubkey_0'")
-            .bind(now - time::Duration::hours(2))
-            .execute(&pool)
+        store
+            .db_connection
+            .execute_write(move |conn| {
+                Box::pin(async move {
+                    sqlx::query("UPDATE user SET created_at = ? WHERE nostr_pubkey = 'pubkey_0'")
+                        .bind(now - time::Duration::hours(2))
+                        .execute(&mut *conn)
+                        .await?;
+                    // A row stamped by SQLite's own CURRENT_TIMESTAMP counts too.
+                    sqlx::query(
+                        "INSERT INTO user (nostr_pubkey, encrypted_bitcoin_private_key, network)
+                         VALUES ('sqlite_default', 'key_default', 'testnet')",
+                    )
+                    .execute(&mut *conn)
+                    .await?;
+                    Ok(())
+                })
+            })
             .await
             .unwrap();
-        // A row stamped by SQLite's own CURRENT_TIMESTAMP counts too.
-        sqlx::query(
-            "INSERT INTO user (nostr_pubkey, encrypted_bitcoin_private_key, network)
-             VALUES ('sqlite_default', 'key_default', 'testnet')",
-        )
-        .execute(&pool)
-        .await
-        .unwrap();
 
         let hour_ago = now - time::Duration::hours(1);
         assert_eq!(store.count_signups_since(hour_ago).await.unwrap(), 3);
@@ -899,9 +890,9 @@ mod tests {
         );
     }
 
-    #[sqlx::test(migrations = "./migrations/users")]
-    async fn test_delete_user(pool: SqlitePool) {
-        let store = create_store(pool);
+    #[tokio::test]
+    async fn test_delete_user() {
+        let (_dir, store) = create_store().await;
 
         let register_payload = RegisterPayload {
             encrypted_bitcoin_private_key: "encrypted_key_123".to_string(),
@@ -924,16 +915,16 @@ mod tests {
         assert!(matches!(result, Err(Error::NotFound(_))));
     }
 
-    #[sqlx::test(migrations = "./migrations/users")]
-    async fn test_ping(pool: SqlitePool) {
-        let store = create_store(pool);
+    #[tokio::test]
+    async fn test_ping() {
+        let (_dir, store) = create_store().await;
 
         store.ping().await.unwrap();
     }
 
-    #[sqlx::test(migrations = "./migrations/users")]
-    async fn chat_reads_a_players_name_and_avatar_together(pool: SqlitePool) {
-        let store = create_store(pool);
+    #[tokio::test]
+    async fn chat_reads_a_players_name_and_avatar_together() {
+        let (_dir, store) = create_store().await;
         let payload = RegisterPayload {
             encrypted_bitcoin_private_key: "encrypted_key_123".to_string(),
             network: "testnet".to_string(),

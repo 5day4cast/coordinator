@@ -451,7 +451,7 @@ mod tests {
     #[tokio::test]
     async fn a_paid_refund_is_recorded_while_a_boarding_holds_the_wallet() {
         let directory = tempfile::tempdir().unwrap();
-        let store = Store::open(
+        let store = crate::store::TestStore::open(
             &directory.path().join("swaps.sqlite"),
             crate::preimages::PreimageKey::from_wallet_secret(&[1u8; 32]),
         )

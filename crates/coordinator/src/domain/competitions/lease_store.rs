@@ -82,29 +82,31 @@ impl CompetitionStore {
     ) -> Result<Option<Lease>, DatabaseWriteError> {
         let (resource, holder) = (resource.to_owned(), holder.to_owned());
         self.db_connection
-            .execute_write(move |pool| async move {
-                let (expires_at, now) = (expiry(ttl), unix_now_ms());
-                let token: Option<i64> = sqlx::query_scalar(
-                    "INSERT INTO leases (resource, holder, token, expires_at) VALUES (?1, ?2, 1, ?3)
-                     ON CONFLICT (resource) DO UPDATE SET
-                         token = CASE WHEN leases.holder = excluded.holder
-                             THEN leases.token ELSE leases.token + 1 END,
-                         holder = excluded.holder,
-                         expires_at = excluded.expires_at
-                     WHERE leases.holder = excluded.holder OR leases.expires_at <= ?4
-                     RETURNING token",
-                )
-                .bind(&resource)
-                .bind(&holder)
-                .bind(expires_at)
-                .bind(now)
-                .fetch_optional(&pool)
-                .await?;
-                Ok(token.map(|token| Lease {
-                    resource,
-                    holder,
-                    token,
-                }))
+            .execute_write(move |conn| {
+                Box::pin(async move {
+                    let (expires_at, now) = (expiry(ttl), unix_now_ms());
+                    let token: Option<i64> = sqlx::query_scalar(
+                        "INSERT INTO leases (resource, holder, token, expires_at) VALUES (?1, ?2, 1, ?3)
+                         ON CONFLICT (resource) DO UPDATE SET
+                             token = CASE WHEN leases.holder = excluded.holder
+                                 THEN leases.token ELSE leases.token + 1 END,
+                             holder = excluded.holder,
+                             expires_at = excluded.expires_at
+                         WHERE leases.holder = excluded.holder OR leases.expires_at <= ?4
+                         RETURNING token",
+                    )
+                    .bind(&resource)
+                    .bind(&holder)
+                    .bind(expires_at)
+                    .bind(now)
+                    .fetch_optional(&mut *conn)
+                    .await?;
+                    Ok(token.map(|token| Lease {
+                        resource,
+                        holder,
+                        token,
+                    }))
+                })
             })
             .await
     }
@@ -117,20 +119,22 @@ impl CompetitionStore {
     ) -> Result<bool, DatabaseWriteError> {
         let lease = lease.clone();
         self.db_connection
-            .execute_write(move |pool| async move {
-                let expires_at = expiry(ttl);
-                let renewed = sqlx::query(
-                    "UPDATE leases SET expires_at = ?
-                     WHERE resource = ? AND holder = ? AND token = ?",
-                )
-                .bind(expires_at)
-                .bind(&lease.resource)
-                .bind(&lease.holder)
-                .bind(lease.token)
-                .execute(&pool)
-                .await?
-                .rows_affected();
-                Ok(renewed == 1)
+            .execute_write(move |conn| {
+                Box::pin(async move {
+                    let expires_at = expiry(ttl);
+                    let renewed = sqlx::query(
+                        "UPDATE leases SET expires_at = ?
+                         WHERE resource = ? AND holder = ? AND token = ?",
+                    )
+                    .bind(expires_at)
+                    .bind(&lease.resource)
+                    .bind(&lease.holder)
+                    .bind(lease.token)
+                    .execute(&mut *conn)
+                    .await?
+                    .rows_affected();
+                    Ok(renewed == 1)
+                })
             })
             .await
     }
@@ -139,17 +143,19 @@ impl CompetitionStore {
     pub async fn release_lease(&self, lease: &Lease) -> Result<(), DatabaseWriteError> {
         let lease = lease.clone();
         self.db_connection
-            .execute_write(move |pool| async move {
-                sqlx::query(
-                    "UPDATE leases SET expires_at = 0
-                     WHERE resource = ? AND holder = ? AND token = ?",
-                )
-                .bind(&lease.resource)
-                .bind(&lease.holder)
-                .bind(lease.token)
-                .execute(&pool)
-                .await?;
-                Ok(())
+            .execute_write(move |conn| {
+                Box::pin(async move {
+                    sqlx::query(
+                        "UPDATE leases SET expires_at = 0
+                         WHERE resource = ? AND holder = ? AND token = ?",
+                    )
+                    .bind(&lease.resource)
+                    .bind(&lease.holder)
+                    .bind(lease.token)
+                    .execute(&mut *conn)
+                    .await?;
+                    Ok(())
+                })
             })
             .await
     }
@@ -309,16 +315,18 @@ impl CompetitionStore {
         let origin = origin.to_owned();
         let now = unix_now();
         self.db_connection
-            .execute_write(move |pool| async move {
-                sqlx::query(
-                    "INSERT INTO competition_wakes (competition_id, origin, woken_at) VALUES (?, ?, ?)",
-                )
-                .bind(competition_id.to_string())
-                .bind(&origin)
-                .bind(now)
-                .execute(&pool)
-                .await?;
-                Ok(())
+            .execute_write(move |conn| {
+                Box::pin(async move {
+                    sqlx::query(
+                        "INSERT INTO competition_wakes (competition_id, origin, woken_at) VALUES (?, ?, ?)",
+                    )
+                    .bind(competition_id.to_string())
+                    .bind(&origin)
+                    .bind(now)
+                    .execute(&mut *conn)
+                    .await?;
+                    Ok(())
+                })
             })
             .await
     }
@@ -356,16 +364,13 @@ impl CompetitionStore {
     }
 
     /// Forget wakes older than `age`; every coordinator has polled them by then.
+    #[sole_writer::write(db = self.db_connection, conn, now)]
     pub async fn prune_wakes(&self, age: Duration) -> Result<(), DatabaseWriteError> {
-        let before = unix_now().saturating_sub(age.as_secs() as i64);
-        self.db_connection
-            .execute_write(move |pool| async move {
-                sqlx::query("DELETE FROM competition_wakes WHERE woken_at < ?")
-                    .bind(before)
-                    .execute(&pool)
-                    .await?;
-                Ok(())
-            })
-            .await
+        let before = now.unix_timestamp().saturating_sub(age.as_secs() as i64);
+        sqlx::query("DELETE FROM competition_wakes WHERE woken_at < ?")
+            .bind(before)
+            .execute(&mut *conn)
+            .await?;
+        Ok(())
     }
 }

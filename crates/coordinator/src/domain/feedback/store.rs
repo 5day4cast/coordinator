@@ -146,30 +146,27 @@ impl FeedbackStore {
     }
 
     /// Store a message received at `at`; answers its id.
+    #[sole_writer::write(conn)]
     pub async fn insert(&self, feedback: NewFeedback, at: OffsetDateTime) -> Result<Uuid, Error> {
         let id = Uuid::now_v7();
         let created_at = stored_time(at);
-        self.db
-            .execute_write(move |pool| async move {
-                sqlx::query(
-                    "INSERT INTO feedback (id, created_at, message, contact, page, rid, sid, \
-                     pubkey, ip, user_agent, status) \
-                     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'new')",
-                )
-                .bind(id.to_string())
-                .bind(created_at)
-                .bind(feedback.message)
-                .bind(feedback.contact)
-                .bind(feedback.page)
-                .bind(feedback.rid)
-                .bind(feedback.sid)
-                .bind(feedback.pubkey)
-                .bind(feedback.ip)
-                .bind(feedback.user_agent)
-                .execute(&pool)
-                .await
-            })
-            .await?;
+        sqlx::query(
+            "INSERT INTO feedback (id, created_at, message, contact, page, rid, sid, \
+             pubkey, ip, user_agent, status) \
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'new')",
+        )
+        .bind(id.to_string())
+        .bind(created_at)
+        .bind(feedback.message)
+        .bind(feedback.contact)
+        .bind(feedback.page)
+        .bind(feedback.rid)
+        .bind(feedback.sid)
+        .bind(feedback.pubkey)
+        .bind(feedback.ip)
+        .bind(feedback.user_agent)
+        .execute(&mut *conn)
+        .await?;
         Ok(id)
     }
 
@@ -222,49 +219,42 @@ impl FeedbackStore {
 
     /// Set a message's status, and its note when `note` is given (an empty note clears it).
     /// Answers whether the message exists.
+    #[sole_writer::write(conn)]
     pub async fn update(
         &self,
         id: Uuid,
         status: FeedbackStatus,
         note: Option<String>,
     ) -> Result<bool, Error> {
-        let result = self
-            .db
-            .execute_write(move |pool| async move {
-                match note {
-                    Some(note) => {
-                        sqlx::query(
-                            "UPDATE feedback SET status = ?, operator_note = NULLIF(?, '') \
-                             WHERE id = ?",
-                        )
-                        .bind(status.as_str())
-                        .bind(note)
-                        .bind(id.to_string())
-                        .execute(&pool)
-                        .await
-                    }
-                    None => {
-                        sqlx::query("UPDATE feedback SET status = ? WHERE id = ?")
-                            .bind(status.as_str())
-                            .bind(id.to_string())
-                            .execute(&pool)
-                            .await
-                    }
-                }
-            })
-            .await?;
+        let result = match note {
+            Some(note) => {
+                sqlx::query(
+                    "UPDATE feedback SET status = ?, operator_note = NULLIF(?, '') \
+                     WHERE id = ?",
+                )
+                .bind(status.as_str())
+                .bind(note)
+                .bind(id.to_string())
+                .execute(&mut *conn)
+                .await?
+            }
+            None => {
+                sqlx::query("UPDATE feedback SET status = ? WHERE id = ?")
+                    .bind(status.as_str())
+                    .bind(id.to_string())
+                    .execute(&mut *conn)
+                    .await?
+            }
+        };
         Ok(result.rows_affected() > 0)
     }
 
     /// Mark a new message seen, as opening it does.
+    #[sole_writer::write(conn)]
     pub async fn mark_seen(&self, id: Uuid) -> Result<(), Error> {
-        self.db
-            .execute_write(move |pool| async move {
-                sqlx::query("UPDATE feedback SET status = 'seen' WHERE id = ? AND status = 'new'")
-                    .bind(id.to_string())
-                    .execute(&pool)
-                    .await
-            })
+        sqlx::query("UPDATE feedback SET status = 'seen' WHERE id = ? AND status = 'new'")
+            .bind(id.to_string())
+            .execute(&mut *conn)
             .await?;
         Ok(())
     }
@@ -291,38 +281,41 @@ impl FeedbackStore {
         if ids.is_empty() {
             return Ok(());
         }
-        let at = stored_time(at);
-        self.db
-            .execute_write(move |pool| async move {
-                let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
-                for id in ids {
-                    sqlx::query("UPDATE feedback SET notified_at = ? WHERE id = ?")
-                        .bind(&at)
-                        .bind(id.to_string())
-                        .execute(&mut *tx)
-                        .await?;
-                }
-                tx.commit().await
-            })
-            .await?;
+        self.mark_notified_batch(ids, stored_time(at)).await
+    }
+
+    #[sole_writer::write(conn)]
+    async fn mark_notified_batch(&self, ids: Vec<Uuid>, at: String) -> Result<(), Error> {
+        for id in ids {
+            sqlx::query("UPDATE feedback SET notified_at = ? WHERE id = ?")
+                .bind(&at)
+                .bind(id.to_string())
+                .execute(&mut *conn)
+                .await?;
+        }
         Ok(())
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use sqlx::SqlitePool;
+    use tempfile::TempDir;
     use time::macros::datetime;
 
     use super::*;
+    use crate::infra::db::{DatabasePoolConfig, DatabaseType};
 
-    fn store(pool: SqlitePool) -> FeedbackStore {
-        FeedbackStore::new(DBConnection::new_with_pools(
-            "test".to_string(),
-            ":memory:".to_string(),
-            pool.clone(),
-            pool,
-        ))
+    async fn store() -> (TempDir, FeedbackStore) {
+        let dir = tempfile::tempdir().unwrap();
+        let db = DBConnection::new(
+            dir.path().to_str().unwrap(),
+            "users",
+            DatabasePoolConfig::testing(),
+            DatabaseType::Users,
+        )
+        .await
+        .unwrap();
+        (dir, FeedbackStore::new(db))
     }
 
     fn message(text: &str) -> NewFeedback {
@@ -359,9 +352,9 @@ mod tests {
         assert!("archived".parse::<FeedbackStatus>().is_err());
     }
 
-    #[sqlx::test(migrations = "./migrations/users")]
-    async fn messages_are_stored_listed_and_updated(pool: SqlitePool) {
-        let store = store(pool);
+    #[tokio::test]
+    async fn messages_are_stored_listed_and_updated() {
+        let (_dir, store) = store().await;
         let first_at = datetime!(2026-10-07 10:00 UTC);
         let first = store.insert(message("first"), first_at).await.unwrap();
         let second = store
@@ -413,9 +406,9 @@ mod tests {
         assert!(store.get(Uuid::now_v7()).await.unwrap().is_none());
     }
 
-    #[sqlx::test(migrations = "./migrations/users")]
-    async fn a_repeat_counts_only_within_its_window(pool: SqlitePool) {
-        let store = store(pool);
+    #[tokio::test]
+    async fn a_repeat_counts_only_within_its_window() {
+        let (_dir, store) = store().await;
         let at = datetime!(2026-10-07 10:00 UTC);
         store.insert(message("same words"), at).await.unwrap();
         assert!(store
@@ -432,9 +425,9 @@ mod tests {
             .unwrap());
     }
 
-    #[sqlx::test(migrations = "./migrations/users")]
-    async fn alerts_cover_recent_unnotified_messages_once(pool: SqlitePool) {
-        let store = store(pool);
+    #[tokio::test]
+    async fn alerts_cover_recent_unnotified_messages_once() {
+        let (_dir, store) = store().await;
         let now = datetime!(2026-10-07 10:00 UTC);
         let stale = store
             .insert(message("old"), now - time::Duration::hours(25))

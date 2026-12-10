@@ -578,8 +578,9 @@ impl Fixture {
         let hash = hex::encode(bitcoin::hashes::sha256::Hash::hash(&preimage).to_byte_array());
         let (competition_id, ticket_hash) = (self.competition_id.to_string(), hash.clone());
         self.database
-            .execute_write(move |pool| async move {
-                sqlx::query(
+            .execute_write(move |conn| {
+                Box::pin(async move {
+                    sqlx::query(
                     "INSERT INTO tickets (id, event_id, encrypted_preimage, hash, payment_request,
                         reserved_at, reserved_by)
                      VALUES (?, ?, ?, ?, 'lntbs1swap', datetime('now'), 'player')",
@@ -588,9 +589,10 @@ impl Fixture {
                 .bind(competition_id)
                 .bind(hex::encode(preimage))
                 .bind(ticket_hash)
-                .execute(&pool)
+                .execute(&mut *conn)
                 .await?;
-                Ok(())
+                    Ok(())
+                })
             })
             .await
             .unwrap();
@@ -765,24 +767,26 @@ impl Fixture {
         let entry_key = registration.ephemeral_pubkey.clone();
         let context = serde_json::to_string(&registration.keymeld_registration_context).unwrap();
         self.database
-            .execute_write(move |pool| async move {
-                sqlx::query(
-                    "INSERT INTO entries (id, event_id, ticket_id, pubkey, ephemeral_pubkey,
+            .execute_write(move |conn| {
+                Box::pin(async move {
+                    sqlx::query(
+                        "INSERT INTO entries (id, event_id, ticket_id, pubkey, ephemeral_pubkey,
                         payout_hash, entry_submission, keymeld_registration_context,
                         encrypted_keymeld_private_key, keymeld_auth_pubkey)
                      VALUES (?, ?, ?, 'player', ?, ?, ?, ?, 'sealed-to-the-enclave', ?)",
-                )
-                .bind(entry_id.to_string())
-                .bind(competition_id)
-                .bind(ticket_id)
-                .bind(entry_key)
-                .bind(hex::encode([player; 32]))
-                .bind(submission)
-                .bind(context)
-                .bind(hex::encode([2; 33]))
-                .execute(&pool)
-                .await?;
-                Ok(())
+                    )
+                    .bind(entry_id.to_string())
+                    .bind(competition_id)
+                    .bind(ticket_id)
+                    .bind(entry_key)
+                    .bind(hex::encode([player; 32]))
+                    .bind(submission)
+                    .bind(context)
+                    .bind(hex::encode([2; 33]))
+                    .execute(&mut *conn)
+                    .await?;
+                    Ok(())
+                })
             })
             .await
             .unwrap();
@@ -874,15 +878,17 @@ impl Fixture {
     async fn invoice_expires(&self, ticket: &ArkTicket, offset: &str) {
         let (ticket_id, offset) = (ticket.id.to_string(), offset.to_string());
         self.database
-            .execute_write(move |pool| async move {
-                sqlx::query(
-                    "UPDATE tickets SET invoice_expires_at = datetime('now', ?) WHERE id = ?",
-                )
-                .bind(offset)
-                .bind(ticket_id)
-                .execute(&pool)
-                .await?;
-                Ok(())
+            .execute_write(move |conn| {
+                Box::pin(async move {
+                    sqlx::query(
+                        "UPDATE tickets SET invoice_expires_at = datetime('now', ?) WHERE id = ?",
+                    )
+                    .bind(offset)
+                    .bind(ticket_id)
+                    .execute(&mut *conn)
+                    .await?;
+                    Ok(())
+                })
             })
             .await
             .unwrap();
@@ -1589,19 +1595,21 @@ async fn no_ticket_is_issued_while_the_arkade_server_is_failing() {
     let id = Uuid::now_v7();
     let competition_id = f.competition_id.to_string();
     f.database
-        .execute_write(move |pool| async move {
-            sqlx::query(
-                "INSERT INTO tickets (id, event_id, encrypted_preimage, hash, reserved_at,
+        .execute_write(move |conn| {
+            Box::pin(async move {
+                sqlx::query(
+                    "INSERT INTO tickets (id, event_id, encrypted_preimage, hash, reserved_at,
                     reserved_by)
                  VALUES (?, ?, ?, ?, datetime('now'), 'player')",
-            )
-            .bind(id.to_string())
-            .bind(competition_id)
-            .bind(hex::encode([40; 32]))
-            .bind(hex::encode([41; 32]))
-            .execute(&pool)
-            .await?;
-            Ok(())
+                )
+                .bind(id.to_string())
+                .bind(competition_id)
+                .bind(hex::encode([40; 32]))
+                .bind(hex::encode([41; 32]))
+                .execute(&mut *conn)
+                .await?;
+                Ok(())
+            })
         })
         .await
         .unwrap();
@@ -1640,12 +1648,14 @@ async fn no_ticket_is_issued_while_the_arkade_server_is_failing() {
     // The refund of a cancelled competition's escrow goes through, so the server is working.
     // The unpaid ticket is let go first: refunds wait while a ticket can still be paid.
     f.database
-        .execute_write(move |pool| async move {
-            sqlx::query("DELETE FROM tickets WHERE id = ?")
-                .bind(id.to_string())
-                .execute(&pool)
-                .await?;
-            Ok(())
+        .execute_write(move |conn| {
+            Box::pin(async move {
+                sqlx::query("DELETE FROM tickets WHERE id = ?")
+                    .bind(id.to_string())
+                    .execute(&mut *conn)
+                    .await?;
+                Ok(())
+            })
         })
         .await
         .unwrap();
@@ -1760,13 +1770,17 @@ async fn a_lapsed_ticket_counts_as_its_players_entry_and_is_refunded_once() {
         serde_json::to_string(&policy).unwrap(),
     );
     f.database
-        .execute_write(move |pool| async move {
-            sqlx::query("UPDATE ticket_payout_policies SET policy_json = ? WHERE ticket_id = ?")
+        .execute_write(move |conn| {
+            Box::pin(async move {
+                sqlx::query(
+                    "UPDATE ticket_payout_policies SET policy_json = ? WHERE ticket_id = ?",
+                )
                 .bind(json)
                 .bind(ticket_id)
-                .execute(&pool)
+                .execute(&mut *conn)
                 .await?;
-            Ok(())
+                Ok(())
+            })
         })
         .await
         .unwrap();
@@ -1851,14 +1865,16 @@ async fn a_player_keymeld_cannot_register_holds_back_signing_but_not_a_refund_un
     let broken = f.funded(&session, 23, true).await;
     let ticket_id = broken.id.to_string();
     f.database
-        .execute_write(move |pool| async move {
-            sqlx::query(
-                "UPDATE entries SET encrypted_keymeld_private_key = NULL WHERE ticket_id = ?",
-            )
-            .bind(ticket_id)
-            .execute(&pool)
-            .await?;
-            Ok(())
+        .execute_write(move |conn| {
+            Box::pin(async move {
+                sqlx::query(
+                    "UPDATE entries SET encrypted_keymeld_private_key = NULL WHERE ticket_id = ?",
+                )
+                .bind(ticket_id)
+                .execute(&mut *conn)
+                .await?;
+                Ok(())
+            })
         })
         .await
         .unwrap();
@@ -1977,14 +1993,16 @@ async fn a_taken_over_reservation_loses_its_registration() {
     f.register(&ticket, &registration).await;
     let ticket_id = ticket.id.to_string();
     f.database
-        .execute_write(move |pool| async move {
-            sqlx::query(
-                "UPDATE tickets SET reserved_at = datetime('now', '-11 minutes') WHERE id = ?",
-            )
-            .bind(ticket_id)
-            .execute(&pool)
-            .await?;
-            Ok(())
+        .execute_write(move |conn| {
+            Box::pin(async move {
+                sqlx::query(
+                    "UPDATE tickets SET reserved_at = datetime('now', '-11 minutes') WHERE id = ?",
+                )
+                .bind(ticket_id)
+                .execute(&mut *conn)
+                .await?;
+                Ok(())
+            })
         })
         .await
         .unwrap();
@@ -2155,14 +2173,16 @@ async fn a_minted_refund_that_expired_unsigned_is_minted_again() {
     );
     let ticket_id = ticket.id.to_string();
     f.database
-        .execute_write(move |pool| async move {
-            sqlx::query(
+        .execute_write(move |conn| {
+            Box::pin(async move {
+                sqlx::query(
                 "UPDATE ticket_ark_refunds SET created_at = created_at - 3600 WHERE ticket_id = ?",
             )
             .bind(ticket_id)
-            .execute(&pool)
+            .execute(&mut *conn)
             .await?;
-            Ok(())
+                Ok(())
+            })
         })
         .await
         .unwrap();
@@ -2550,14 +2570,16 @@ async fn a_refund_held_by_an_intent_that_cannot_be_deleted_waits_without_minting
     f.swaps.age(held.refund_id, now as u32 + 60);
     let ticket_id = ticket.id.to_string();
     f.database
-        .execute_write(move |pool| async move {
-            sqlx::query(
+        .execute_write(move |conn| {
+            Box::pin(async move {
+                sqlx::query(
                 "UPDATE ticket_ark_refunds SET created_at = created_at - 7200 WHERE ticket_id = ?",
             )
             .bind(ticket_id)
-            .execute(&pool)
+            .execute(&mut *conn)
             .await?;
-            Ok(())
+                Ok(())
+            })
         })
         .await
         .unwrap();
@@ -2597,15 +2619,15 @@ impl Fixture {
         self.swaps.age(refund.refund_id, now as u32 + 60);
         let ticket_id = ticket.id.to_string();
         self.database
-            .execute_write(move |pool| async move {
+            .execute_write(move |conn| Box::pin(async move {
                 sqlx::query(
                     "UPDATE ticket_ark_refunds SET created_at = created_at - 7200 WHERE ticket_id = ?",
                 )
                 .bind(ticket_id)
-                .execute(&pool)
+                .execute(&mut *conn)
                 .await?;
                 Ok(())
-            })
+            }))
             .await
             .unwrap();
     }
@@ -2987,12 +3009,14 @@ impl Fixture {
             "UPDATE ticket_ark_refunds SET {column} = {column} - {seconds} WHERE ticket_id = ?"
         );
         self.database
-            .execute_write(move |pool| async move {
-                sqlx::query(sqlx::AssertSqlSafe(query))
-                    .bind(ticket_id)
-                    .execute(&pool)
-                    .await?;
-                Ok(())
+            .execute_write(move |conn| {
+                Box::pin(async move {
+                    sqlx::query(sqlx::AssertSqlSafe(query))
+                        .bind(ticket_id)
+                        .execute(&mut *conn)
+                        .await?;
+                    Ok(())
+                })
             })
             .await
             .unwrap();

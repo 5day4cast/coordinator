@@ -19,11 +19,13 @@ async fn twenty_paid_players_exclude_every_extra_player_even_after_their_holds_e
     }
     queue
         .db
-        .execute_write(|pool| async move {
-            sqlx::query("UPDATE tickets SET reserved_at = datetime('now', '-20 minutes')")
-                .execute(&pool)
-                .await?;
-            Ok(())
+        .execute_write(|conn| {
+            Box::pin(async move {
+                sqlx::query("UPDATE tickets SET reserved_at = datetime('now', '-20 minutes')")
+                    .execute(&mut *conn)
+                    .await?;
+                Ok(())
+            })
         })
         .await
         .unwrap();

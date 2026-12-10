@@ -409,6 +409,11 @@ impl PayoutWatcher {
 /// Delays before the second and third tries of a payment outcome's write.
 const PERSIST_RETRY_DELAYS: [Duration; 2] = [Duration::from_millis(250), Duration::from_secs(1)];
 
+fn is_write_contention(error: &DatabaseWriteError) -> bool {
+    matches!(error, DatabaseWriteError::Unavailable)
+        || matches!(error, DatabaseWriteError::Database(e) if crate::infra::db::is_sqlite_busy(e))
+}
+
 /// Write a payment's outcome, trying again while the write is refused before it runs: the write
 /// queue full, or SQLite's write lock held by another connection past the busy timeout. The
 /// outcome writes are idempotent, so the payout watcher's next sweep also records one this gave
@@ -429,12 +434,12 @@ where
         };
         let refused = error.downcast_ref::<DatabaseWriteError>();
         record_payment_persist_failure(match refused {
-            Some(DatabaseWriteError::QueueFull) => "queue_full",
-            Some(refused) if refused.is_contention() => "busy",
+            Some(DatabaseWriteError::Unavailable) => "queue_full",
+            Some(DatabaseWriteError::Database(e)) if crate::infra::db::is_sqlite_busy(e) => "busy",
             _ => "error",
         });
         match delays.next() {
-            Some(delay) if refused.is_some_and(DatabaseWriteError::is_contention) => {
+            Some(delay) if refused.is_some_and(is_write_contention) => {
                 warn!(
                     "Recording the payment of payout {} was refused ({}); trying again in {} ms",
                     payout_id,
@@ -912,13 +917,15 @@ mod tests {
 
         let stored = serde_json::to_vec(&anchored).unwrap();
         database
-            .execute_write(move |pool| async move {
-                sqlx::query("UPDATE competitions SET outcome_transaction = ? WHERE id = ?")
-                    .bind(stored)
-                    .bind(event_id.to_string())
-                    .execute(&pool)
-                    .await?;
-                Ok(())
+            .execute_write(move |conn| {
+                Box::pin(async move {
+                    sqlx::query("UPDATE competitions SET outcome_transaction = ? WHERE id = ?")
+                        .bind(stored)
+                        .bind(event_id.to_string())
+                        .execute(&mut *conn)
+                        .await?;
+                    Ok(())
+                })
             })
             .await
             .unwrap();
@@ -1005,15 +1012,15 @@ mod tests {
             }],
         })
         .unwrap();
-        database.execute_write(move |pool| async move {
+        database.execute_write(move |conn| Box::pin(async move {
             sqlx::query("INSERT INTO competitions (id, created_at, event_submission, contract_parameters, outcome_transaction) VALUES (?, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'), ?, ?, ?)")
-                .bind(event_id.to_string()).bind(event_submission).bind(params).bind(outcome).execute(&pool).await?;
+                .bind(event_id.to_string()).bind(event_submission).bind(params).bind(outcome).execute(&mut *conn).await?;
             sqlx::query("INSERT INTO tickets (id, event_id, encrypted_preimage, hash) VALUES (?, ?, 'preimage', 'hash')")
-                .bind(ticket_id.to_string()).bind(event_id.to_string()).execute(&pool).await?;
+                .bind(ticket_id.to_string()).bind(event_id.to_string()).execute(&mut *conn).await?;
             sqlx::query("INSERT INTO entries (id, event_id, ticket_id, pubkey, ephemeral_pubkey, payout_hash, entry_submission) VALUES (?, ?, ?, 'owner', 'key', 'hash', ?)")
-                .bind(entry_id.to_string()).bind(event_id.to_string()).bind(ticket_id.to_string()).bind(entry_submission).execute(&pool).await?;
+                .bind(entry_id.to_string()).bind(event_id.to_string()).bind(ticket_id.to_string()).bind(entry_submission).execute(&mut *conn).await?;
             Ok(())
-        }).await.unwrap();
+        })).await.unwrap();
         (directory, database, store, event_id, entry_id)
     }
 
@@ -1151,14 +1158,16 @@ mod tests {
         // Closing the on-chain window must not prevent reconciliation of a
         // payment LND already accepted before the HTTP response was lost.
         database
-            .execute_write(move |pool| async move {
-                sqlx::query(
-                    "UPDATE competitions SET delta_broadcasted_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id = ?",
-                )
-                .bind(event_id.to_string())
-                .execute(&pool)
-                .await?;
-                Ok(())
+            .execute_write(move |conn| {
+                Box::pin(async move {
+                    sqlx::query(
+                        "UPDATE competitions SET delta_broadcasted_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id = ?",
+                    )
+                    .bind(event_id.to_string())
+                    .execute(&mut *conn)
+                    .await?;
+                    Ok(())
+                })
             })
             .await
             .unwrap();
@@ -1188,12 +1197,14 @@ mod tests {
 
     async fn retry_time_passes(database: &DBConnection, payout_id: Uuid) {
         database
-            .execute_write(move |pool| async move {
-                sqlx::query("UPDATE payouts SET next_send_at = 0 WHERE id = ?")
-                    .bind(payout_id.to_string())
-                    .execute(&pool)
-                    .await?;
-                Ok(())
+            .execute_write(move |conn| {
+                Box::pin(async move {
+                    sqlx::query("UPDATE payouts SET next_send_at = 0 WHERE id = ?")
+                        .bind(payout_id.to_string())
+                        .execute(&mut *conn)
+                        .await?;
+                    Ok(())
+                })
             })
             .await
             .unwrap();
@@ -1461,7 +1472,7 @@ mod tests {
         let attempts = &tries;
         let written = persist_payment_outcome(payout_id, || async move {
             match attempts.fetch_add(1, Ordering::SeqCst) {
-                0 => Err(anyhow::Error::from(DatabaseWriteError::QueueFull)),
+                0 => Err(anyhow::Error::from(DatabaseWriteError::Unavailable)),
                 _ => Ok(7),
             }
         })
@@ -1473,7 +1484,7 @@ mod tests {
         let attempts = &tries;
         persist_payment_outcome(payout_id, || async move {
             attempts.fetch_add(1, Ordering::SeqCst);
-            Err::<(), _>(anyhow::Error::from(DatabaseWriteError::QueueFull))
+            Err::<(), _>(anyhow::Error::from(DatabaseWriteError::Unavailable))
         })
         .await
         .unwrap_err();

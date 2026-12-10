@@ -3908,7 +3908,7 @@ impl Coordinator {
             )
             .await
             .map_err(|e| match e {
-                DatabaseWriteError::Sqlx(sqlx::Error::RowNotFound) => Error::NoAvailableTickets,
+                DatabaseWriteError::Database(sqlx::Error::RowNotFound) => Error::NoAvailableTickets,
                 e => Error::from(e),
             })?;
         let ReservedTicket {
@@ -4314,7 +4314,7 @@ impl Coordinator {
             .mark_ticket_paid(ticket_hash, competition_id)
             .await
             .map_err(|e| match e {
-                DatabaseWriteError::Sqlx(sqlx::Error::RowNotFound) => {
+                DatabaseWriteError::Database(sqlx::Error::RowNotFound) => {
                     Error::BadRequest("Invalid ticket or competition".into())
                 }
                 e => Error::from(e),
@@ -4502,7 +4502,7 @@ impl Coordinator {
             }
             Err(error) => {
                 let unique_conflict = matches!(&error,
-                    DatabaseWriteError::Sqlx(sqlx::Error::Database(error)) if error.is_unique_violation());
+                    DatabaseWriteError::Database(sqlx::Error::Database(error)) if error.is_unique_violation());
                 let ticket_has_entry = unique_conflict
                     && self
                         .competition_store
@@ -5363,7 +5363,9 @@ impl Coordinator {
             )
             .await
             .map_err(|e| match e {
-                DatabaseWriteError::Sqlx(sqlx::Error::Database(db)) if db.is_unique_violation() => {
+                DatabaseWriteError::Database(sqlx::Error::Database(db))
+                    if db.is_unique_violation() =>
+                {
                     Error::BadRequest("A payout for this entry is already in progress".into())
                 }
                 e => Error::from(e),

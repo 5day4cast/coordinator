@@ -114,15 +114,15 @@ const OWED_WINNER_COLUMNS: &str = "o.entry_id, o.competition_id, o.amount_sats, 
      o.sweepable_at_height, o.sweep_approved_at, e.reclaimed_broadcasted_at AS swept_at,
      o.claimed_on_chain_at, o.claim_txid, o.settled_at, o.settled_note";
 
-fn now_text() -> Result<String, sqlx::Error> {
-    OffsetDateTime::now_utc()
-        .format(&Rfc3339)
+fn format_rfc3339(at: OffsetDateTime) -> Result<String, sqlx::Error> {
+    at.format(&Rfc3339)
         .map_err(|e| sqlx::Error::Encode(Box::new(e)))
 }
 
 impl CompetitionStore {
     /// Record that the winner of `entry_id` is owed `amount_sats`, their output sweepable from
     /// `sweepable_at_height`. Returns whether the record is new; an existing one is kept.
+    #[sole_writer::write(db = self.db_connection, conn, now)]
     pub async fn record_owed_winner(
         &self,
         entry_id: Uuid,
@@ -130,26 +130,22 @@ impl CompetitionStore {
         amount_sats: u64,
         sweepable_at_height: u32,
     ) -> Result<bool, DatabaseWriteError> {
-        let now = now_text()?;
+        let now = format_rfc3339(now)?;
         let amount = i64::try_from(amount_sats).unwrap_or(i64::MAX);
-        self.db_connection
-            .execute_write(move |pool| async move {
-                let inserted = sqlx::query(
-                    "INSERT OR IGNORE INTO owed_winners
-                         (entry_id, competition_id, amount_sats, owed_since, sweepable_at_height)
-                     VALUES (?, ?, ?, ?, ?)",
-                )
-                .bind(entry_id.to_string())
-                .bind(competition_id.to_string())
-                .bind(amount)
-                .bind(now)
-                .bind(i64::from(sweepable_at_height))
-                .execute(&pool)
-                .await?
-                .rows_affected();
-                Ok(inserted == 1)
-            })
-            .await
+        let inserted = sqlx::query(
+            "INSERT OR IGNORE INTO owed_winners
+                 (entry_id, competition_id, amount_sats, owed_since, sweepable_at_height)
+             VALUES (?, ?, ?, ?, ?)",
+        )
+        .bind(entry_id.to_string())
+        .bind(competition_id.to_string())
+        .bind(amount)
+        .bind(now)
+        .bind(i64::from(sweepable_at_height))
+        .execute(&mut *conn)
+        .await?
+        .rows_affected();
+        Ok(inserted == 1)
     }
 
     /// Owed winners, oldest first: those still owed, or every one with `include_resolved`; of
@@ -192,106 +188,92 @@ impl CompetitionStore {
 
     /// Approve sweeping an owed winner's output to the coordinator's key. Returns whether this
     /// approved it; one already approved is left as it is.
+    #[sole_writer::write(db = self.db_connection, conn, now)]
     pub async fn approve_owed_winner_sweep(
         &self,
         entry_id: Uuid,
     ) -> Result<bool, DatabaseWriteError> {
-        let now = now_text()?;
-        self.db_connection
-            .execute_write(move |pool| async move {
-                let changed = sqlx::query(
-                    "UPDATE owed_winners SET sweep_approved_at = ?
-                     WHERE entry_id = ? AND sweep_approved_at IS NULL
-                       AND claimed_on_chain_at IS NULL",
-                )
-                .bind(now)
-                .bind(entry_id.to_string())
-                .execute(&pool)
-                .await?
-                .rows_affected();
-                Ok(changed == 1)
-            })
-            .await
+        let now = format_rfc3339(now)?;
+        let changed = sqlx::query(
+            "UPDATE owed_winners SET sweep_approved_at = ?
+             WHERE entry_id = ? AND sweep_approved_at IS NULL
+               AND claimed_on_chain_at IS NULL",
+        )
+        .bind(now)
+        .bind(entry_id.to_string())
+        .execute(&mut *conn)
+        .await?
+        .rows_affected();
+        Ok(changed == 1)
     }
 
     /// Record that an operator paid an owed winner, with how; this approves the sweep of their
     /// output too. Returns whether this settled it; one already settled is left as it is.
+    #[sole_writer::write(db = self.db_connection, conn, now)]
     pub async fn settle_owed_winner(
         &self,
         entry_id: Uuid,
         note: String,
     ) -> Result<bool, DatabaseWriteError> {
-        let now = now_text()?;
-        self.db_connection
-            .execute_write(move |pool| async move {
-                let changed = sqlx::query(
-                    "UPDATE owed_winners
-                     SET settled_at = ?, settled_note = ?,
-                         sweep_approved_at = CASE WHEN claimed_on_chain_at IS NULL
-                                                  THEN COALESCE(sweep_approved_at, ?)
-                                                  ELSE sweep_approved_at END
-                     WHERE entry_id = ? AND settled_at IS NULL",
-                )
-                .bind(now.clone())
-                .bind(note)
-                .bind(now)
-                .bind(entry_id.to_string())
-                .execute(&pool)
-                .await?
-                .rows_affected();
-                Ok(changed == 1)
-            })
-            .await
+        let now = format_rfc3339(now)?;
+        let changed = sqlx::query(
+            "UPDATE owed_winners
+             SET settled_at = ?, settled_note = ?,
+                 sweep_approved_at = CASE WHEN claimed_on_chain_at IS NULL
+                                          THEN COALESCE(sweep_approved_at, ?)
+                                          ELSE sweep_approved_at END
+             WHERE entry_id = ? AND settled_at IS NULL",
+        )
+        .bind(now.clone())
+        .bind(note)
+        .bind(now)
+        .bind(entry_id.to_string())
+        .execute(&mut *conn)
+        .await?
+        .rows_affected();
+        Ok(changed == 1)
     }
 
     /// Record that an owed winner claimed their output on chain in `txid`.
+    #[sole_writer::write(db = self.db_connection, conn, now)]
     pub(super) async fn mark_owed_winner_claimed(
         &self,
         entry_id: Uuid,
         txid: String,
     ) -> Result<bool, DatabaseWriteError> {
-        let now = now_text()?;
-        self.db_connection
-            .execute_write(move |pool| async move {
-                let changed = sqlx::query(
-                    "UPDATE owed_winners SET claimed_on_chain_at = ?, claim_txid = ?
-                     WHERE entry_id = ? AND claimed_on_chain_at IS NULL",
-                )
-                .bind(now)
-                .bind(txid)
-                .bind(entry_id.to_string())
-                .execute(&pool)
-                .await?
-                .rows_affected();
-                Ok(changed == 1)
-            })
-            .await
+        let now = format_rfc3339(now)?;
+        let changed = sqlx::query(
+            "UPDATE owed_winners SET claimed_on_chain_at = ?, claim_txid = ?
+             WHERE entry_id = ? AND claimed_on_chain_at IS NULL",
+        )
+        .bind(now)
+        .bind(txid)
+        .bind(entry_id.to_string())
+        .execute(&mut *conn)
+        .await?
+        .rows_affected();
+        Ok(changed == 1)
     }
 
     /// Record that the entry's split output was found spent by a transaction the coordinator has
     /// no record of making. The first time is kept.
+    #[sole_writer::write(db = self.db_connection, conn)]
     pub async fn mark_entry_split_output_spent(
         &self,
         entry_id: Uuid,
         spent_at: OffsetDateTime,
     ) -> Result<bool, DatabaseWriteError> {
-        let spent_at = spent_at
-            .format(&Rfc3339)
-            .map_err(|e| sqlx::Error::Encode(Box::new(e)))?;
-        self.db_connection
-            .execute_write(move |pool| async move {
-                let changed = sqlx::query(
-                    "UPDATE entries SET split_output_spent_at = ?
-                     WHERE id = ? AND split_output_spent_at IS NULL",
-                )
-                .bind(spent_at)
-                .bind(entry_id.to_string())
-                .execute(&pool)
-                .await?
-                .rows_affected();
-                Ok(changed > 0)
-            })
-            .await
+        let spent_at = format_rfc3339(spent_at)?;
+        let changed = sqlx::query(
+            "UPDATE entries SET split_output_spent_at = ?
+             WHERE id = ? AND split_output_spent_at IS NULL",
+        )
+        .bind(spent_at)
+        .bind(entry_id.to_string())
+        .execute(&mut *conn)
+        .await?
+        .rows_affected();
+        Ok(changed > 0)
     }
 
     /// Owed winners for the metrics.
@@ -345,16 +327,18 @@ impl CompetitionStore {
             return Ok(false);
         }
         self.db_connection
-            .execute_write(move |pool| async move {
-                let changed = sqlx::query(
-                    "UPDATE automatic_payout_competitions SET payout_window_closed_at = NULL
-                     WHERE event_id = ? AND payout_window_closed_at IS NOT NULL",
-                )
-                .bind(event_id.to_string())
-                .execute(&pool)
-                .await?
-                .rows_affected();
-                Ok(changed > 0)
+            .execute_write(move |conn| {
+                Box::pin(async move {
+                    let changed = sqlx::query(
+                        "UPDATE automatic_payout_competitions SET payout_window_closed_at = NULL
+                         WHERE event_id = ? AND payout_window_closed_at IS NOT NULL",
+                    )
+                    .bind(event_id.to_string())
+                    .execute(&mut *conn)
+                    .await?
+                    .rows_affected();
+                    Ok(changed > 0)
+                })
             })
             .await
     }

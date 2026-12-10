@@ -232,16 +232,13 @@ fn id_list(ids: &[Uuid]) -> String {
 }
 
 impl CompetitionStore {
+    #[sole_writer::write(db = self.db_connection, conn)]
     pub async fn mark_ark_funded(&self, event_id: Uuid) -> Result<(), DatabaseWriteError> {
-        self.db_connection
-            .execute_write(move |pool| async move {
-                sqlx::query("INSERT OR IGNORE INTO ark_funded_competitions(event_id) VALUES (?)")
-                    .bind(event_id.to_string())
-                    .execute(&pool)
-                    .await?;
-                Ok(())
-            })
-            .await
+        sqlx::query("INSERT OR IGNORE INTO ark_funded_competitions(event_id) VALUES (?)")
+            .bind(event_id.to_string())
+            .execute(&mut *conn)
+            .await?;
+        Ok(())
     }
 
     pub async fn is_ark_funded(&self, event_id: Uuid) -> Result<bool, sqlx::Error> {
@@ -254,6 +251,7 @@ impl CompetitionStore {
     }
 
     /// Fix a ticket's escrow for its current hash. A recycled ticket's old escrow is replaced.
+    #[sole_writer::write(db = self.db_connection, conn)]
     pub async fn store_ticket_ark_escrow(
         &self,
         ticket_id: Uuid,
@@ -261,29 +259,21 @@ impl CompetitionStore {
         escrow_tap_tree: String,
         escrow_address: String,
     ) -> Result<(), DatabaseWriteError> {
-        self.db_connection
-            .execute_write(move |pool| async move {
-                let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
-                sqlx::query(
-                    "DELETE FROM ticket_ark_escrows WHERE ticket_id = ? AND ticket_hash != ?",
-                )
-                .bind(ticket_id.to_string())
-                .bind(&ticket_hash)
-                .execute(&mut *tx)
-                .await?;
-                sqlx::query(
-                    "INSERT OR IGNORE INTO ticket_ark_escrows(ticket_id, ticket_hash, escrow_tap_tree, escrow_address) VALUES (?, ?, ?, ?)",
-                )
-                .bind(ticket_id.to_string())
-                .bind(&ticket_hash)
-                .bind(&escrow_tap_tree)
-                .bind(&escrow_address)
-                .execute(&mut *tx)
-                .await?;
-                tx.commit().await?;
-                Ok(())
-            })
-            .await
+        sqlx::query("DELETE FROM ticket_ark_escrows WHERE ticket_id = ? AND ticket_hash != ?")
+            .bind(ticket_id.to_string())
+            .bind(&ticket_hash)
+            .execute(&mut *conn)
+            .await?;
+        sqlx::query(
+            "INSERT OR IGNORE INTO ticket_ark_escrows(ticket_id, ticket_hash, escrow_tap_tree, escrow_address) VALUES (?, ?, ?, ?)",
+        )
+        .bind(ticket_id.to_string())
+        .bind(&ticket_hash)
+        .bind(&escrow_tap_tree)
+        .bind(&escrow_address)
+        .execute(&mut *conn)
+        .await?;
+        Ok(())
     }
 
     pub async fn ticket_ark_escrow(
@@ -301,25 +291,22 @@ impl CompetitionStore {
             .transpose()
     }
 
+    #[sole_writer::write(db = self.db_connection, conn)]
     pub async fn set_ticket_ark_swap(
         &self,
         ticket_id: Uuid,
         ticket_hash: String,
         swap_id: Uuid,
     ) -> Result<(), DatabaseWriteError> {
-        self.db_connection
-            .execute_write(move |pool| async move {
-                sqlx::query(
-                    "UPDATE ticket_ark_escrows SET swap_id = ? WHERE ticket_id = ? AND ticket_hash = ?",
-                )
-                .bind(swap_id.to_string())
-                .bind(ticket_id.to_string())
-                .bind(ticket_hash)
-                .execute(&pool)
-                .await?;
-                Ok(())
-            })
-            .await
+        sqlx::query(
+            "UPDATE ticket_ark_escrows SET swap_id = ? WHERE ticket_id = ? AND ticket_hash = ?",
+        )
+        .bind(swap_id.to_string())
+        .bind(ticket_id.to_string())
+        .bind(ticket_hash)
+        .execute(&mut *conn)
+        .await?;
+        Ok(())
     }
 
     /// Record the VTXO that funded a ticket's escrow, and the ticket as paid and settled.
@@ -328,6 +315,7 @@ impl CompetitionStore {
     /// beside it would never be marked paid. The swap service settles an Arkade ticket's
     /// invoice itself, so paid and settled are the same moment. Returns whether the ticket was
     /// still reserved for this hash and is now paid.
+    #[sole_writer::write(db = self.db_connection, conn, now)]
     pub async fn mark_ticket_ark_paid(
         &self,
         ticket_id: Uuid,
@@ -336,37 +324,31 @@ impl CompetitionStore {
         vtxo_outpoint: String,
         vtxo_sats: u64,
     ) -> Result<bool, DatabaseWriteError> {
-        let now = OffsetDateTime::now_utc().unix_timestamp();
-        self.db_connection
-            .execute_write(move |pool| async move {
-                let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
-                sqlx::query(
-                    "UPDATE ticket_ark_escrows SET vtxo_outpoint = ?, vtxo_sats = ?, funded_at = ?
-                     WHERE ticket_id = ? AND ticket_hash = ? AND funded_at IS NULL",
-                )
-                .bind(vtxo_outpoint)
-                .bind(vtxo_sats as i64)
-                .bind(now)
-                .bind(ticket_id.to_string())
-                .bind(&ticket_hash)
-                .execute(&mut *tx)
-                .await?;
-                let paid = sqlx::query(
-                    "UPDATE tickets SET paid_at = COALESCE(paid_at, datetime('now')),
-                        settled_at = COALESCE(settled_at, datetime('now'))
-                     WHERE id = ? AND hash = ? AND event_id = ? AND reserved_at IS NOT NULL",
-                )
-                .bind(ticket_id.to_string())
-                .bind(&ticket_hash)
-                .bind(competition_id.to_string())
-                .execute(&mut *tx)
-                .await?
-                .rows_affected()
-                    > 0;
-                tx.commit().await?;
-                Ok(paid)
-            })
-            .await
+        let now = now.unix_timestamp();
+        sqlx::query(
+            "UPDATE ticket_ark_escrows SET vtxo_outpoint = ?, vtxo_sats = ?, funded_at = ?
+             WHERE ticket_id = ? AND ticket_hash = ? AND funded_at IS NULL",
+        )
+        .bind(vtxo_outpoint)
+        .bind(vtxo_sats as i64)
+        .bind(now)
+        .bind(ticket_id.to_string())
+        .bind(&ticket_hash)
+        .execute(&mut *conn)
+        .await?;
+        let paid = sqlx::query(
+            "UPDATE tickets SET paid_at = COALESCE(paid_at, datetime('now')),
+                settled_at = COALESCE(settled_at, datetime('now'))
+             WHERE id = ? AND hash = ? AND event_id = ? AND reserved_at IS NOT NULL",
+        )
+        .bind(ticket_id.to_string())
+        .bind(&ticket_hash)
+        .bind(competition_id.to_string())
+        .execute(&mut *conn)
+        .await?
+        .rows_affected()
+            > 0;
+        Ok(paid)
     }
 
     /// Swaps for reserved tickets whose escrow is not funded yet.
@@ -617,34 +599,31 @@ impl CompetitionStore {
     }
 
     /// Record a refund's swap, before anything is signed or paid.
+    #[sole_writer::write(db = self.db_connection, conn)]
     pub async fn store_ticket_ark_refund(
         &self,
         refund: TicketArkRefund,
     ) -> Result<(), DatabaseWriteError> {
-        self.db_connection
-            .execute_write(move |pool| async move {
-                sqlx::query(
-                    "INSERT INTO ticket_ark_refunds (ticket_id, refund_id, invoice, payment_hash,
-                        fee_sats, state, ark_txid, checkpoint_psbt, error, created_at, updated_at)
-                     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                     ON CONFLICT (ticket_id) DO NOTHING",
-                )
-                .bind(refund.ticket_id.to_string())
-                .bind(refund.refund_id.to_string())
-                .bind(&refund.invoice)
-                .bind(&refund.payment_hash)
-                .bind(refund.fee_sats as i64)
-                .bind(refund.state.as_str())
-                .bind(&refund.ark_txid)
-                .bind(&refund.checkpoint_psbt)
-                .bind(&refund.error)
-                .bind(refund.created_at)
-                .bind(refund.updated_at)
-                .execute(&pool)
-                .await?;
-                Ok(())
-            })
-            .await
+        sqlx::query(
+            "INSERT INTO ticket_ark_refunds (ticket_id, refund_id, invoice, payment_hash,
+                fee_sats, state, ark_txid, checkpoint_psbt, error, created_at, updated_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+             ON CONFLICT (ticket_id) DO NOTHING",
+        )
+        .bind(refund.ticket_id.to_string())
+        .bind(refund.refund_id.to_string())
+        .bind(&refund.invoice)
+        .bind(&refund.payment_hash)
+        .bind(refund.fee_sats as i64)
+        .bind(refund.state.as_str())
+        .bind(&refund.ark_txid)
+        .bind(&refund.checkpoint_psbt)
+        .bind(&refund.error)
+        .bind(refund.created_at)
+        .bind(refund.updated_at)
+        .execute(&mut *conn)
+        .await?;
+        Ok(())
     }
 
     /// Replace a minted refund that went stale before anything was signed with a fresh one.
@@ -652,65 +631,60 @@ impl CompetitionStore {
     /// Only a refund still `minted` as `stale_refund_id` is replaced: in that state no spend of
     /// the escrow was finalized and nothing was paid, so its swap and invoice can be dropped.
     /// Returns whether it was replaced.
+    #[sole_writer::write(db = self.db_connection, conn)]
     pub async fn replace_minted_ticket_ark_refund(
         &self,
         stale_refund_id: Uuid,
         refund: TicketArkRefund,
     ) -> Result<bool, DatabaseWriteError> {
-        self.db_connection
-            .execute_write(move |pool| async move {
-                let replaced = sqlx::query(
-                    "UPDATE ticket_ark_refunds SET refund_id = ?, invoice = ?, payment_hash = ?,
-                        fee_sats = ?, state = ?, ark_txid = NULL, checkpoint_psbt = NULL,
-                        error = NULL, created_at = ?, updated_at = ?, recovery_remints = ?
-                     WHERE ticket_id = ? AND refund_id = ? AND state = 'minted'",
-                )
-                .bind(refund.refund_id.to_string())
-                .bind(&refund.invoice)
-                .bind(&refund.payment_hash)
-                .bind(refund.fee_sats as i64)
-                .bind(refund.state.as_str())
-                .bind(refund.created_at)
-                .bind(refund.updated_at)
-                .bind(i64::from(refund.recovery_remints))
-                .bind(refund.ticket_id.to_string())
-                .bind(stale_refund_id.to_string())
-                .execute(&pool)
-                .await?
-                .rows_affected();
-                Ok(replaced > 0)
-            })
-            .await
+        let replaced = sqlx::query(
+            "UPDATE ticket_ark_refunds SET refund_id = ?, invoice = ?, payment_hash = ?,
+                fee_sats = ?, state = ?, ark_txid = NULL, checkpoint_psbt = NULL,
+                error = NULL, created_at = ?, updated_at = ?, recovery_remints = ?
+             WHERE ticket_id = ? AND refund_id = ? AND state = 'minted'",
+        )
+        .bind(refund.refund_id.to_string())
+        .bind(&refund.invoice)
+        .bind(&refund.payment_hash)
+        .bind(refund.fee_sats as i64)
+        .bind(refund.state.as_str())
+        .bind(refund.created_at)
+        .bind(refund.updated_at)
+        .bind(i64::from(refund.recovery_remints))
+        .bind(refund.ticket_id.to_string())
+        .bind(stale_refund_id.to_string())
+        .execute(&mut *conn)
+        .await?
+        .rows_affected();
+        Ok(replaced > 0)
     }
 
     /// Note why a minted refund is held back, or clear the note with `None`.
     ///
     /// Only a refund still `minted` is touched, and nothing else about it changes.
+    #[sole_writer::write(db = self.db_connection, conn, now)]
     pub async fn note_minted_ticket_ark_refund(
         &self,
         ticket_id: Uuid,
         error: Option<String>,
     ) -> Result<(), DatabaseWriteError> {
-        let updated_at = OffsetDateTime::now_utc().unix_timestamp();
-        self.db_connection
-            .execute_write(move |pool| async move {
-                sqlx::query(
-                    "UPDATE ticket_ark_refunds SET error = ?, updated_at = ?
-                     WHERE ticket_id = ? AND state = 'minted'",
-                )
-                .bind(error)
-                .bind(updated_at)
-                .bind(ticket_id.to_string())
-                .execute(&pool)
-                .await?;
-                Ok(())
-            })
-            .await
+        let updated_at = now.unix_timestamp();
+        sqlx::query(
+            "UPDATE ticket_ark_refunds SET error = ?, updated_at = ?
+             WHERE ticket_id = ? AND state = 'minted'",
+        )
+        .bind(error)
+        .bind(updated_at)
+        .bind(ticket_id.to_string())
+        .execute(&mut *conn)
+        .await?;
+        Ok(())
     }
 
     /// Move a refund on, once the step before it is done.
     ///
     /// What is already recorded is kept: a step that learns nothing new passes `None`.
+    #[sole_writer::write(db = self.db_connection, conn, now)]
     pub async fn advance_ticket_ark_refund(
         &self,
         ticket_id: Uuid,
@@ -719,25 +693,21 @@ impl CompetitionStore {
         checkpoint_psbt: Option<String>,
         error: Option<String>,
     ) -> Result<(), DatabaseWriteError> {
-        let updated_at = OffsetDateTime::now_utc().unix_timestamp();
-        self.db_connection
-            .execute_write(move |pool| async move {
-                sqlx::query(
-                    "UPDATE ticket_ark_refunds SET state = ?, ark_txid = COALESCE(?, ark_txid),
-                        checkpoint_psbt = COALESCE(?, checkpoint_psbt), error = ?, updated_at = ?
-                     WHERE ticket_id = ?",
-                )
-                .bind(state.as_str())
-                .bind(ark_txid)
-                .bind(checkpoint_psbt)
-                .bind(error)
-                .bind(updated_at)
-                .bind(ticket_id.to_string())
-                .execute(&pool)
-                .await?;
-                Ok(())
-            })
-            .await
+        let updated_at = now.unix_timestamp();
+        sqlx::query(
+            "UPDATE ticket_ark_refunds SET state = ?, ark_txid = COALESCE(?, ark_txid),
+                checkpoint_psbt = COALESCE(?, checkpoint_psbt), error = ?, updated_at = ?
+             WHERE ticket_id = ?",
+        )
+        .bind(state.as_str())
+        .bind(ark_txid)
+        .bind(checkpoint_psbt)
+        .bind(error)
+        .bind(updated_at)
+        .bind(ticket_id.to_string())
+        .execute(&mut *conn)
+        .await?;
+        Ok(())
     }
 
     /// The funded escrows of paid tickets not refunded yet, of one ticket or one competition,
@@ -802,6 +772,7 @@ impl CompetitionStore {
 
     /// Record that an escrow's refund is written off. Returns whether it was: an escrow
     /// already written off keeps its first reason.
+    #[sole_writer::write(db = self.db_connection, conn, now)]
     pub async fn write_off_ticket_ark_refund(
         &self,
         ticket_id: Uuid,
@@ -809,26 +780,22 @@ impl CompetitionStore {
         reason: String,
         refund_state: Option<ArkRefundState>,
     ) -> Result<bool, DatabaseWriteError> {
-        let now = OffsetDateTime::now_utc().unix_timestamp();
-        self.db_connection
-            .execute_write(move |pool| async move {
-                let written = sqlx::query(
-                    "INSERT INTO ticket_ark_refund_write_offs
-                        (ticket_id, ticket_hash, reason, refund_state, written_off_at)
-                     VALUES (?, ?, ?, ?, ?)
-                     ON CONFLICT (ticket_id) DO NOTHING",
-                )
-                .bind(ticket_id.to_string())
-                .bind(ticket_hash)
-                .bind(reason)
-                .bind(refund_state.map(ArkRefundState::as_str))
-                .bind(now)
-                .execute(&pool)
-                .await?
-                .rows_affected();
-                Ok(written > 0)
-            })
-            .await
+        let now = now.unix_timestamp();
+        let written = sqlx::query(
+            "INSERT INTO ticket_ark_refund_write_offs
+                (ticket_id, ticket_hash, reason, refund_state, written_off_at)
+             VALUES (?, ?, ?, ?, ?)
+             ON CONFLICT (ticket_id) DO NOTHING",
+        )
+        .bind(ticket_id.to_string())
+        .bind(ticket_hash)
+        .bind(reason)
+        .bind(refund_state.map(ArkRefundState::as_str))
+        .bind(now)
+        .execute(&mut *conn)
+        .await?
+        .rows_affected();
+        Ok(written > 0)
     }
 
     /// The written-off refunds of `event_ids`, or of every competition, in ticket order.
@@ -873,25 +840,22 @@ impl CompetitionStore {
             .collect()
     }
 
+    #[sole_writer::write(db = self.db_connection, conn)]
     pub async fn store_ark_commitment(
         &self,
         event_id: Uuid,
         commitment: ArkCommitment,
     ) -> Result<(), DatabaseWriteError> {
-        self.db_connection
-            .execute_write(move |pool| async move {
-                sqlx::query(
-                    "UPDATE ark_funded_competitions SET batch_id = ?, commitment_tx = ?, funding_vout = ? WHERE event_id = ?",
-                )
-                .bind(commitment.batch_id)
-                .bind(commitment.commitment_tx)
-                .bind(commitment.funding_vout as i64)
-                .bind(event_id.to_string())
-                .execute(&pool)
-                .await?;
-                Ok(())
-            })
-            .await
+        sqlx::query(
+            "UPDATE ark_funded_competitions SET batch_id = ?, commitment_tx = ?, funding_vout = ? WHERE event_id = ?",
+        )
+        .bind(commitment.batch_id)
+        .bind(commitment.commitment_tx)
+        .bind(commitment.funding_vout as i64)
+        .bind(event_id.to_string())
+        .execute(&mut *conn)
+        .await?;
+        Ok(())
     }
 
     pub async fn ark_commitment(

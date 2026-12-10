@@ -482,34 +482,36 @@ mod tests {
             .unwrap();
             let competition_id = event.id.to_string();
             database
-                .execute_write(move |pool| async move {
-                    sqlx::query(
-                        "INSERT INTO tickets (id, event_id, encrypted_preimage, hash, reserved_by,
-                            reserved_at, paid_at, settled_at)
-                         VALUES (?, ?, 'preimage', ?, ?, datetime('now'), datetime('now'),
-                            datetime('now'))",
-                    )
-                    .bind(ticket.to_string())
-                    .bind(&competition_id)
-                    .bind(format!("{:064x}", ticket.as_u128()))
-                    .bind(player)
-                    .execute(&pool)
-                    .await?;
-                    sqlx::query(
-                        "INSERT INTO entries (id, event_id, ticket_id, pubkey, ephemeral_pubkey,
-                            payout_hash, entry_submission)
-                         VALUES (?, ?, ?, ?, ?, ?, ?)",
-                    )
-                    .bind(entry.to_string())
-                    .bind(&competition_id)
-                    .bind(ticket.to_string())
-                    .bind(player)
-                    .bind(format!("key-{entry}"))
-                    .bind(format!("payout-{entry}"))
-                    .bind(submission)
-                    .execute(&pool)
-                    .await?;
-                    Ok(())
+                .execute_write(move |conn| {
+                    Box::pin(async move {
+                        sqlx::query(
+                            "INSERT INTO tickets (id, event_id, encrypted_preimage, hash, reserved_by,
+                                reserved_at, paid_at, settled_at)
+                             VALUES (?, ?, 'preimage', ?, ?, datetime('now'), datetime('now'),
+                                datetime('now'))",
+                        )
+                        .bind(ticket.to_string())
+                        .bind(&competition_id)
+                        .bind(format!("{:064x}", ticket.as_u128()))
+                        .bind(player)
+                        .execute(&mut *conn)
+                        .await?;
+                        sqlx::query(
+                            "INSERT INTO entries (id, event_id, ticket_id, pubkey, ephemeral_pubkey,
+                                payout_hash, entry_submission)
+                             VALUES (?, ?, ?, ?, ?, ?, ?)",
+                        )
+                        .bind(entry.to_string())
+                        .bind(&competition_id)
+                        .bind(ticket.to_string())
+                        .bind(player)
+                        .bind(format!("key-{entry}"))
+                        .bind(format!("payout-{entry}"))
+                        .bind(submission)
+                        .execute(&mut *conn)
+                        .await?;
+                        Ok(())
+                    })
                 })
                 .await
                 .unwrap();

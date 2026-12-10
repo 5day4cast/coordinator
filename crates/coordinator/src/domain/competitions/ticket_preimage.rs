@@ -265,26 +265,26 @@ impl CompetitionStore {
             }
             let count = self
                 .db_connection
-                .execute_write(move |pool| async move {
-                    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
-                    let mut count = 0;
-                    for (id, hash, legacy, sealed) in &updates {
-                        // A preimage rotated since the read keeps its own ciphertext.
-                        count += sqlx::query(
-                            "UPDATE tickets SET preimage_ciphertext = ?
-                             WHERE id = ? AND hash = ? AND encrypted_preimage = ?
-                               AND preimage_ciphertext IS NULL",
-                        )
-                        .bind(sealed)
-                        .bind(id)
-                        .bind(hash)
-                        .bind(legacy)
-                        .execute(&mut *tx)
-                        .await?
-                        .rows_affected() as usize;
-                    }
-                    tx.commit().await?;
-                    Ok(count)
+                .execute_write(move |conn| {
+                    Box::pin(async move {
+                        let mut count = 0;
+                        for (id, hash, legacy, sealed) in &updates {
+                            // A preimage rotated since the read keeps its own ciphertext.
+                            count += sqlx::query(
+                                "UPDATE tickets SET preimage_ciphertext = ?
+                                 WHERE id = ? AND hash = ? AND encrypted_preimage = ?
+                                   AND preimage_ciphertext IS NULL",
+                            )
+                            .bind(sealed)
+                            .bind(id)
+                            .bind(hash)
+                            .bind(legacy)
+                            .execute(&mut *conn)
+                            .await?
+                            .rows_affected() as usize;
+                        }
+                        Ok(count)
+                    })
                 })
                 .await?;
             sealed_total += count;
@@ -411,14 +411,16 @@ mod tests {
     async fn insert_competition(database: &DBConnection) -> Uuid {
         let id = Uuid::now_v7();
         database
-            .execute_write(move |pool| async move {
-                sqlx::query(
-                    "INSERT INTO competitions (id, created_at, event_submission) VALUES (?, datetime('now'), '{}')",
-                )
-                .bind(id.to_string())
-                .execute(&pool)
-                .await?;
-                Ok(())
+            .execute_write(move |conn| {
+                Box::pin(async move {
+                    sqlx::query(
+                        "INSERT INTO competitions (id, created_at, event_submission) VALUES (?, datetime('now'), '{}')",
+                    )
+                    .bind(id.to_string())
+                    .execute(&mut *conn)
+                    .await?;
+                    Ok(())
+                })
             })
             .await
             .unwrap();
@@ -434,17 +436,19 @@ mod tests {
         let id = Uuid::now_v7();
         let (preimage_hex, hash) = (preimage_hex.to_owned(), hash.to_owned());
         database
-            .execute_write(move |pool| async move {
-                sqlx::query(
-                    "INSERT INTO tickets (id, event_id, encrypted_preimage, hash) VALUES (?, ?, ?, ?)",
-                )
-                .bind(id.to_string())
-                .bind(competition.to_string())
-                .bind(preimage_hex)
-                .bind(hash)
-                .execute(&pool)
-                .await?;
-                Ok(())
+            .execute_write(move |conn| {
+                Box::pin(async move {
+                    sqlx::query(
+                        "INSERT INTO tickets (id, event_id, encrypted_preimage, hash) VALUES (?, ?, ?, ?)",
+                    )
+                    .bind(id.to_string())
+                    .bind(competition.to_string())
+                    .bind(preimage_hex)
+                    .bind(hash)
+                    .execute(&mut *conn)
+                    .await?;
+                    Ok(())
+                })
             })
             .await
             .unwrap();
@@ -454,16 +458,18 @@ mod tests {
     /// Run one statement with `binds` as its text parameters.
     async fn write(database: &DBConnection, statement: &'static str, binds: Vec<Bind>) {
         database
-            .execute_write(move |pool| async move {
-                let mut query = sqlx::query(statement);
-                for bind in binds {
-                    query = match bind {
-                        Bind::Text(text) => query.bind(text),
-                        Bind::Blob(blob) => query.bind(blob),
-                    };
-                }
-                query.execute(&pool).await?;
-                Ok(())
+            .execute_write(move |conn| {
+                Box::pin(async move {
+                    let mut query = sqlx::query(statement);
+                    for bind in binds {
+                        query = match bind {
+                            Bind::Text(text) => query.bind(text),
+                            Bind::Blob(blob) => query.bind(blob),
+                        };
+                    }
+                    query.execute(&mut *conn).await?;
+                    Ok(())
+                })
             })
             .await
             .unwrap();

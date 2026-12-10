@@ -368,10 +368,19 @@ pub(super) async fn create(
 ) -> Result<bool, KeymeldError> {
     let encrypted = seal(key, session, 0, state)?;
     let id = session.to_string();
-    let count=db.execute_write(move |pool|async move {
-        sqlx::query("INSERT INTO keymeld_protocol_state(session_id,version,encrypted_state) VALUES(?,0,?) ON CONFLICT(session_id) DO NOTHING")
-            .bind(id).bind(encrypted).execute(&pool).await.map(|result|result.rows_affected())
-    }).await.map_err(|e|failure(e.to_string()))?;
+    let count = db
+        .execute_write(move |conn| {
+            Box::pin(async move {
+                sqlx::query("INSERT INTO keymeld_protocol_state(session_id,version,encrypted_state) VALUES(?,0,?) ON CONFLICT(session_id) DO NOTHING")
+                    .bind(id)
+                    .bind(encrypted)
+                    .execute(&mut *conn)
+                    .await
+                    .map(|result| result.rows_affected())
+            })
+        })
+        .await
+        .map_err(|e| failure(e.to_string()))?;
     Ok(count == 1)
 }
 
@@ -406,17 +415,19 @@ pub(super) async fn delete(
         let limit = batch.min(i64::try_from(left).unwrap_or(i64::MAX));
         let session_id = id.clone();
         let lengths: Vec<i64> = db
-            .execute_write(move |pool| async move {
-                sqlx::query_scalar(
-                    "DELETE FROM keymeld_protocol_parts WHERE session_id = ? AND digest IN (
-                         SELECT digest FROM keymeld_protocol_parts WHERE session_id = ? LIMIT ?)
-                     RETURNING length(body)",
-                )
-                .bind(&session_id)
-                .bind(&session_id)
-                .bind(limit)
-                .fetch_all(&pool)
-                .await
+            .execute_write(move |conn| {
+                Box::pin(async move {
+                    sqlx::query_scalar(
+                        "DELETE FROM keymeld_protocol_parts WHERE session_id = ? AND digest IN (
+                             SELECT digest FROM keymeld_protocol_parts WHERE session_id = ? LIMIT ?)
+                         RETURNING length(body)",
+                    )
+                    .bind(&session_id)
+                    .bind(&session_id)
+                    .bind(limit)
+                    .fetch_all(&mut *conn)
+                    .await
+                })
             })
             .await
             .map_err(|e| failure(format!("Cannot delete checkpoint parts: {e}")))?;
@@ -429,32 +440,32 @@ pub(super) async fn delete(
         }
     }
     let (parts, row, authorizations) = db
-        .execute_write(move |pool| async move {
-            let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
-            // Nothing should be left. The row's cascade would delete a part another process
-            // stored between the batches; it is counted here instead.
-            let parts: Vec<i64> = sqlx::query_scalar(
-                "DELETE FROM keymeld_protocol_parts WHERE session_id = ? RETURNING length(body)",
-            )
-            .bind(&id)
-            .fetch_all(&mut *tx)
-            .await?;
-            let row: Vec<i64> = sqlx::query_scalar(
-                "DELETE FROM keymeld_protocol_state WHERE session_id = ?
-                 RETURNING length(encrypted_state)",
-            )
-            .bind(&id)
-            .fetch_all(&mut *tx)
-            .await?;
-            let authorizations = sqlx::query(
-                "DELETE FROM refund_invoice_authorizations WHERE keygen_session_id = ?",
-            )
-            .bind(&id)
-            .execute(&mut *tx)
-            .await?
-            .rows_affected();
-            tx.commit().await?;
-            Ok((parts, row, authorizations))
+        .execute_write(move |conn| {
+            Box::pin(async move {
+                // Nothing should be left. The row's cascade would delete a part another process
+                // stored between the batches; it is counted here instead.
+                let parts: Vec<i64> = sqlx::query_scalar(
+                    "DELETE FROM keymeld_protocol_parts WHERE session_id = ? RETURNING length(body)",
+                )
+                .bind(&id)
+                .fetch_all(&mut *conn)
+                .await?;
+                let row: Vec<i64> = sqlx::query_scalar(
+                    "DELETE FROM keymeld_protocol_state WHERE session_id = ?
+                     RETURNING length(encrypted_state)",
+                )
+                .bind(&id)
+                .fetch_all(&mut *conn)
+                .await?;
+                let authorizations = sqlx::query(
+                    "DELETE FROM refund_invoice_authorizations WHERE keygen_session_id = ?",
+                )
+                .bind(&id)
+                .execute(&mut *conn)
+                .await?
+                .rows_affected();
+                Ok((parts, row, authorizations))
+            })
         })
         .await
         .map_err(|e| failure(format!("Cannot delete the checkpoint: {e}")))?;
@@ -844,42 +855,40 @@ impl DurableCheckpoint {
             ("node", nodes.values().map(Vec::len).sum()),
         ];
         let id = self.session.to_string();
-        let count = self.db.execute_write(move |pool| async move {
-            let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
+        let count = self.db.execute_write(move |conn| Box::pin(async move {
             let count = sqlx::query("UPDATE keymeld_protocol_state SET version=?, encrypted_state=?, format=? WHERE session_id=? AND version=?")
-                .bind(next).bind(encrypted).bind(format).bind(&id).bind(previous).execute(&mut *tx).await?.rows_affected();
-            if count != 1 { tx.rollback().await?; return Ok(count); }
+                .bind(next).bind(encrypted).bind(format).bind(&id).bind(previous).execute(&mut *conn).await?.rows_affected();
+            if count != 1 { return Ok(count); }
             for (digest, body) in base.iter().chain(&bodies).chain(&nodes) {
                 sqlx::query("INSERT INTO keymeld_protocol_parts(session_id, digest, body) VALUES (?, ?, ?) ON CONFLICT(session_id,digest) DO NOTHING")
-                    .bind(&id).bind(digest.to_vec()).bind(body.as_slice()).execute(&mut *tx).await?;
+                    .bind(&id).bind(digest.to_vec()).bind(body.as_slice()).execute(&mut *conn).await?;
             }
             // The swap proved the row was at `previous`, and every write keeps exactly what its
             // version references, so a writer that made `previous` itself knows what is stored.
             match remove {
                 Removal::All => {
                     sqlx::query("DELETE FROM keymeld_protocol_parts WHERE session_id = ?")
-                        .bind(&id).execute(&mut *tx).await?;
+                        .bind(&id).execute(&mut *conn).await?;
                 }
                 Removal::Unreferenced(keep) => {
                     let stored: Vec<Vec<u8>> = sqlx::query_scalar("SELECT digest FROM keymeld_protocol_parts WHERE session_id = ?")
-                        .bind(&id).fetch_all(&mut *tx).await?;
+                        .bind(&id).fetch_all(&mut *conn).await?;
                     for digest in stored {
                         if !keep.contains(digest.as_slice()) {
                             sqlx::query("DELETE FROM keymeld_protocol_parts WHERE session_id = ? AND digest = ?")
-                                .bind(&id).bind(digest).execute(&mut *tx).await?;
+                                .bind(&id).bind(digest).execute(&mut *conn).await?;
                         }
                     }
                 }
                 Removal::Only(digests) => {
                     for digest in digests {
                         sqlx::query("DELETE FROM keymeld_protocol_parts WHERE session_id = ? AND digest = ?")
-                            .bind(&id).bind(digest.to_vec()).execute(&mut *tx).await?;
+                            .bind(&id).bind(digest.to_vec()).execute(&mut *conn).await?;
                     }
                 }
             }
-            tx.commit().await?;
             Ok(count)
-        }).await.map_err(|e|SdkError::Internal(format!("Confidential checkpoint write failed: {e}")))?;
+        })).await.map_err(|e|SdkError::Internal(format!("Confidential checkpoint write failed: {e}")))?;
         if count != 1 {
             return Err(SdkError::Internal(
                 "Concurrent confidential checkpoint changed; reload before retrying".into(),

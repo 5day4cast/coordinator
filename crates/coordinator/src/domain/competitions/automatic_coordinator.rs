@@ -705,7 +705,7 @@ impl Coordinator {
                 .create_payout_job(entry.id, serde_json::to_string(&PayoutMethod::Automatic)?)
                 .await
             {
-                if !matches!(&e, DatabaseWriteError::Sqlx(sqlx::Error::Database(db)) if db.is_unique_violation())
+                if !matches!(&e, DatabaseWriteError::Database(sqlx::Error::Database(db)) if db.is_unique_violation())
                 {
                     warn!("Cannot queue payout for entry {}: {}", entry.id, e);
                 }

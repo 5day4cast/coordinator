@@ -1,215 +1,23 @@
 use crate::config::{DBSettings, SqliteConfigSerde};
-use log::{debug, error, warn};
-use sqlx::{
-    migrate::MigrateDatabase,
-    sqlite::{SqliteConnectOptions, SqlitePoolOptions, SqliteRow},
-    Row, Sqlite, SqlitePool,
-};
-use std::{
-    env,
-    future::Future,
-    hash::{DefaultHasher, Hash, Hasher},
-    pin::Pin,
-    sync::Arc,
-    time::Duration as StdDuration,
-};
+use anyhow::ensure;
+use futures::future::BoxFuture;
+use log::{error, warn};
+use sole_writer::{Database, NoopObserver, OpenOptions};
+use sqlx::{sqlite::SqliteRow, Row, SqliteConnection, SqlitePool};
+use std::{env, fmt, sync::Arc, time::Duration as StdDuration};
 use time::{format_description::well_known::Rfc3339, OffsetDateTime};
-use tokio::sync::{mpsc, oneshot, Mutex};
-use tokio_util::sync::CancellationToken;
 
-// ============================================================================
-// DatabaseWriter - Serializes all write operations through a single channel
-// ============================================================================
-//
-// One worker serializes writes to avoid competing SQLite writers. WAL permits
-// concurrent readers; replication remains asynchronous after a local commit.
+pub use sole_writer::{is_sqlite_busy, WriteError as DatabaseWriteError, Writer as DatabaseWriter};
 
-const WRITE_QUEUE_CAPACITY: usize = 64;
-const DATABASE_CLOSE_TIMEOUT: StdDuration = StdDuration::from_secs(15);
+pub const WRITE_QUEUE_CAPACITY: usize = 64;
+pub const DATABASE_CLOSE_TIMEOUT: StdDuration = StdDuration::from_secs(15);
 
-/// Error type for database write operations
-#[derive(Debug, thiserror::Error)]
-pub enum DatabaseWriteError {
-    #[error("Database write queue full; operation was not accepted")]
-    QueueFull,
-
-    #[error("Database writer channel closed")]
-    ChannelClosed,
-
-    #[error("Database write result lost; operation outcome is unknown")]
-    ResultChannelClosed,
-
-    #[error("SQLx error: {0}")]
-    Sqlx(#[from] sqlx::Error),
-}
-
-impl DatabaseWriteError {
-    /// Whether the write was refused before it ran: the write queue was full, or another
-    /// connection held SQLite's write lock past the busy timeout. The same write can be tried
-    /// again.
-    pub fn is_contention(&self) -> bool {
-        match self {
-            Self::QueueFull => true,
-            Self::Sqlx(error) => is_sqlite_busy(error),
-            Self::ChannelClosed | Self::ResultChannelClosed => false,
-        }
-    }
-}
-
-/// Whether SQLite refused a statement because another connection held a lock it needed:
-/// `SQLITE_BUSY` or `SQLITE_LOCKED`, with their extended codes.
-pub fn is_sqlite_busy(error: &sqlx::Error) -> bool {
-    const SQLITE_BUSY: i32 = 5;
-    const SQLITE_LOCKED: i32 = 6;
-    let sqlx::Error::Database(error) = error else {
-        return false;
-    };
-    error
-        .code()
-        .and_then(|code| code.parse::<i32>().ok())
-        .is_some_and(|code| matches!(code & 0xff, SQLITE_BUSY | SQLITE_LOCKED))
-}
-
-/// A boxed future representing a write operation
-type WriteOperation = Pin<Box<dyn Future<Output = ()> + Send>>;
-
-/// Serializes all database write operations through a single channel.
-///
-/// Admission is bounded. Accepted operations continue when callers disconnect.
-///
-/// # Example
-///
-/// ```ignore
-/// let writer = DatabaseWriter::new();
-/// let result = writer.execute(pool.clone(), |pool| async move {
-///     sqlx::query!("INSERT INTO users (name) VALUES (?)", name)
-///         .execute(&pool)
-///         .await?;
-///     Ok(())
-/// }).await?;
-/// ```
-#[derive(Clone, Debug)]
-struct DatabaseWriter {
-    write_tx: mpsc::Sender<WriteOperation>,
-    shutdown: CancellationToken,
-    handle: Arc<Mutex<Option<tokio::task::JoinHandle<()>>>>,
-}
-
-impl Default for DatabaseWriter {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-impl DatabaseWriter {
-    /// Creates a new DatabaseWriter with a background task that processes writes.
-    fn new() -> Self {
-        let (write_tx, mut write_rx) = mpsc::channel::<WriteOperation>(WRITE_QUEUE_CAPACITY);
-        let shutdown = CancellationToken::new();
-        let stop = shutdown.clone();
-
-        let handle = tokio::spawn(async move {
-            loop {
-                tokio::select! {
-                    biased;
-                    () = stop.cancelled() => {
-                        write_rx.close();
-                        break;
-                    }
-                    operation = write_rx.recv() => {
-                        let Some(operation) = operation else { return };
-                        operation.await;
-                    }
-                }
-            }
-            // Closing admission preserves accepted commands, including commands
-            // whose callers no longer wait for their replies.
-            while let Some(future) = write_rx.recv().await {
-                future.await;
-            }
-        });
-
-        Self {
-            write_tx,
-            shutdown,
-            handle: Arc::new(Mutex::new(Some(handle))),
-        }
-    }
-
-    async fn close(&self) -> Result<(), anyhow::Error> {
-        self.shutdown.cancel();
-        let mut handle = self.handle.lock().await;
-        if let Some(task) = handle.as_mut() {
-            match tokio::time::timeout(DATABASE_CLOSE_TIMEOUT, &mut *task).await {
-                Ok(result) => {
-                    handle.take();
-                    result?;
-                }
-                Err(_) => {
-                    task.abort();
-                    let _ = task.await;
-                    handle.take();
-                    return Err(anyhow::anyhow!(
-                        "Database writer did not drain before shutdown timeout"
-                    ));
-                }
-            }
-        }
-        Ok(())
-    }
-
-    /// Executes a write operation through the serialized channel.
-    ///
-    /// The operation is sent to the background task and executed sequentially
-    /// with all other write operations. The result is returned via a oneshot channel.
-    ///
-    /// # Type Parameters
-    ///
-    /// * `T` - The return type of the operation
-    /// * `F` - The closure type that produces the future
-    /// * `Fut` - The future type returned by the closure
-    ///
-    /// # Arguments
-    ///
-    /// * `pool` - The SQLite connection pool to use for the operation
-    /// * `operation` - A closure that takes the pool and returns a future
-    ///
-    /// # Returns
-    ///
-    /// The result of the operation, or a `DatabaseWriteError` if the operation failed.
-    async fn execute<T, F, Fut>(
-        &self,
-        pool: SqlitePool,
-        operation: F,
-    ) -> Result<T, DatabaseWriteError>
-    where
-        T: Send + 'static,
-        F: FnOnce(SqlitePool) -> Fut + Send + 'static,
-        Fut: Future<Output = Result<T, sqlx::Error>> + Send + 'static,
-    {
-        if self.shutdown.is_cancelled() {
-            return Err(DatabaseWriteError::ChannelClosed);
-        }
-        let (result_tx, result_rx) = oneshot::channel::<Result<T, sqlx::Error>>();
-
-        let write_op: WriteOperation = Box::pin(async move {
-            let result = operation(pool).await;
-            // Ignore send errors - the receiver may have been dropped if the caller timed out
-            let _ = result_tx.send(result);
-        });
-
-        self.write_tx
-            .try_send(write_op)
-            .map_err(|error| match error {
-                mpsc::error::TrySendError::Full(_) => DatabaseWriteError::QueueFull,
-                mpsc::error::TrySendError::Closed(_) => DatabaseWriteError::ChannelClosed,
-            })?;
-
-        result_rx
-            .await
-            .map_err(|_| DatabaseWriteError::ResultChannelClosed)?
-            .map_err(DatabaseWriteError::Sqlx)
-    }
+/// Outcome of a write transaction that may decide to roll back after making
+/// tentative changes (for example, when a post-write deadline check trips)
+/// while still returning a typed domain value `T` to its caller.
+pub enum WriteDecision<T> {
+    Commit(T),
+    Rollback(T),
 }
 
 #[derive(Debug, Clone)]
@@ -217,7 +25,7 @@ pub enum SqliteMode {
     ReadWriteCreate, // rwc - Read + Write + Create if missing
     ReadWrite,       // rw  - Read + Write (must exist)
     ReadOnly,        // ro  - Read only (must exist)
-    Memory,          // memory - In-memory database
+    Memory,          // Legacy config variant; sole-writer uses file-backed WAL databases.
 }
 
 #[derive(Debug, Clone)]
@@ -228,27 +36,27 @@ pub enum SqliteCache {
 
 #[derive(Debug, Clone)]
 pub enum JournalMode {
-    WAL,      // Best for concurrent access
-    DELETE,   // Default, good for single writer
-    TRUNCATE, // Faster than DELETE
-    PERSIST,  // Keeps journal file
-    MEMORY,   // In-memory journal
-    OFF,      // No journal (dangerous)
+    WAL,
+    DELETE,
+    TRUNCATE,
+    PERSIST,
+    MEMORY,
+    OFF,
 }
 
 #[derive(Debug, Clone)]
 pub enum SynchronousMode {
-    OFF,    // Fastest, least safe
-    NORMAL, // Good balance
-    FULL,   // Safest, slower
-    EXTRA,  // Paranoid mode
+    OFF,
+    NORMAL,
+    FULL,
+    EXTRA,
 }
 
 #[derive(Debug, Clone)]
 pub enum TempStore {
-    Default, // Use compile-time default
-    File,    // Temporary tables in files
-    Memory,  // Temporary tables in memory
+    Default,
+    File,
+    Memory,
 }
 
 #[derive(Debug, Clone)]
@@ -309,18 +117,18 @@ impl SqliteConfig {
 
     pub fn development() -> Self {
         Self {
-            busy_timeout_ms: 10000, // More patience in dev
-            cache_size: 100000,     // Smaller cache for dev
+            busy_timeout_ms: 10000,
+            cache_size: 100000,
             ..Default::default()
         }
     }
 
     pub fn production() -> Self {
         Self {
-            synchronous: SynchronousMode::FULL, // Maximum safety
-            cache_size: 2000000,                // 2GB cache
-            wal_autocheckpoint: Some(10000),    // Less frequent checkpoints
-            mmap_size: Some(1073741824),        // 1GB memory-mapped I/O
+            synchronous: SynchronousMode::FULL,
+            cache_size: 2000000,
+            wal_autocheckpoint: Some(10000),
+            mmap_size: Some(1073741824),
             ..Default::default()
         }
     }
@@ -329,127 +137,64 @@ impl SqliteConfig {
         Self {
             mode: SqliteMode::ReadOnly,
             cache: SqliteCache::Private,
-            journal_mode: JournalMode::WAL, // Can still read WAL files
-            synchronous: SynchronousMode::OFF, // No writes, so sync doesn't matter
-            foreign_keys: false,            // Read-only doesn't need FK checks
+            journal_mode: JournalMode::WAL,
+            synchronous: SynchronousMode::OFF,
+            foreign_keys: false,
             ..Default::default()
         }
     }
 
     pub fn testing() -> Self {
         Self {
-            mode: SqliteMode::Memory,
-            cache: SqliteCache::Shared,
-            journal_mode: JournalMode::MEMORY,
-            synchronous: SynchronousMode::OFF,
+            mode: SqliteMode::ReadWriteCreate,
+            cache: SqliteCache::Private,
+            journal_mode: JournalMode::WAL,
+            synchronous: SynchronousMode::FULL,
             temp_store: TempStore::Memory,
             mmap_size: None,
             ..Default::default()
         }
     }
 
-    pub fn build_connect_options(&self, database_path: &str) -> SqliteConnectOptions {
-        let mut options = SqliteConnectOptions::new();
-
-        match self.mode {
-            SqliteMode::Memory => {
-                // For memory mode, use a shared memory database so read/write pools
-                // can access the same in-memory tables
-                // Create deterministic unique name from the database_path,
-                // We use a hash to keep from running into path character issues
-                // This ensures read/write pools in same test use same memory DB
-                // Format: "file:memdb1?mode=memory&cache=shared"
-                let mut hasher = DefaultHasher::new();
-                database_path.hash(&mut hasher);
-                let unique_id = hasher.finish();
-
-                let memory_uri = format!("file:memdb_{}?mode=memory&cache=shared", unique_id);
-                options = options.filename(&memory_uri);
-            }
-            SqliteMode::ReadOnly => {
-                return options
-                    .filename(database_path)
-                    .read_only(true)
-                    .shared_cache(matches!(self.cache, SqliteCache::Shared))
-                    .busy_timeout(StdDuration::from_millis(self.busy_timeout_ms as u64));
-            }
-            SqliteMode::ReadWrite => {
-                options = options.filename(database_path).read_only(false);
-            }
-            SqliteMode::ReadWriteCreate => {
-                options = options
-                    .filename(database_path)
-                    .read_only(false)
-                    .create_if_missing(true);
-            }
-        }
-
-        // Cache mode - for memory databases, we always want shared cache
-        match self.mode {
-            SqliteMode::Memory => {
-                // Memory databases should always use shared cache
-                options = options.shared_cache(true);
-            }
-            _ => {
-                // For file databases, use the configured cache mode
-                match self.cache {
-                    SqliteCache::Shared => {
-                        options = options.shared_cache(true);
-                    }
-                    SqliteCache::Private => {
-                        options = options.shared_cache(false);
-                    }
-                }
-            }
-        }
-
-        // Rest of the configuration stays the same...
-        options = options.busy_timeout(StdDuration::from_millis(self.busy_timeout_ms as u64));
-
-        let journal_mode = match self.journal_mode {
-            JournalMode::WAL => "WAL",
-            JournalMode::DELETE => "DELETE",
-            JournalMode::TRUNCATE => "TRUNCATE",
-            JournalMode::PERSIST => "PERSIST",
-            JournalMode::MEMORY => "MEMORY",
-            JournalMode::OFF => "OFF",
-        };
-        options = options.pragma("journal_mode", journal_mode);
-
-        let sync_mode = match self.synchronous {
-            SynchronousMode::OFF => "OFF",
-            SynchronousMode::NORMAL => "NORMAL",
-            SynchronousMode::FULL => "FULL",
-            SynchronousMode::EXTRA => "EXTRA",
-        };
-        options = options.pragma("synchronous", sync_mode);
-
-        options = options.pragma("cache_size", self.cache_size.to_string());
-
-        if self.foreign_keys {
-            options = options.pragma("foreign_keys", "true");
-        }
+    /// Apply tuning pragmas on the sole writable connection inside `sole-writer`'s
+    /// `migrate` hook. `sole-writer` itself enforces `journal_mode = WAL`,
+    /// `synchronous = FULL`, `foreign_keys = ON`, and `busy_timeout = lock_wait`.
+    async fn apply_writer_pragmas(&self, conn: &mut SqliteConnection) -> Result<(), sqlx::Error> {
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "PRAGMA cache_size = {}",
+            self.cache_size
+        )))
+        .execute(&mut *conn)
+        .await?;
 
         if let Some(checkpoint) = self.wal_autocheckpoint {
-            options = options.pragma("wal_autocheckpoint", checkpoint.to_string());
+            sqlx::query(sqlx::AssertSqlSafe(format!(
+                "PRAGMA wal_autocheckpoint = {checkpoint}"
+            )))
+            .execute(&mut *conn)
+            .await?;
         }
 
         let temp_store = match self.temp_store {
-            TempStore::Default => "default",
-            TempStore::File => "file",
-            TempStore::Memory => "memory",
+            TempStore::Default => "DEFAULT",
+            TempStore::File => "FILE",
+            TempStore::Memory => "MEMORY",
         };
-        options = options.pragma("temp_store", temp_store);
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "PRAGMA temp_store = {temp_store}"
+        )))
+        .execute(&mut *conn)
+        .await?;
 
         if let Some(mmap_size) = self.mmap_size {
-            options = options.pragma("mmap_size", mmap_size.to_string());
+            sqlx::query(sqlx::AssertSqlSafe(format!(
+                "PRAGMA mmap_size = {mmap_size}"
+            )))
+            .execute(&mut *conn)
+            .await?;
         }
 
-        if let Some(page_size) = self.page_size {
-            options = options.pragma("page_size", page_size.to_string());
-        }
-
-        options
+        Ok(())
     }
 }
 
@@ -460,7 +205,7 @@ impl Default for SqliteConfig {
             cache: SqliteCache::Private,
             busy_timeout_ms: 5000,
             journal_mode: JournalMode::WAL,
-            synchronous: SynchronousMode::NORMAL,
+            synchronous: SynchronousMode::FULL,
             cache_size: 1000000,
             foreign_keys: true,
             wal_autocheckpoint: Some(1000),
@@ -485,12 +230,12 @@ pub struct DatabasePoolConfig {
 impl Default for DatabasePoolConfig {
     fn default() -> Self {
         Self {
-            read_max_connections: 12, // More readers
+            read_max_connections: 12,
             read_min_connections: 2,
             write_max_connections: 1,
             write_min_connections: 1,
-            idle_timeout_secs: 600,   // 10 minutes
-            acquire_timeout_secs: 15, // 15 seconds
+            idle_timeout_secs: 600,
+            acquire_timeout_secs: 15,
             sqlite_config: SqliteConfig::default(),
         }
     }
@@ -542,7 +287,7 @@ impl From<SqliteConfigSerde> for SqliteConfig {
             cache: match config.cache.as_str() {
                 "Shared" => SqliteCache::Shared,
                 "Private" => SqliteCache::Private,
-                _ => SqliteCache::Shared,
+                _ => SqliteCache::Private,
             },
             busy_timeout_ms: config.busy_timeout_ms,
             journal_mode: match config.journal_mode.as_str() {
@@ -559,7 +304,7 @@ impl From<SqliteConfigSerde> for SqliteConfig {
                 "NORMAL" => SynchronousMode::NORMAL,
                 "FULL" => SynchronousMode::FULL,
                 "EXTRA" => SynchronousMode::EXTRA,
-                _ => SynchronousMode::NORMAL,
+                _ => SynchronousMode::FULL,
             },
             cache_size: config.cache_size,
             foreign_keys: config.foreign_keys,
@@ -598,111 +343,78 @@ pub enum DatabaseType {
     Users,
 }
 
-/// Database connection with serialized write support.
+#[cfg(test)]
+struct TestWriter {
+    writer: tokio::sync::Mutex<Option<DatabaseWriter>>,
+}
+
+#[cfg(test)]
+impl TestWriter {
+    fn new(writer: DatabaseWriter) -> Self {
+        Self {
+            writer: tokio::sync::Mutex::new(Some(writer)),
+        }
+    }
+
+    async fn close(&self) -> anyhow::Result<()> {
+        let mut guard = self.writer.lock().await;
+        if let Some(writer) = guard.take() {
+            let shutdown = tokio_util::sync::CancellationToken::new();
+            shutdown.cancel();
+            match tokio::time::timeout(DATABASE_CLOSE_TIMEOUT, writer.run(shutdown)).await {
+                Ok(result) => result?,
+                Err(_) => {
+                    return Err(anyhow::anyhow!(
+                        "Database writer did not drain before shutdown timeout"
+                    ));
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Application handle onto a [`sole_writer::Database`].
 ///
-/// Reads use a query-only pool. A bounded worker serializes writes through a
-/// pool with one retained connection.
-///
-/// # Write Operations
-///
-/// For write operations, use `execute_write()` which serializes all writes
-/// through a single channel:
-///
-/// ```ignore
-/// db.execute_write(|pool| async move {
-///     sqlx::query!("INSERT INTO users (name) VALUES (?)", name)
-///         .execute(&pool)
-///         .await?;
-///     Ok(())
-/// }).await?;
-/// ```
-///
-/// # Read Operations
-///
-/// For read operations, use `read()` to get direct access to the read pool:
-///
-/// ```ignore
-/// let users = sqlx::query_as!(User, "SELECT * FROM users")
-///     .fetch_all(db.read())
-///     .await?;
-/// ```
-#[derive(Clone, Debug)]
+/// Reads run concurrently on an enforced read-only pool (`read_only(true)` +
+/// `PRAGMA query_only = ON`), readiness probes use a dedicated health
+/// connection, and writes serialize through the sole writer in `BEGIN IMMEDIATE`
+/// transactions via [`DBConnection::write`] (used by `#[sole_writer::write]`),
+/// [`DBConnection::write_or_rollback`], or [`DBConnection::execute_write`].
+#[derive(Clone)]
 pub struct DBConnection {
     pub database_name: String,
     pub database_path: String,
-    read_pool: SqlitePool,
-    write_pool: SqlitePool,
-    writer: DatabaseWriter,
+    db: Database,
+    #[cfg(test)]
+    test_writer: Option<Arc<TestWriter>>,
+}
+
+impl fmt::Debug for DBConnection {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("DBConnection")
+            .field("database_name", &self.database_name)
+            .field("database_path", &self.database_path)
+            .finish_non_exhaustive()
+    }
 }
 
 impl DBConnection {
-    pub async fn new(
+    /// Open `<path>/<db_name>.db`, apply writer pragmas and migrations, and
+    /// return the cloneable handle alongside its sole [`DatabaseWriter`].
+    pub async fn open(
         path: &str,
         db_name: &str,
         database_pool_config: DatabasePoolConfig,
         db_type: DatabaseType,
-    ) -> Result<Self, sqlx::Error> {
-        let database_path = format!("{}/{}.db", path, db_name);
-
-        // Create database file if it doesn't exist (unless it's memory mode)
-        if !matches!(database_pool_config.sqlite_config.mode, SqliteMode::Memory) {
-            let database_url = format!("sqlite:{}", database_path);
-            if !Sqlite::database_exists(&database_url).await? {
-                Sqlite::create_database(&database_url).await?;
-            }
-        }
-
-        // Create separate read and write pools
-        let (read_pool, write_pool) =
-            Self::create_pools(&database_path, &database_pool_config).await?;
-
-        let migrator = match db_type {
-            DatabaseType::Competitions => &COMPETITIONS_MIGRATOR,
-            DatabaseType::Users => &USERS_MIGRATOR,
-        };
-
-        migrator
-            .run(&write_pool)
-            .await
-            .map_err(|e| sqlx::Error::Migrate(Box::new(e)))?;
-
-        Ok(Self {
-            database_name: db_name.to_string(),
-            database_path: database_path.clone(),
-            read_pool,
-            write_pool,
-            writer: DatabaseWriter::new(),
-        })
-    }
-
-    #[cfg(test)]
-    pub fn new_with_pools(
-        database_name: String,
-        database_path: String,
-        read_pool: SqlitePool,
-        write_pool: SqlitePool,
-    ) -> Self {
-        Self {
-            database_name,
-            database_path,
-            read_pool,
-            write_pool,
-            writer: DatabaseWriter::new(),
-        }
-    }
-
-    async fn create_pools(
-        database_path: &str,
-        database_pool_config: &DatabasePoolConfig,
-    ) -> Result<(SqlitePool, SqlitePool), sqlx::Error> {
-        if database_pool_config.read_max_connections == 0
-            || database_pool_config.read_min_connections > database_pool_config.read_max_connections
-            || database_pool_config.acquire_timeout_secs == 0
-        {
-            return Err(sqlx::Error::Configuration(
-                "Reader pool bounds and acquisition timeout must be positive and consistent".into(),
-            ));
-        }
+    ) -> anyhow::Result<(Self, DatabaseWriter)> {
+        ensure!(
+            database_pool_config.read_max_connections > 0
+                && database_pool_config.read_min_connections
+                    <= database_pool_config.read_max_connections
+                && database_pool_config.acquire_timeout_secs > 0,
+            "Reader pool bounds and acquisition timeout must be positive and consistent"
+        );
         if database_pool_config.write_max_connections != 1
             || database_pool_config.write_min_connections != 1
         {
@@ -710,95 +422,85 @@ impl DBConnection {
                 "SQLite uses one writable connection; legacy write pool size settings are ignored"
             );
         }
-        let (read_config, write_config) =
-            if matches!(database_pool_config.sqlite_config.mode, SqliteMode::Memory) {
-                // For memory mode, both pools use memory but can be separate instances
-                let read_config = SqliteConfig {
-                    mode: SqliteMode::Memory,
-                    cache_size: database_pool_config.sqlite_config.cache_size,
-                    synchronous: SynchronousMode::OFF, // No writes = no sync needed
-                    ..database_pool_config.sqlite_config.clone()
-                };
 
-                let write_config = SqliteConfig {
-                    mode: SqliteMode::Memory,
-                    ..database_pool_config.sqlite_config.clone()
-                };
+        let database_path = format!("{}/{}.db", path, db_name);
+        let migrator = match db_type {
+            DatabaseType::Competitions => &COMPETITIONS_MIGRATOR,
+            DatabaseType::Users => &USERS_MIGRATOR,
+        };
+        let sqlite_config = database_pool_config.sqlite_config.clone();
+        let lock_wait = StdDuration::from_millis(sqlite_config.busy_timeout_ms.max(1) as u64);
+        let options = OpenOptions::new(&database_path, WRITE_QUEUE_CAPACITY)
+            .reader_max_connections(database_pool_config.read_max_connections)
+            .lock_wait(lock_wait);
 
-                (read_config, write_config)
-            } else {
-                // For file mode, create separate read-only and read-write pools
-                let mut read_config = SqliteConfig::read_only();
-                read_config.cache_size = database_pool_config.sqlite_config.cache_size;
-                read_config.cache = SqliteCache::Private;
-                read_config.busy_timeout_ms = database_pool_config.sqlite_config.busy_timeout_ms;
+        let (db, writer) = Database::open(
+            options,
+            async move |conn| {
+                sqlite_config.apply_writer_pragmas(conn).await?;
+                migrator.run_direct(None, conn, false).await?;
+                Ok(())
+            },
+            Arc::new(NoopObserver),
+        )
+        .await?;
 
-                let write_config = SqliteConfig {
-                    mode: SqliteMode::ReadWrite,
-                    cache: SqliteCache::Private,
-                    ..database_pool_config.sqlite_config.clone()
-                };
-
-                (read_config, write_config)
-            };
-
-        let write_connection = write_config.build_connect_options(database_path);
-        debug!("Write connection: {:?}", write_connection);
-
-        let write_pool = SqlitePoolOptions::new()
-            .max_connections(1)
-            .min_connections(1)
-            .acquire_timeout(StdDuration::from_secs(
-                database_pool_config.acquire_timeout_secs,
-            ))
-            .idle_timeout(None)
-            .max_lifetime(None)
-            .connect_with(write_connection)
-            .await?;
-
-        let read_connection = read_config
-            .build_connect_options(database_path)
-            .pragma("query_only", "ON");
-        debug!("Read connection: {:?}", read_connection);
-
-        let read_pool = SqlitePoolOptions::new()
-            .max_connections(database_pool_config.read_max_connections)
-            .min_connections(database_pool_config.read_min_connections)
-            .acquire_timeout(StdDuration::from_secs(
-                database_pool_config.acquire_timeout_secs,
-            ))
-            .idle_timeout(StdDuration::from_secs(
-                database_pool_config.idle_timeout_secs,
-            ))
-            .connect_with(read_connection)
-            .await?;
-
-        Ok((read_pool, write_pool))
+        Ok((
+            Self {
+                database_name: db_name.to_string(),
+                database_path,
+                db,
+                #[cfg(test)]
+                test_writer: None,
+            },
+            writer,
+        ))
     }
 
-    pub async fn ping(&self) -> Result<(), sqlx::Error> {
-        if self.writer.write_tx.is_closed() || self.writer.shutdown.is_cancelled() {
-            return Err(sqlx::Error::PoolClosed);
-        }
-        let _: i32 = sqlx::query_scalar("SELECT 1")
-            .fetch_one(&self.read_pool)
-            .await?;
-        let _: i32 = sqlx::query_scalar("SELECT 1")
-            .fetch_one(&self.write_pool)
-            .await?;
+    /// Convenience constructor for unit tests: opens the database (whose sole
+    /// writer actor starts inside `sole_writer::Database::open`) and stores its
+    /// [`DatabaseWriter`] handle so [`DBConnection::close`] drains and
+    /// checkpoints synchronously.
+    #[cfg(test)]
+    pub async fn new(
+        path: &str,
+        db_name: &str,
+        database_pool_config: DatabasePoolConfig,
+        db_type: DatabaseType,
+    ) -> anyhow::Result<Self> {
+        let (mut conn, writer) = Self::open(path, db_name, database_pool_config, db_type).await?;
+        conn.test_writer = Some(Arc::new(TestWriter::new(writer)));
+        Ok(conn)
+    }
 
+    #[cfg(test)]
+    pub async fn close(self) -> anyhow::Result<()> {
+        if let Some(writer) = &self.test_writer {
+            writer.close().await?;
+        }
         Ok(())
     }
 
-    pub(crate) async fn writer_stopped(&self) {
-        self.writer.write_tx.closed().await;
+    pub fn stop_readiness(&self) {
+        self.db.stop_readiness();
+    }
+
+    pub fn is_writer_closed(&self) -> bool {
+        self.db.mutations().is_closed()
+    }
+
+    pub async fn ping(&self) -> Result<(), sqlx::Error> {
+        if self.db.mutations().is_closed() || !self.db.is_ready().await {
+            return Err(sqlx::Error::PoolClosed);
+        }
+        Ok(())
     }
 
     /// Run PRAGMA quick_check to verify database page structure integrity.
     /// Returns Ok(()) if healthy, Err if corruption is detected.
     pub async fn quick_check(&self) -> Result<(), sqlx::Error> {
         let result: String = sqlx::query_scalar("PRAGMA quick_check;")
-            .fetch_one(&self.read_pool)
+            .fetch_one(self.db.readers())
             .await?;
         if result != "ok" {
             error!(
@@ -813,73 +515,87 @@ impl DBConnection {
         Ok(())
     }
 
-    pub async fn close(self) -> Result<(), anyhow::Error> {
-        let writer_result = self.writer.close().await;
-        // Accepted commands finish before either pool closes. This also closes
-        // handles retained by application state after HTTP has drained.
-        tokio::time::timeout(DATABASE_CLOSE_TIMEOUT, async {
-            self.read_pool.close().await;
-            self.write_pool.close().await;
-        })
-        .await
-        .map_err(|_| {
-            anyhow::anyhow!("Database connections did not close before shutdown timeout")
-        })?;
-        writer_result
-    }
-
-    /// Returns a reference to the read pool for read-only operations.
-    ///
-    /// Use this for SELECT queries and other read operations.
+    /// Returns a reference to the enforced read-only pool (`query_only = ON`).
     pub fn read(&self) -> &SqlitePool {
-        &self.read_pool
+        self.db.readers()
     }
 
-    /// Executes a write operation through the serialized channel.
-    ///
-    /// Commands run sequentially and retain ownership after callers disconnect.
-    /// Return success only after SQL completes or an explicit transaction commits.
-    /// Closures must contain only bounded database work.
-    ///
-    /// Open explicit transactions with `pool.begin_with("BEGIN IMMEDIATE")`. Other
-    /// processes, such as replication, also take SQLite's write lock. A deferred `BEGIN`
-    /// that reads first asks for that lock only at its first write, and if another
-    /// connection holds it then, SQLite fails the write with `SQLITE_BUSY` at once instead of
-    /// waiting out the busy timeout.
-    ///
-    /// # Example
-    ///
-    /// ```ignore
-    /// db.execute_write(|pool| async move {
-    ///     sqlx::query!("INSERT INTO users (name) VALUES (?)", name)
-    ///         .execute(&pool)
-    ///         .await?;
-    ///     Ok(())
-    /// }).await?;
-    /// ```
-    ///
-    /// # Type Parameters
-    ///
-    /// * `T` - The return type of the operation
-    /// * `F` - The closure type that produces the future
-    /// * `Fut` - The future type returned by the closure
-    ///
-    /// # Arguments
-    ///
-    /// * `operation` - A closure that takes the pool and returns a future
-    ///
-    /// # Returns
-    ///
-    /// The result of the operation, or a `DatabaseWriteError` if the operation failed.
-    pub async fn execute_write<T, F, Fut>(&self, operation: F) -> Result<T, DatabaseWriteError>
+    /// Admit a transactional write closure directly to the sole writer.
+    /// Compatible with `#[sole_writer::write(db = self.db, conn)]` and
+    /// `#[sole_writer::write(conn)]`.
+    pub async fn write<T, E, F>(&self, apply: F) -> Result<T, E>
     where
         T: Send + 'static,
-        F: FnOnce(SqlitePool) -> Fut + Send + 'static,
-        Fut: Future<Output = Result<T, sqlx::Error>> + Send + 'static,
+        E: From<DatabaseWriteError> + Send + 'static,
+        F: for<'c> FnOnce(&'c mut SqliteConnection, OffsetDateTime) -> BoxFuture<'c, Result<T, E>>
+            + Send
+            + 'static,
     {
-        self.writer
-            .execute(self.write_pool.clone(), operation)
+        self.db.write(apply).await
+    }
+
+    /// Run a write closure inside one sole-writer `BEGIN IMMEDIATE` transaction.
+    /// Commits on `Ok(value)` and rolls back automatically on `Err(sqlx::Error)`.
+    pub async fn execute_write<T, F>(&self, operation: F) -> Result<T, DatabaseWriteError>
+    where
+        T: Send + 'static,
+        F: for<'c> FnOnce(&'c mut SqliteConnection) -> BoxFuture<'c, Result<T, sqlx::Error>>
+            + Send
+            + 'static,
+    {
+        self.db
+            .write(move |conn, _| {
+                Box::pin(async move { operation(conn).await.map_err(DatabaseWriteError::from) })
+            })
             .await
+    }
+
+    /// Run a write closure inside one sole-writer `BEGIN IMMEDIATE` transaction
+    /// that may choose [`WriteDecision::Rollback`] to roll back all tentative
+    /// changes while still returning a typed domain value `T`.
+    pub async fn write_or_rollback<T, F>(&self, operation: F) -> Result<T, DatabaseWriteError>
+    where
+        T: Send + 'static,
+        F: for<'c> FnOnce(
+                &'c mut SqliteConnection,
+                OffsetDateTime,
+            ) -> BoxFuture<'c, Result<WriteDecision<T>, sqlx::Error>>
+            + Send
+            + 'static,
+    {
+        enum RollbackOrError<T> {
+            Rollback(T),
+            Write(DatabaseWriteError),
+        }
+
+        impl<T> From<DatabaseWriteError> for RollbackOrError<T> {
+            fn from(error: DatabaseWriteError) -> Self {
+                Self::Write(error)
+            }
+        }
+
+        impl<T> From<sqlx::Error> for RollbackOrError<T> {
+            fn from(error: sqlx::Error) -> Self {
+                Self::Write(DatabaseWriteError::from(error))
+            }
+        }
+
+        let outcome: Result<T, RollbackOrError<T>> = self
+            .db
+            .write(move |conn, now| {
+                Box::pin(async move {
+                    match operation(conn, now).await? {
+                        WriteDecision::Commit(value) => Ok(value),
+                        WriteDecision::Rollback(value) => Err(RollbackOrError::Rollback(value)),
+                    }
+                })
+            })
+            .await;
+
+        match outcome {
+            Ok(value) | Err(RollbackOrError::Rollback(value)) => Ok(value),
+            Err(RollbackOrError::Write(error)) => Err(error),
+        }
     }
 }
 

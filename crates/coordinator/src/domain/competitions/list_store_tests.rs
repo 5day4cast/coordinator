@@ -74,7 +74,7 @@ fn pot_return_contract() -> (ContractParameters, EventLockingConditions, MaybeSc
 /// `entries` entries, the first `paid` of them paid for.
 async fn enter(database: &DBConnection, event_id: Uuid, entries: usize, paid: usize) {
     database
-        .execute_write(move |pool| async move {
+        .execute_write(move |conn| Box::pin(async move {
             let event = event_id.to_string();
             for index in 0..entries {
                 let ticket = Uuid::now_v7().to_string();
@@ -87,7 +87,7 @@ async fn enter(database: &DBConnection, event_id: Uuid, entries: usize, paid: us
                 .bind(&event)
                 .bind(format!("hash-{ticket}"))
                 .bind(index < paid)
-                .execute(&pool)
+                .execute(&mut *conn)
                 .await?;
                 sqlx::query(
                     "INSERT INTO entries (id, event_id, ticket_id, pubkey, ephemeral_pubkey,
@@ -99,11 +99,11 @@ async fn enter(database: &DBConnection, event_id: Uuid, entries: usize, paid: us
                 .bind(&ticket)
                 .bind(format!("pubkey-{entry}"))
                 .bind(format!("hash-{entry}"))
-                .execute(&pool)
+                .execute(&mut *conn)
                 .await?;
             }
             Ok(())
-        })
+        }))
         .await
         .unwrap();
 }
@@ -324,13 +324,15 @@ async fn an_observer_read_preserves_settlement_evidence_without_decoding_the_sig
 
     let id = c.id;
     database
-        .execute_write(move |pool| async move {
-            sqlx::query("UPDATE competitions SET signed_contract = ? WHERE id = ?")
-                .bind(b"a graph that must not be decoded".to_vec())
-                .bind(id.to_string())
-                .execute(&pool)
-                .await?;
-            Ok(())
+        .execute_write(move |conn| {
+            Box::pin(async move {
+                sqlx::query("UPDATE competitions SET signed_contract = ? WHERE id = ?")
+                    .bind(b"a graph that must not be decoded".to_vec())
+                    .bind(id.to_string())
+                    .execute(&mut *conn)
+                    .await?;
+                Ok(())
+            })
         })
         .await
         .unwrap();
@@ -398,16 +400,18 @@ async fn a_lean_page_reads_neither_the_signed_graph_nor_the_announcement() {
     // Neither column decodes any more, so a read that touched either fails.
     let id = signed.id;
     database
-        .execute_write(move |pool| async move {
-            sqlx::query(
+        .execute_write(move |conn| {
+            Box::pin(async move {
+                sqlx::query(
                 "UPDATE competitions SET signed_contract = ?, event_announcement = ? WHERE id = ?",
             )
             .bind(b"a graph that must not be decoded".to_vec())
             .bind(b"an announcement that must not be decoded".to_vec())
             .bind(id.to_string())
-            .execute(&pool)
+            .execute(&mut *conn)
             .await?;
-            Ok(())
+                Ok(())
+            })
         })
         .await
         .unwrap();
@@ -532,15 +536,17 @@ async fn operator_payment_coverage_reads_only_successful_outcome_recipients() {
             .unwrap();
     let assign = entries.clone();
     database
-        .execute_write(move |pool| async move {
-            for (entry, player) in assign.iter().zip(params.players) {
-                sqlx::query("UPDATE entries SET ephemeral_pubkey=? WHERE id=?")
-                    .bind(player.pubkey.to_string())
-                    .bind(entry)
-                    .execute(&pool)
-                    .await?;
-            }
-            Ok(())
+        .execute_write(move |conn| {
+            Box::pin(async move {
+                for (entry, player) in assign.iter().zip(params.players) {
+                    sqlx::query("UPDATE entries SET ephemeral_pubkey=? WHERE id=?")
+                        .bind(player.pubkey.to_string())
+                        .bind(entry)
+                        .execute(&mut *conn)
+                        .await?;
+                }
+                Ok(())
+            })
         })
         .await
         .unwrap();
@@ -558,15 +564,15 @@ async fn operator_payment_coverage_reads_only_successful_outcome_recipients() {
     );
 
     let payments = entries.clone();
-    database.execute_write(move |pool| async move {
+    database.execute_write(move |conn| Box::pin(async move {
         // Pending and failed attempts cannot imply all paid. The schema permits only one
         // live attempt per entry; duplicate and wrong-amount evidence is tested separately.
         for (entry, success, failed, amount) in [(&payments[0], true, false, 1000), (&payments[1], false, false, 1000), (&payments[2], false, true, 1000)] {
             sqlx::query("INSERT INTO payouts(id,entry_id,payout_payment_request,payout_amount_sats,initiated_at,succeed_at,failed_at) VALUES (?,?,'invoice',?,datetime('now'),CASE WHEN ? THEN datetime('now') END,CASE WHEN ? THEN datetime('now') END)")
-                .bind(Uuid::now_v7().to_string()).bind(entry).bind(amount).bind(success).bind(failed).execute(&pool).await?;
+                .bind(Uuid::now_v7().to_string()).bind(entry).bind(amount).bind(success).bind(failed).execute(&mut *conn).await?;
         }
         Ok(())
-    }).await.unwrap();
+    })).await.unwrap();
     let partial = read(c.clone()).await;
     assert_eq!(
         partial.get(&c.id),
@@ -577,13 +583,13 @@ async fn operator_payment_coverage_reads_only_successful_outcome_recipients() {
     );
     assert!(!partial[&c.id].all_paid());
 
-    database.execute_write(move |pool| async move {
-        sqlx::query("UPDATE payouts SET failed_at=datetime('now') WHERE entry_id=? AND succeed_at IS NULL").bind(&entries[1]).execute(&pool).await?;
+    database.execute_write(move |conn| Box::pin(async move {
+        sqlx::query("UPDATE payouts SET failed_at=datetime('now') WHERE entry_id=? AND succeed_at IS NULL").bind(&entries[1]).execute(&mut *conn).await?;
         for entry in &entries[1..] {
-            sqlx::query("INSERT INTO payouts(id,entry_id,payout_payment_request,payout_amount_sats,initiated_at,succeed_at) VALUES (?,?,'invoice',1000,datetime('now'),datetime('now'))").bind(Uuid::now_v7().to_string()).bind(entry).execute(&pool).await?;
+            sqlx::query("INSERT INTO payouts(id,entry_id,payout_payment_request,payout_amount_sats,initiated_at,succeed_at) VALUES (?,?,'invoice',1000,datetime('now'),datetime('now'))").bind(Uuid::now_v7().to_string()).bind(entry).execute(&mut *conn).await?;
         }
         Ok(())
-    }).await.unwrap();
+    })).await.unwrap();
     assert!(read(c.clone()).await[&c.id].all_paid());
 
     c.attestation = None;
@@ -604,12 +610,16 @@ async fn operator_payment_coverage_reads_only_successful_outcome_recipients() {
     store.update_competitions(vec![c.clone()]).await.unwrap();
     let id = c.id.to_string();
     database
-        .execute_write(move |pool| async move {
-            sqlx::query("UPDATE competitions SET contract_parameters='invalid json' WHERE id=?")
+        .execute_write(move |conn| {
+            Box::pin(async move {
+                sqlx::query(
+                    "UPDATE competitions SET contract_parameters='invalid json' WHERE id=?",
+                )
                 .bind(id)
-                .execute(&pool)
+                .execute(&mut *conn)
                 .await?;
-            Ok(())
+                Ok(())
+            })
         })
         .await
         .unwrap();
@@ -689,11 +699,11 @@ async fn api_pages_bound_history_preserve_fields_and_keep_entry_owners_separate(
         .unwrap()
         .is_empty());
     let old = ids[0].to_string();
-    database.execute_write(move |pool| async move {
-        sqlx::query("UPDATE competitions SET cancelled_at = '2000-01-01T00:00:00Z' WHERE id = ?").bind(&old).execute(&pool).await?;
-        sqlx::query("UPDATE list_updates SET updated_at = '2000-01-01T00:00:00Z' WHERE kind='competition' AND id = ?").bind(&old).execute(&pool).await?;
+    database.execute_write(move |conn| Box::pin(async move {
+        sqlx::query("UPDATE competitions SET cancelled_at = '2000-01-01T00:00:00Z' WHERE id = ?").bind(&old).execute(&mut *conn).await?;
+        sqlx::query("UPDATE list_updates SET updated_at = '2000-01-01T00:00:00Z' WHERE kind='competition' AND id = ?").bind(&old).execute(&mut *conn).await?;
         Ok(())
-    }).await.unwrap();
+    })).await.unwrap();
     let current = ListPage {
         limit: 100,
         ..Default::default()

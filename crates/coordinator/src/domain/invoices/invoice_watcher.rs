@@ -334,9 +334,8 @@ impl InvoiceWatcher {
             let definite_failure = matches!(
                 &stored,
                 Ok(false)
-                    | Err(DatabaseWriteError::QueueFull
-                        | DatabaseWriteError::ChannelClosed
-                        | DatabaseWriteError::Sqlx(
+                    | Err(DatabaseWriteError::Unavailable
+                        | DatabaseWriteError::Database(
                             sqlx::Error::Database(_)
                                 | sqlx::Error::RowNotFound
                                 | sqlx::Error::Protocol(_)

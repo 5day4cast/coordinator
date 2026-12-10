@@ -866,13 +866,15 @@ mod tests {
 
         async fn sql(&self, sql: &'static str, binds: Vec<String>) {
             self.competitions
-                .execute_write(move |pool| async move {
-                    let mut query = sqlx::query(sql);
-                    for bind in binds {
-                        query = query.bind(bind);
-                    }
-                    query.execute(&pool).await?;
-                    Ok(())
+                .execute_write(move |conn| {
+                    Box::pin(async move {
+                        let mut query = sqlx::query(sql);
+                        for bind in binds {
+                            query = query.bind(bind);
+                        }
+                        query.execute(&mut *conn).await?;
+                        Ok(())
+                    })
                 })
                 .await
                 .unwrap();
@@ -881,15 +883,17 @@ mod tests {
         async fn add_user(&self, player: &Keys) {
             let npub = player.public_key().to_bech32().unwrap();
             self.users
-                .execute_write(move |pool| async move {
-                    sqlx::query(
-                        "INSERT INTO user (nostr_pubkey, encrypted_bitcoin_private_key, network)
-                         VALUES (?, 'wallet blob', 'signet')",
-                    )
-                    .bind(npub)
-                    .execute(&pool)
-                    .await?;
-                    Ok(())
+                .execute_write(move |conn| {
+                    Box::pin(async move {
+                        sqlx::query(
+                            "INSERT INTO user (nostr_pubkey, encrypted_bitcoin_private_key, network)
+                             VALUES (?, 'wallet blob', 'signet')",
+                        )
+                        .bind(npub)
+                        .execute(&mut *conn)
+                        .await?;
+                        Ok(())
+                    })
                 })
                 .await
                 .unwrap();

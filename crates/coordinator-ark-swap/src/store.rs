@@ -2,16 +2,25 @@
 
 use std::path::Path;
 use std::str::FromStr;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{
+    atomic::{AtomicBool, Ordering},
+    Arc,
+};
+use std::time::Duration;
 
 use anyhow::Context;
 
 use serde::Serialize;
-use sqlx::sqlite::{SqliteConnectOptions, SqlitePool, SqlitePoolOptions};
-use sqlx::Row;
+use sole_writer::{Database, NoopObserver, OpenOptions, Writer};
+use sqlx::{Row, SqliteConnection, SqlitePool};
 use uuid::Uuid;
 
 use crate::preimages::{PreimageKey, Row as PreimageRow};
+
+const WRITE_QUEUE_CAPACITY: usize = 256;
+const READER_CONNECTIONS: u32 = 4;
+const LOCK_WAIT: Duration = Duration::from_secs(5);
+const QUEUE_WAIT: Duration = Duration::from_secs(5);
 
 /// Where a swap is.
 ///
@@ -98,21 +107,21 @@ pub struct Swap {
     pub pay_attempts: u32,
 }
 
+/// Pure SQL queries for swaps, refunds, leases, and indexer budget/backoff.
+/// Reads run against `&SqlitePool` and writes run against `&mut SqliteConnection`
+/// inside the sole writer's `BEGIN IMMEDIATE` transaction.
 #[derive(Clone)]
-pub struct Store {
-    pool: SqlitePool,
+struct SwapSql {
     preimages: PreimageKey,
 }
 
-impl Store {
-    /// Reserve before network access. One conditional INSERT serializes all
-    /// callers, including independent pools and processes sharing this database.
-    /// Failed/cancelled requests retain their reservation; a restart cannot refill it.
-    pub async fn reserve_indexer_request(
+impl SwapSql {
+    async fn reserve_indexer_request(
         &self,
+        conn: &mut SqliteConnection,
         now_ms: i64,
         priority: ark_grpc::VtxoRequestPriority,
-    ) -> anyhow::Result<Option<std::time::Duration>> {
+    ) -> anyhow::Result<Option<Duration>> {
         use crate::indexer_budget::{BACKGROUND_REQUESTS, REQUESTS, WINDOW_MS};
         let ceiling = match priority {
             ark_grpc::VtxoRequestPriority::Payment => REQUESTS,
@@ -121,7 +130,7 @@ impl Store {
         let cutoff = now_ms.saturating_sub(WINDOW_MS);
         sqlx::query("DELETE FROM indexer_request_budget WHERE requested_at_ms <= ?")
             .bind(cutoff)
-            .execute(&self.pool)
+            .execute(&mut *conn)
             .await?;
         let inserted = sqlx::query(
             "INSERT INTO indexer_request_budget (requested_at_ms)
@@ -129,7 +138,7 @@ impl Store {
         )
         .bind(now_ms)
         .bind(ceiling)
-        .execute(&self.pool)
+        .execute(&mut *conn)
         .await?
         .rows_affected();
         if inserted == 1 {
@@ -137,7 +146,7 @@ impl Store {
         }
         let oldest: Option<i64> =
             sqlx::query_scalar("SELECT MIN(requested_at_ms) FROM indexer_request_budget")
-                .fetch_one(&self.pool)
+                .fetch_one(&mut *conn)
                 .await?;
         // A concurrent caller may have just expired the rows. Retry locally;
         // never grant without successfully recording the INSERT above.
@@ -145,13 +154,12 @@ impl Store {
             .map(|oldest| oldest.saturating_add(WINDOW_MS).saturating_sub(now_ms))
             .unwrap_or(1)
             .max(1) as u64;
-        Ok(Some(std::time::Duration::from_millis(wait_ms)))
+        Ok(Some(Duration::from_millis(wait_ms)))
     }
 
-    /// Claim a due lookup and persist its next earliest start before contacting Arkade.
-    /// The conditional update also excludes concurrent callers sharing this database.
-    pub async fn reserve_indexer_lookup(
+    async fn reserve_indexer_lookup(
         &self,
+        conn: &mut SqliteConnection,
         purpose: &str,
         id: Uuid,
         now: i64,
@@ -162,7 +170,7 @@ impl Store {
         )
         .bind(purpose)
         .bind(&key)
-        .fetch_optional(&self.pool)
+        .fetch_optional(&mut *conn)
         .await?;
         if previous
             .as_ref()
@@ -182,120 +190,79 @@ impl Store {
              ON CONFLICT (purpose, id) DO UPDATE SET attempts = excluded.attempts, retry_after = excluded.retry_after
              WHERE indexer_backoff.retry_after <= ? AND indexer_backoff.attempts = ?",
         )
-        .bind(purpose).bind(&key).bind(next_attempt).bind(now.saturating_add(wait))
-        .bind(now).bind(attempts.unwrap_or(0)).execute(&self.pool).await?.rows_affected();
+        .bind(purpose)
+        .bind(&key)
+        .bind(next_attempt)
+        .bind(now.saturating_add(wait))
+        .bind(now)
+        .bind(attempts.unwrap_or(0))
+        .execute(&mut *conn)
+        .await?
+        .rows_affected();
         if changed == 1 {
             log::info!("ark_indexer_lookup purpose={purpose} id={id} attempt={next_attempt} next_in_secs={wait}");
         }
         Ok(changed == 1)
     }
 
-    pub async fn clear_indexer_lookup(&self, purpose: &str, id: Uuid) -> anyhow::Result<()> {
+    async fn clear_indexer_lookup(
+        &self,
+        conn: &mut SqliteConnection,
+        purpose: &str,
+        id: Uuid,
+    ) -> anyhow::Result<()> {
         sqlx::query("DELETE FROM indexer_backoff WHERE purpose = ? AND id = ?")
             .bind(purpose)
             .bind(id.to_string())
-            .execute(&self.pool)
+            .execute(&mut *conn)
             .await?;
         Ok(())
     }
 
-    pub async fn open(path: &Path, preimages: PreimageKey) -> anyhow::Result<Self> {
-        let options = SqliteConnectOptions::new()
-            .filename(path)
-            .create_if_missing(true)
-            .journal_mode(sqlx::sqlite::SqliteJournalMode::Wal);
-        let pool = SqlitePoolOptions::new()
-            .max_connections(4)
-            .connect_with(options)
-            .await?;
-        // A database a newer release migrated still opens, so this release can be rolled back to.
-        let mut migrator = sqlx::migrate!("./migrations");
-        migrator.set_ignore_missing(true);
-        migrator.run(&pool).await?;
-        Ok(Self { pool, preimages })
-    }
-
-    /// Take or keep the worker lease for `ttl`. False while another instance holds it.
-    pub async fn take_lease(&self, holder: &str, ttl: std::time::Duration) -> anyhow::Result<bool> {
-        let now = now_ms();
+    async fn take_lease(
+        &self,
+        conn: &mut SqliteConnection,
+        holder: &str,
+        now_ms: i64,
+        expires_at_ms: i64,
+    ) -> anyhow::Result<bool> {
         let taken = sqlx::query(
             "INSERT INTO worker_lease (id, holder, expires_at) VALUES (1, ?1, ?2)
              ON CONFLICT (id) DO UPDATE SET holder = excluded.holder, expires_at = excluded.expires_at
              WHERE worker_lease.holder = excluded.holder OR worker_lease.expires_at <= ?3",
         )
         .bind(holder)
-        .bind(now.saturating_add(ttl.as_millis() as i64))
-        .bind(now)
-        .execute(&self.pool)
+        .bind(expires_at_ms)
+        .bind(now_ms)
+        .execute(&mut *conn)
         .await?
         .rows_affected();
         Ok(taken == 1)
     }
 
-    /// Whether `holder` holds the worker lease now.
-    pub async fn holds_lease(&self, holder: &str) -> anyhow::Result<bool> {
+    async fn holds_lease(&self, pool: &SqlitePool, holder: &str) -> anyhow::Result<bool> {
         let row = sqlx::query("SELECT 1 FROM worker_lease WHERE holder = ? AND expires_at > ?")
             .bind(holder)
             .bind(now_ms())
-            .fetch_optional(&self.pool)
+            .fetch_optional(pool)
             .await?;
         Ok(row.is_some())
     }
 
-    /// Hand the worker lease over at once, on shutdown.
-    pub async fn release_lease(&self, holder: &str) -> anyhow::Result<()> {
+    async fn release_lease(&self, conn: &mut SqliteConnection, holder: &str) -> anyhow::Result<()> {
         sqlx::query("UPDATE worker_lease SET expires_at = 0 WHERE holder = ?")
             .bind(holder)
-            .execute(&self.pool)
+            .execute(&mut *conn)
             .await?;
         Ok(())
     }
 
-    /// Renew the worker lease every `every` until `stop` changes, then release it.
-    ///
-    /// This runs apart from the work the lease guards, so a tick longer than `ttl` does not let the
-    /// lease lapse mid-tick: the API would refuse boards, and another instance could take over
-    /// while this one still works. `holding` says whether the lease was held at the last renewal;
-    /// a renewal that fails clears it, so the work pauses before the lease can expire.
-    pub async fn keep_lease(
+    async fn insert_swap(
         &self,
-        holder: &str,
-        ttl: std::time::Duration,
-        every: std::time::Duration,
-        holding: &AtomicBool,
-        mut stop: tokio::sync::watch::Receiver<bool>,
-    ) {
-        let mut interval = tokio::time::interval(every);
-        interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-        loop {
-            tokio::select! {
-                _ = interval.tick() => {}
-                _ = stop.changed() => break,
-            }
-            match self.take_lease(holder, ttl).await {
-                Ok(true) => {
-                    if !holding.swap(true, Ordering::SeqCst) {
-                        log::info!("{holder} runs the swaps");
-                    }
-                }
-                Ok(false) => {
-                    if holding.swap(false, Ordering::SeqCst) {
-                        log::warn!("another ark-swapd instance took over the swaps");
-                    }
-                }
-                Err(error) => {
-                    holding.store(false, Ordering::SeqCst);
-                    log::warn!("cannot take the worker lease: {error:#}");
-                }
-            }
-        }
-        holding.store(false, Ordering::SeqCst);
-        if let Err(error) = self.release_lease(holder).await {
-            log::warn!("cannot release the worker lease: {error:#}");
-        }
-    }
-
-    pub async fn insert(&self, swap: &Swap) -> anyhow::Result<()> {
+        conn: &mut SqliteConnection,
+        swap: &Swap,
+        sealed_preimage: &[u8],
+    ) -> anyhow::Result<()> {
         sqlx::query(
             "INSERT INTO swaps (id, escrow_address, amount_sat, payment_hash, preimage,
                 preimage_ciphertext, invoice, state, escrow_vtxo, ark_txid, error, created_at,
@@ -309,12 +276,7 @@ impl Store {
         .bind(&swap.payment_hash)
         // The plaintext is still written for the release before this one, which reads only it.
         .bind(&swap.preimage)
-        .bind(self.seal(
-            PreimageRow::Swap,
-            swap.id,
-            &swap.payment_hash,
-            &swap.preimage,
-        )?)
+        .bind(sealed_preimage)
         .bind(&swap.invoice)
         .bind(swap.state.as_str())
         .bind(&swap.escrow_vtxo)
@@ -328,12 +290,12 @@ impl Store {
         .bind(swap.vtxo_lookup_gave_up_at)
         .bind(swap.pay_attempted_at)
         .bind(swap.pay_attempts)
-        .execute(&self.pool)
+        .execute(&mut *conn)
         .await?;
         Ok(())
     }
 
-    pub async fn update(&self, swap: &Swap) -> anyhow::Result<()> {
+    async fn update_swap(&self, conn: &mut SqliteConnection, swap: &Swap) -> anyhow::Result<()> {
         sqlx::query(
             "UPDATE swaps SET state = ?, escrow_vtxo = ?, ark_txid = ?, error = ?, updated_at = ?,
                 vtxo_lookups = ?, vtxo_lookup_after = ?, vtxo_lookup_gave_up_at = ?,
@@ -351,25 +313,28 @@ impl Store {
         .bind(swap.pay_attempted_at)
         .bind(swap.pay_attempts)
         .bind(swap.id.to_string())
-        .execute(&self.pool)
+        .execute(&mut *conn)
         .await?;
         Ok(())
     }
 
-    pub async fn get(&self, id: Uuid) -> anyhow::Result<Option<Swap>> {
+    async fn get(&self, pool: &SqlitePool, id: Uuid) -> anyhow::Result<Option<Swap>> {
         let row = sqlx::query("SELECT * FROM swaps WHERE id = ?")
             .bind(id.to_string())
-            .fetch_optional(&self.pool)
+            .fetch_optional(pool)
             .await?;
         row.map(|row| self.swap_row(&row)).transpose()
     }
 
-    /// The newest swap for `escrow_address` that has not ended.
-    pub async fn open_for_escrow(&self, escrow_address: &str) -> anyhow::Result<Option<Swap>> {
+    async fn open_for_escrow(
+        &self,
+        pool: &SqlitePool,
+        escrow_address: &str,
+    ) -> anyhow::Result<Option<Swap>> {
         let rows =
             sqlx::query("SELECT * FROM swaps WHERE escrow_address = ? ORDER BY created_at DESC")
                 .bind(escrow_address)
-                .fetch_all(&self.pool)
+                .fetch_all(pool)
                 .await?;
         for row in rows {
             let swap = self.swap_row(&row)?;
@@ -380,66 +345,63 @@ impl Store {
         Ok(None)
     }
 
-    /// The swap whose invoice pays to `payment_hash`, open or finished. There is at most one.
-    pub async fn for_payment_hash(&self, payment_hash: &str) -> anyhow::Result<Option<Swap>> {
+    async fn for_payment_hash(
+        &self,
+        pool: &SqlitePool,
+        payment_hash: &str,
+    ) -> anyhow::Result<Option<Swap>> {
         let row = sqlx::query("SELECT * FROM swaps WHERE payment_hash = ?")
             .bind(payment_hash)
-            .fetch_optional(&self.pool)
+            .fetch_optional(pool)
             .await?;
         row.map(|row| self.swap_row(&row)).transpose()
     }
 
-    /// Swaps that paid an escrow, or say they did, without recording the escrow output they
-    /// paid, oldest first: money a debugger has to find by hand.
-    pub async fn without_escrow_vtxo(&self) -> anyhow::Result<Vec<Swap>> {
+    async fn without_escrow_vtxo(&self, pool: &SqlitePool) -> anyhow::Result<Vec<Swap>> {
         let rows = sqlx::query(
             "SELECT * FROM swaps WHERE escrow_vtxo IS NULL
              AND state IN ('escrow_paid', 'settled', 'unsettled') ORDER BY created_at",
         )
-        .fetch_all(&self.pool)
+        .fetch_all(pool)
         .await?;
         rows.iter().map(|row| self.swap_row(row)).collect()
     }
 
-    /// Whether any swap, open or finished, used `payment_hash`. LND never reuses one.
-    pub async fn payment_hash_used(&self, payment_hash: &str) -> anyhow::Result<bool> {
+    async fn payment_hash_used(
+        &self,
+        pool: &SqlitePool,
+        payment_hash: &str,
+    ) -> anyhow::Result<bool> {
         let row = sqlx::query("SELECT 1 FROM swaps WHERE payment_hash = ?")
             .bind(payment_hash)
-            .fetch_optional(&self.pool)
+            .fetch_optional(pool)
             .await?;
         Ok(row.is_some())
     }
 
-    /// What the swaps not yet paid promise to pay into escrows, in sats: those awaiting a payment
-    /// and those holding one while the escrow is paid.
-    pub async fn unpaid_swap_sat(&self) -> anyhow::Result<u64> {
+    async fn unpaid_swap_sat(&self, pool: &SqlitePool) -> anyhow::Result<u64> {
         let row = sqlx::query(
             "SELECT COALESCE(SUM(amount_sat), 0) AS promised FROM swaps
              WHERE state IN ('awaiting_payment', 'paying_escrow')",
         )
-        .fetch_one(&self.pool)
+        .fetch_one(pool)
         .await?;
         Ok(row.try_get::<i64, _>("promised")? as u64)
     }
 
-    /// Swaps that have not ended. Those holding a payer's HTLC while the escrow is paid or
-    /// settled come first, then those awaiting payment, oldest first within each.
-    pub async fn unfinished(&self) -> anyhow::Result<Vec<Swap>> {
+    async fn unfinished(&self, pool: &SqlitePool) -> anyhow::Result<Vec<Swap>> {
         let rows = sqlx::query(
             "SELECT * FROM swaps
              WHERE state IN ('awaiting_payment', 'paying_escrow', 'escrow_paid')
              ORDER BY CASE state WHEN 'escrow_paid' THEN 0 WHEN 'paying_escrow' THEN 1 ELSE 2 END,
                       created_at",
         )
-        .fetch_all(&self.pool)
+        .fetch_all(pool)
         .await?;
         rows.iter().map(|row| self.swap_row(row)).collect()
     }
 
-    /// Settled swaps whose escrow VTXO is still to be looked up at `now` (UNIX seconds): they
-    /// paid the escrow before the indexer listed it, and the coordinator counts the entry only
-    /// once it knows the VTXO. Swaps the service gave up on are left to an operator.
-    pub async fn vtxo_lookups_due(&self, now: i64) -> anyhow::Result<Vec<Swap>> {
+    async fn vtxo_lookups_due(&self, pool: &SqlitePool, now: i64) -> anyhow::Result<Vec<Swap>> {
         let rows = sqlx::query(
             "SELECT * FROM swaps
              WHERE state = 'settled' AND escrow_vtxo IS NULL AND ark_txid IS NOT NULL
@@ -448,12 +410,17 @@ impl Store {
              ORDER BY created_at",
         )
         .bind(now)
-        .fetch_all(&self.pool)
+        .fetch_all(pool)
         .await?;
         rows.iter().map(|row| self.swap_row(row)).collect()
     }
 
-    pub async fn insert_refund(&self, refund: &Refund) -> anyhow::Result<()> {
+    async fn insert_refund(
+        &self,
+        conn: &mut SqliteConnection,
+        refund: &Refund,
+        sealed_preimage: Option<&[u8]>,
+    ) -> anyhow::Result<()> {
         sqlx::query(
             "INSERT INTO refunds (id, payment_hash, amount_sat, player_key, deadline,
                 swap_tap_tree, swap_address, state, preimage, preimage_ciphertext, swap_vtxo,
@@ -469,18 +436,23 @@ impl Store {
         .bind(&refund.swap_address)
         .bind(refund.state.as_str())
         .bind(&refund.preimage)
-        .bind(self.seal_refund(refund)?)
+        .bind(sealed_preimage)
         .bind(&refund.swap_vtxo)
         .bind(&refund.claim_txid)
         .bind(&refund.error)
         .bind(refund.created_at)
         .bind(refund.updated_at)
-        .execute(&self.pool)
+        .execute(&mut *conn)
         .await?;
         Ok(())
     }
 
-    pub async fn update_refund(&self, refund: &Refund) -> anyhow::Result<()> {
+    async fn update_refund(
+        &self,
+        conn: &mut SqliteConnection,
+        refund: &Refund,
+        sealed_preimage: Option<&[u8]>,
+    ) -> anyhow::Result<()> {
         sqlx::query(
             "UPDATE refunds SET state = ?, preimage = ?, preimage_ciphertext = ?, swap_vtxo = ?,
                 claim_txid = ?, error = ?, updated_at = ? WHERE id = ?",
@@ -488,40 +460,38 @@ impl Store {
         .bind(refund.state.as_str())
         // The plaintext is still written for the release before this one, which reads only it.
         .bind(&refund.preimage)
-        .bind(self.seal_refund(refund)?)
+        .bind(sealed_preimage)
         .bind(&refund.swap_vtxo)
         .bind(&refund.claim_txid)
         .bind(&refund.error)
         .bind(refund.updated_at)
         .bind(refund.id.to_string())
-        .execute(&self.pool)
+        .execute(&mut *conn)
         .await?;
         Ok(())
     }
 
-    pub async fn refund(&self, id: Uuid) -> anyhow::Result<Option<Refund>> {
+    async fn refund(&self, pool: &SqlitePool, id: Uuid) -> anyhow::Result<Option<Refund>> {
         let row = sqlx::query("SELECT * FROM refunds WHERE id = ?")
             .bind(id.to_string())
-            .fetch_optional(&self.pool)
+            .fetch_optional(pool)
             .await?;
         row.as_ref().map(|row| self.refund_row(row)).transpose()
     }
 
-    /// The refund minted for `payment_hash`, if this service already minted one.
-    ///
-    /// A repeated request returns the same swap, so a coordinator that retries never mints a
-    /// second swap for one invoice and strands the first.
-    pub async fn refund_for_hash(&self, payment_hash: &str) -> anyhow::Result<Option<Refund>> {
+    async fn refund_for_hash(
+        &self,
+        pool: &SqlitePool,
+        payment_hash: &str,
+    ) -> anyhow::Result<Option<Refund>> {
         let row = sqlx::query("SELECT * FROM refunds WHERE payment_hash = ?")
             .bind(payment_hash)
-            .fetch_optional(&self.pool)
+            .fetch_optional(pool)
             .await?;
         row.as_ref().map(|row| self.refund_row(row)).transpose()
     }
 
-    /// Refunds still to claim, oldest first: with those past their deadline that paid the
-    /// player, whose swap the claim leaf can still take until the player takes it back.
-    pub async fn unclaimed_refunds(&self) -> anyhow::Result<Vec<Refund>> {
+    async fn unclaimed_refunds(&self, pool: &SqlitePool) -> anyhow::Result<Vec<Refund>> {
         let rows = sqlx::query(
             "SELECT * FROM refunds
              WHERE state IN ('minted', 'paid')
@@ -529,68 +499,25 @@ impl Store {
                     AND (preimage IS NOT NULL OR preimage_ciphertext IS NOT NULL))
              ORDER BY created_at",
         )
-        .fetch_all(&self.pool)
+        .fetch_all(pool)
         .await?;
         rows.iter().map(|row| self.refund_row(row)).collect()
     }
 
-    /// Seal the preimages stored only in plaintext, by a release before this one, `batch` rows
-    /// at a time, and return how many were sealed. Rows already sealed are left alone, so this
-    /// can run any number of times. A row whose preimage does not pay to its hash is left as it
-    /// is, and refused when it is read.
-    pub async fn seal_plaintext_preimages(&self, batch: u32) -> anyhow::Result<u64> {
+    async fn apply_sealed_batch(
+        &self,
+        conn: &mut SqliteConnection,
+        update_sql: &'static str,
+        updates: &[(String, Vec<u8>)],
+    ) -> anyhow::Result<u64> {
         let mut sealed = 0;
-        for (row_kind, select, update) in [
-            (
-                PreimageRow::Swap,
-                "SELECT id, payment_hash, preimage FROM swaps
-                 WHERE preimage_ciphertext IS NULL AND preimage <> '' AND id > ?
-                 ORDER BY id LIMIT ?",
-                "UPDATE swaps SET preimage_ciphertext = ?
-                 WHERE id = ? AND preimage_ciphertext IS NULL",
-            ),
-            (
-                PreimageRow::Refund,
-                "SELECT id, payment_hash, preimage FROM refunds
-                 WHERE preimage_ciphertext IS NULL AND preimage IS NOT NULL AND preimage <> ''
-                   AND id > ?
-                 ORDER BY id LIMIT ?",
-                "UPDATE refunds SET preimage_ciphertext = ?
-                 WHERE id = ? AND preimage_ciphertext IS NULL",
-            ),
-        ] {
-            let mut after = String::new();
-            loop {
-                let rows = sqlx::query(select)
-                    .bind(&after)
-                    .bind(batch)
-                    .fetch_all(&self.pool)
-                    .await?;
-                let Some(last) = rows.last() else {
-                    break;
-                };
-                after = last.try_get("id")?;
-                for row in &rows {
-                    let id: &str = row.try_get("id")?;
-                    let id = Uuid::parse_str(id)?;
-                    let payment_hash: String = row.try_get("payment_hash")?;
-                    let preimage: String = row.try_get("preimage")?;
-                    let ciphertext = match self.seal(row_kind, id, &payment_hash, &preimage) {
-                        Ok(ciphertext) => ciphertext,
-                        Err(error) => {
-                            log::error!("cannot seal the stored preimage of {id}: {error:#}");
-                            continue;
-                        }
-                    };
-                    sealed += sqlx::query(update)
-                        .bind(ciphertext)
-                        .bind(id.to_string())
-                        .execute(&self.pool)
-                        .await?
-                        .rows_affected();
-                }
-                tokio::task::yield_now().await;
-            }
+        for (id, ciphertext) in updates {
+            sealed += sqlx::query(update_sql)
+                .bind(ciphertext)
+                .bind(id)
+                .execute(&mut *conn)
+                .await?
+                .rows_affected();
         }
         Ok(sealed)
     }
@@ -629,6 +556,375 @@ impl Store {
 
     fn refund_row(&self, row: &sqlx::sqlite::SqliteRow) -> anyhow::Result<Refund> {
         refund(row, &self.preimages)
+    }
+}
+
+#[derive(Clone)]
+pub struct Store {
+    db: Database,
+    sql: SwapSql,
+}
+
+impl Store {
+    /// Reserve before network access. Runs atomically inside one sole-writer
+    /// `BEGIN IMMEDIATE` transaction so concurrent callers and sibling
+    /// processes sharing this database serialize cleanly.
+    /// Failed/cancelled requests retain their reservation; a restart cannot refill it.
+    #[sole_writer::write(conn)]
+    pub async fn reserve_indexer_request(
+        &self,
+        now_ms: i64,
+        priority: ark_grpc::VtxoRequestPriority,
+    ) -> anyhow::Result<Option<Duration>> {
+        self.sql
+            .reserve_indexer_request(conn, now_ms, priority)
+            .await
+    }
+
+    /// Claim a due lookup and persist its next earliest start before contacting Arkade.
+    /// Runs inside one sole-writer `BEGIN IMMEDIATE` transaction so concurrent callers
+    /// sharing this database serialize cleanly.
+    pub async fn reserve_indexer_lookup(
+        &self,
+        purpose: &str,
+        id: Uuid,
+        now: i64,
+    ) -> anyhow::Result<bool> {
+        self.reserve_indexer_lookup_owned(purpose.to_owned(), id, now)
+            .await
+    }
+
+    #[sole_writer::write(conn)]
+    async fn reserve_indexer_lookup_owned(
+        &self,
+        purpose: String,
+        id: Uuid,
+        now: i64,
+    ) -> anyhow::Result<bool> {
+        self.sql
+            .reserve_indexer_lookup(conn, &purpose, id, now)
+            .await
+    }
+
+    pub async fn clear_indexer_lookup(&self, purpose: &str, id: Uuid) -> anyhow::Result<()> {
+        self.clear_indexer_lookup_owned(purpose.to_owned(), id)
+            .await
+    }
+
+    #[sole_writer::write(conn)]
+    async fn clear_indexer_lookup_owned(&self, purpose: String, id: Uuid) -> anyhow::Result<()> {
+        self.sql.clear_indexer_lookup(conn, &purpose, id).await
+    }
+
+    pub async fn open(path: &Path, preimages: PreimageKey) -> anyhow::Result<(Self, Writer)> {
+        let options = OpenOptions::new(path, WRITE_QUEUE_CAPACITY)
+            .reader_max_connections(READER_CONNECTIONS)
+            .lock_wait(LOCK_WAIT)
+            .queue_wait(QUEUE_WAIT);
+        let (db, writer) = Database::open(
+            options,
+            async |conn| {
+                // A database a newer release migrated still opens, so this release can be rolled back to.
+                let mut migrator = sqlx::migrate!("./migrations");
+                migrator.set_ignore_missing(true);
+                migrator.run_direct(None, conn, false).await?;
+                Ok(())
+            },
+            Arc::new(NoopObserver),
+        )
+        .await?;
+        Ok((
+            Self {
+                db,
+                sql: SwapSql { preimages },
+            },
+            writer,
+        ))
+    }
+
+    /// Check that the database health connection responds, readiness is still open, and the sole
+    /// writer is accepting writes.
+    pub async fn ping(&self) -> anyhow::Result<()> {
+        if self.db.mutations().is_closed() {
+            anyhow::bail!("database writer is closed");
+        }
+        if !self.db.is_ready().await {
+            anyhow::bail!("database is not ready");
+        }
+        Ok(())
+    }
+
+    /// Fail readiness probes immediately once shutdown begins.
+    pub fn stop_readiness(&self) {
+        self.db.stop_readiness();
+    }
+
+    /// Take or keep the worker lease for `ttl`. False while another instance holds it.
+    pub async fn take_lease(&self, holder: &str, ttl: Duration) -> anyhow::Result<bool> {
+        self.take_lease_owned(holder.to_owned(), ttl).await
+    }
+
+    #[sole_writer::write(conn, now)]
+    async fn take_lease_owned(&self, holder: String, ttl: Duration) -> anyhow::Result<bool> {
+        let now_ms = (now.unix_timestamp_nanos() / 1_000_000) as i64;
+        let expires_at_ms = now_ms.saturating_add(ttl.as_millis() as i64);
+        self.sql
+            .take_lease(conn, &holder, now_ms, expires_at_ms)
+            .await
+    }
+
+    /// Whether `holder` holds the worker lease now.
+    pub async fn holds_lease(&self, holder: &str) -> anyhow::Result<bool> {
+        self.sql.holds_lease(self.db.readers(), holder).await
+    }
+
+    /// Hand the worker lease over at once, on shutdown.
+    pub async fn release_lease(&self, holder: &str) -> anyhow::Result<()> {
+        self.release_lease_owned(holder.to_owned()).await
+    }
+
+    #[sole_writer::write(conn)]
+    async fn release_lease_owned(&self, holder: String) -> anyhow::Result<()> {
+        self.sql.release_lease(conn, &holder).await
+    }
+
+    /// Renew the worker lease every `every` until `stop` changes, then release it.
+    ///
+    /// This runs apart from the work the lease guards, so a tick longer than `ttl` does not let the
+    /// lease lapse mid-tick: the API would refuse boards, and another instance could take over
+    /// while this one still works. `holding` says whether the lease was held at the last renewal;
+    /// a renewal that fails clears it, so the work pauses before the lease can expire.
+    pub async fn keep_lease(
+        &self,
+        holder: &str,
+        ttl: Duration,
+        every: Duration,
+        holding: &AtomicBool,
+        mut stop: tokio::sync::watch::Receiver<bool>,
+    ) {
+        let mut interval = tokio::time::interval(every);
+        interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        loop {
+            tokio::select! {
+                _ = interval.tick() => {}
+                _ = stop.changed() => break,
+            }
+            match self.take_lease(holder, ttl).await {
+                Ok(true) => {
+                    if !holding.swap(true, Ordering::SeqCst) {
+                        log::info!("{holder} runs the swaps");
+                    }
+                }
+                Ok(false) => {
+                    if holding.swap(false, Ordering::SeqCst) {
+                        log::warn!("another ark-swapd instance took over the swaps");
+                    }
+                }
+                Err(error) => {
+                    holding.store(false, Ordering::SeqCst);
+                    log::warn!("cannot take the worker lease: {error:#}");
+                }
+            }
+        }
+        holding.store(false, Ordering::SeqCst);
+        if let Err(error) = self.release_lease(holder).await {
+            log::warn!("cannot release the worker lease: {error:#}");
+        }
+    }
+
+    pub async fn insert(&self, swap: &Swap) -> anyhow::Result<()> {
+        let sealed = self.sql.seal(
+            PreimageRow::Swap,
+            swap.id,
+            &swap.payment_hash,
+            &swap.preimage,
+        )?;
+        self.insert_owned(swap.clone(), sealed).await
+    }
+
+    #[sole_writer::write(conn)]
+    async fn insert_owned(&self, swap: Swap, sealed: Vec<u8>) -> anyhow::Result<()> {
+        self.sql.insert_swap(conn, &swap, &sealed).await
+    }
+
+    pub async fn update(&self, swap: &Swap) -> anyhow::Result<()> {
+        self.update_owned(swap.clone()).await
+    }
+
+    #[sole_writer::write(conn)]
+    async fn update_owned(&self, swap: Swap) -> anyhow::Result<()> {
+        self.sql.update_swap(conn, &swap).await
+    }
+
+    pub async fn get(&self, id: Uuid) -> anyhow::Result<Option<Swap>> {
+        self.sql.get(self.db.readers(), id).await
+    }
+
+    /// The newest swap for `escrow_address` that has not ended.
+    pub async fn open_for_escrow(&self, escrow_address: &str) -> anyhow::Result<Option<Swap>> {
+        self.sql
+            .open_for_escrow(self.db.readers(), escrow_address)
+            .await
+    }
+
+    /// The swap whose invoice pays to `payment_hash`, open or finished. There is at most one.
+    pub async fn for_payment_hash(&self, payment_hash: &str) -> anyhow::Result<Option<Swap>> {
+        self.sql
+            .for_payment_hash(self.db.readers(), payment_hash)
+            .await
+    }
+
+    /// Swaps that paid an escrow, or say they did, without recording the escrow output they
+    /// paid, oldest first: money a debugger has to find by hand.
+    pub async fn without_escrow_vtxo(&self) -> anyhow::Result<Vec<Swap>> {
+        self.sql.without_escrow_vtxo(self.db.readers()).await
+    }
+
+    /// Whether any swap, open or finished, used `payment_hash`. LND never reuses one.
+    pub async fn payment_hash_used(&self, payment_hash: &str) -> anyhow::Result<bool> {
+        self.sql
+            .payment_hash_used(self.db.readers(), payment_hash)
+            .await
+    }
+
+    /// What the swaps not yet paid promise to pay into escrows, in sats: those awaiting a payment
+    /// and those holding one while the escrow is paid.
+    pub async fn unpaid_swap_sat(&self) -> anyhow::Result<u64> {
+        self.sql.unpaid_swap_sat(self.db.readers()).await
+    }
+
+    /// Swaps that have not ended. Those holding a payer's HTLC while the escrow is paid or
+    /// settled come first, then those awaiting payment, oldest first within each.
+    pub async fn unfinished(&self) -> anyhow::Result<Vec<Swap>> {
+        self.sql.unfinished(self.db.readers()).await
+    }
+
+    /// Settled swaps whose escrow VTXO is still to be looked up at `now` (UNIX seconds): they
+    /// paid the escrow before the indexer listed it, and the coordinator counts the entry only
+    /// once it knows the VTXO. Swaps the service gave up on are left to an operator.
+    pub async fn vtxo_lookups_due(&self, now: i64) -> anyhow::Result<Vec<Swap>> {
+        self.sql.vtxo_lookups_due(self.db.readers(), now).await
+    }
+
+    pub async fn insert_refund(&self, refund: &Refund) -> anyhow::Result<()> {
+        let sealed = self.sql.seal_refund(refund)?;
+        self.insert_refund_owned(refund.clone(), sealed).await
+    }
+
+    #[sole_writer::write(conn)]
+    async fn insert_refund_owned(
+        &self,
+        refund: Refund,
+        sealed: Option<Vec<u8>>,
+    ) -> anyhow::Result<()> {
+        self.sql
+            .insert_refund(conn, &refund, sealed.as_deref())
+            .await
+    }
+
+    pub async fn update_refund(&self, refund: &Refund) -> anyhow::Result<()> {
+        let sealed = self.sql.seal_refund(refund)?;
+        self.update_refund_owned(refund.clone(), sealed).await
+    }
+
+    #[sole_writer::write(conn)]
+    async fn update_refund_owned(
+        &self,
+        refund: Refund,
+        sealed: Option<Vec<u8>>,
+    ) -> anyhow::Result<()> {
+        self.sql
+            .update_refund(conn, &refund, sealed.as_deref())
+            .await
+    }
+
+    pub async fn refund(&self, id: Uuid) -> anyhow::Result<Option<Refund>> {
+        self.sql.refund(self.db.readers(), id).await
+    }
+
+    /// The refund minted for `payment_hash`, if this service already minted one.
+    ///
+    /// A repeated request returns the same swap, so a coordinator that retries never mints a
+    /// second swap for one invoice and strands the first.
+    pub async fn refund_for_hash(&self, payment_hash: &str) -> anyhow::Result<Option<Refund>> {
+        self.sql
+            .refund_for_hash(self.db.readers(), payment_hash)
+            .await
+    }
+
+    /// Refunds still to claim, oldest first: with those past their deadline that paid the
+    /// player, whose swap the claim leaf can still take until the player takes it back.
+    pub async fn unclaimed_refunds(&self) -> anyhow::Result<Vec<Refund>> {
+        self.sql.unclaimed_refunds(self.db.readers()).await
+    }
+
+    /// Seal the preimages stored only in plaintext, by a release before this one, `batch` rows
+    /// at a time, and return how many were sealed. Rows already sealed are left alone, so this
+    /// can run any number of times. A row whose preimage does not pay to its hash is left as it
+    /// is, and refused when it is read.
+    pub async fn seal_plaintext_preimages(&self, batch: u32) -> anyhow::Result<u64> {
+        let mut sealed = 0;
+        for (row_kind, select, update) in [
+            (
+                PreimageRow::Swap,
+                "SELECT id, payment_hash, preimage FROM swaps
+                 WHERE preimage_ciphertext IS NULL AND preimage <> '' AND id > ?
+                 ORDER BY id LIMIT ?",
+                "UPDATE swaps SET preimage_ciphertext = ?
+                 WHERE id = ? AND preimage_ciphertext IS NULL",
+            ),
+            (
+                PreimageRow::Refund,
+                "SELECT id, payment_hash, preimage FROM refunds
+                 WHERE preimage_ciphertext IS NULL AND preimage IS NOT NULL AND preimage <> ''
+                   AND id > ?
+                 ORDER BY id LIMIT ?",
+                "UPDATE refunds SET preimage_ciphertext = ?
+                 WHERE id = ? AND preimage_ciphertext IS NULL",
+            ),
+        ] {
+            let mut after = String::new();
+            loop {
+                let rows = sqlx::query(select)
+                    .bind(&after)
+                    .bind(batch)
+                    .fetch_all(self.db.readers())
+                    .await?;
+                let Some(last) = rows.last() else {
+                    break;
+                };
+                after = last.try_get("id")?;
+                let mut updates = Vec::with_capacity(rows.len());
+                for row in &rows {
+                    let id_str: &str = row.try_get("id")?;
+                    let id = Uuid::parse_str(id_str)?;
+                    let payment_hash: String = row.try_get("payment_hash")?;
+                    let preimage: String = row.try_get("preimage")?;
+                    match self.sql.seal(row_kind, id, &payment_hash, &preimage) {
+                        Ok(ciphertext) => updates.push((id.to_string(), ciphertext)),
+                        Err(error) => {
+                            log::error!("cannot seal the stored preimage of {id}: {error:#}");
+                        }
+                    }
+                }
+                if !updates.is_empty() {
+                    sealed += self.apply_sealed_batch(update, updates).await?;
+                }
+                tokio::task::yield_now().await;
+            }
+        }
+        Ok(sealed)
+    }
+
+    #[sole_writer::write(conn)]
+    async fn apply_sealed_batch(
+        &self,
+        update_sql: &'static str,
+        updates: Vec<(String, Vec<u8>)>,
+    ) -> anyhow::Result<u64> {
+        self.sql
+            .apply_sealed_batch(conn, update_sql, &updates)
+            .await
     }
 }
 
@@ -764,6 +1060,46 @@ fn now_ms() -> i64 {
 }
 
 #[cfg(test)]
+pub(crate) struct TestStore {
+    store: Store,
+    shutdown: tokio_util::sync::CancellationToken,
+    writer: Option<tokio::task::JoinHandle<anyhow::Result<()>>>,
+}
+
+#[cfg(test)]
+impl TestStore {
+    pub(crate) async fn open(path: &Path, preimages: PreimageKey) -> anyhow::Result<Self> {
+        let (store, writer) = Store::open(path, preimages).await?;
+        let shutdown = tokio_util::sync::CancellationToken::new();
+        let handle = tokio::spawn(writer.run(shutdown.clone()));
+        Ok(Self {
+            store,
+            shutdown,
+            writer: Some(handle),
+        })
+    }
+}
+
+#[cfg(test)]
+impl std::ops::Deref for TestStore {
+    type Target = Store;
+
+    fn deref(&self) -> &Self::Target {
+        &self.store
+    }
+}
+
+#[cfg(test)]
+impl Drop for TestStore {
+    fn drop(&mut self) {
+        self.shutdown.cancel();
+        if let Some(handle) = self.writer.take() {
+            handle.abort();
+        }
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use sha2::{Digest, Sha256};
@@ -773,8 +1109,8 @@ mod tests {
         PreimageKey::from_wallet_secret(&[1u8; 32])
     }
 
-    async fn open(path: &Path) -> Store {
-        Store::open(path, test_key()).await.unwrap()
+    async fn open(path: &Path) -> TestStore {
+        TestStore::open(path, test_key()).await.unwrap()
     }
 
     #[tokio::test]
@@ -790,7 +1126,7 @@ mod tests {
                 .await
                 .unwrap());
             let row = sqlx::query("SELECT attempts, retry_after FROM indexer_backoff WHERE purpose = 'payment' AND id = ?")
-                .bind(id.to_string()).fetch_one(&store.pool).await.unwrap();
+                .bind(id.to_string()).fetch_one(store.db.readers()).await.unwrap();
             assert_eq!(row.get::<i64, _>("attempts"), attempt);
             let next = row.get::<i64, _>("retry_after");
             let ceiling = (20_i64 << (attempt - 1).min(4)).min(300);
@@ -843,7 +1179,7 @@ mod tests {
             "SELECT retry_after FROM indexer_backoff WHERE purpose = 'refund' AND id = ?",
         )
         .bind(id.to_string())
-        .fetch_one(&first.pool)
+        .fetch_one(first.db.readers())
         .await
         .unwrap();
         let (a, b) = tokio::join!(
@@ -1079,7 +1415,7 @@ mod tests {
         let mut expired = swap_for(0x34, now);
         expired.state = SwapState::Expired;
         store.insert(&expired).await.unwrap();
-        assert!(due(store, now + 1_000_000).await.is_empty());
+        assert!(due(store.clone(), now + 1_000_000).await.is_empty());
     }
 
     /// Whoever paid an invoice can find the swap it funded, and the escrow it paid, from the
@@ -1148,13 +1484,30 @@ mod tests {
             "SELECT preimage, preimage_ciphertext FROM {table} WHERE id = ?"
         )))
         .bind(id.to_string())
-        .fetch_one(&store.pool)
+        .fetch_one(store.db.readers())
         .await
         .unwrap();
         (
             row.try_get("preimage").unwrap(),
             row.try_get("preimage_ciphertext").unwrap(),
         )
+    }
+
+    async fn exec_test_sql(store: &Store, sql: &'static str, binds: Vec<String>) {
+        store
+            .db
+            .write::<(), sole_writer::WriteError, _>(move |conn, _| {
+                Box::pin(async move {
+                    let mut q = sqlx::query(sql);
+                    for bind in binds {
+                        q = q.bind(bind);
+                    }
+                    q.execute(&mut *conn).await?;
+                    Ok(())
+                })
+            })
+            .await
+            .unwrap();
     }
 
     #[tokio::test]
@@ -1216,14 +1569,18 @@ mod tests {
         store.insert_refund(&unpaid).await.unwrap();
 
         // As the release before this one left them: plaintext only.
-        sqlx::query("UPDATE swaps SET preimage_ciphertext = NULL")
-            .execute(&store.pool)
-            .await
-            .unwrap();
-        sqlx::query("UPDATE refunds SET preimage_ciphertext = NULL")
-            .execute(&store.pool)
-            .await
-            .unwrap();
+        exec_test_sql(
+            &store,
+            "UPDATE swaps SET preimage_ciphertext = NULL",
+            vec![],
+        )
+        .await;
+        exec_test_sql(
+            &store,
+            "UPDATE refunds SET preimage_ciphertext = NULL",
+            vec![],
+        )
+        .await;
         for swap in &swaps {
             assert_eq!(
                 store.get(swap.id).await.unwrap().unwrap().preimage,
@@ -1255,11 +1612,12 @@ mod tests {
         );
 
         // The sealed copy is what is read once it exists.
-        sqlx::query("UPDATE swaps SET preimage = '' WHERE id = ?")
-            .bind(swaps[0].id.to_string())
-            .execute(&store.pool)
-            .await
-            .unwrap();
+        exec_test_sql(
+            &store,
+            "UPDATE swaps SET preimage = '' WHERE id = ?",
+            vec![swaps[0].id.to_string()],
+        )
+        .await;
         assert_eq!(
             store.get(swaps[0].id).await.unwrap().unwrap().preimage,
             swaps[0].preimage
@@ -1277,31 +1635,29 @@ mod tests {
         store.insert(&second).await.unwrap();
 
         // Another wallet's key opens none of them.
-        let other = Store::open(&path, PreimageKey::from_wallet_secret(&[2u8; 32]))
+        let other = TestStore::open(&path, PreimageKey::from_wallet_secret(&[2u8; 32]))
             .await
             .unwrap();
         assert!(other.get(first.id).await.is_err());
 
         // A sealed preimage moved to another row does not open there.
-        sqlx::query(
+        exec_test_sql(
+            &store,
             "UPDATE swaps SET preimage_ciphertext =
                 (SELECT preimage_ciphertext FROM swaps WHERE id = ?1) WHERE id = ?2",
+            vec![first.id.to_string(), second.id.to_string()],
         )
-        .bind(first.id.to_string())
-        .bind(second.id.to_string())
-        .execute(&store.pool)
-        .await
-        .unwrap();
+        .await;
         assert!(store.get(second.id).await.is_err());
         assert!(store.get(first.id).await.is_ok());
 
         // A plaintext preimage that does not pay to the hash is refused, and left unsealed.
-        sqlx::query("UPDATE swaps SET preimage = ?, preimage_ciphertext = NULL WHERE id = ?")
-            .bind("73".repeat(32))
-            .bind(first.id.to_string())
-            .execute(&store.pool)
-            .await
-            .unwrap();
+        exec_test_sql(
+            &store,
+            "UPDATE swaps SET preimage = ?, preimage_ciphertext = NULL WHERE id = ?",
+            vec!["73".repeat(32), first.id.to_string()],
+        )
+        .await;
         assert!(store.get(first.id).await.is_err());
         assert_eq!(store.seal_plaintext_preimages(10).await.unwrap(), 0);
         assert!(stored_preimages(&store, "swaps", first.id)
@@ -1315,13 +1671,13 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("swaps.sqlite");
         let store = open(&path).await;
-        sqlx::query(
+        exec_test_sql(
+            &store,
             "INSERT INTO _sqlx_migrations (version, description, success, checksum, execution_time)
              VALUES (99999, 'a later release', 1, x'00', 0)",
+            vec![],
         )
-        .execute(&store.pool)
-        .await
-        .unwrap();
+        .await;
         open(&path).await;
     }
 
@@ -1385,5 +1741,32 @@ mod tests {
         keeper.await.unwrap();
         assert!(!holding.load(Ordering::SeqCst));
         assert!(green.take_lease("green", ttl).await.unwrap());
+    }
+
+    #[tokio::test]
+    async fn ping_fails_after_stop_readiness_or_writer_shutdown() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("swaps.sqlite");
+        let (store, writer) = Store::open(&path, PreimageKey::from_wallet_secret(&[7u8; 32]))
+            .await
+            .unwrap();
+        store.ping().await.unwrap();
+
+        let shutdown = tokio_util::sync::CancellationToken::new();
+        shutdown.cancel();
+        writer.run(shutdown).await.unwrap();
+        assert!(store.ping().await.is_err());
+
+        let path2 = directory.path().join("swaps-readiness.sqlite");
+        let (store2, writer2) = Store::open(&path2, PreimageKey::from_wallet_secret(&[8u8; 32]))
+            .await
+            .unwrap();
+        store2.ping().await.unwrap();
+        store2.stop_readiness();
+        assert!(store2.ping().await.is_err());
+
+        let shutdown2 = tokio_util::sync::CancellationToken::new();
+        shutdown2.cancel();
+        writer2.run(shutdown2).await.unwrap();
     }
 }
