@@ -88,6 +88,7 @@ async function handOffToSatchel(event) {
   // A signup's new key has not been stored yet. Keep its tab alive when a
   // browser blocks the wallet tab so the player can allow popups and retry.
   if (signup && !tab) {
+    window.fdcMark?.("satchel_popup_blocked");
     if (status) status.textContent = "Allow popups for this site, then select Set up Satchel again.";
     return;
   }
@@ -97,8 +98,10 @@ async function handOffToSatchel(event) {
     if (signup && tab.closed) throw new Error("The Satchel tab was closed");
     // Popup blocking must not leave a dead button. Same-tab navigation still
     // opens the checked invoice, and the entry can be resumed on return.
+    window.fdcMark?.("satchel_handoff");
     postHandoff(origin, signed, next, tab && !tab.closed ? SATCHEL_TAB : "_self");
   } catch (error) {
+    window.fdcMark?.("satchel_fail");
     if (signup) {
       if (tab && !tab.closed) tab.close();
       if (status) status.textContent = "Could not connect your account to Satchel. Try again and approve the sign-in request.";

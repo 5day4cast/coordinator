@@ -72,12 +72,24 @@ fn utc(ns: i64, with_date: bool) -> String {
     .unwrap_or_default()
 }
 
-/// The page around the results: the form, and a slot that loads them.
+/// The page around the results: the form, and either the search results slot or the default
+/// UX & Funnel Andon overview when no specific visitor lookup is entered.
 pub fn visitors_page(logs: &VisitorLogs, query: &VisitorQuery) -> Markup {
+    visitors_page_with_ux(logs, query, None)
+}
+
+pub fn visitors_page_with_ux(
+    logs: &VisitorLogs,
+    query: &VisitorQuery,
+    ux: Option<&crate::domain::admin_ux::UxReport>,
+) -> Markup {
     html! { main.admin-workspace {
-        p.eyebrow { "Players" } h1 { "Visitors" }
-        p { "Find a visitor by address, request id, session id, or account, and follow what they did across the site and its services. Lab and synthetic traffic is hidden unless you ask for it." }
-        @if !logs.configured() {
+        p.eyebrow { "Players · Site UX" } h1 { "Visitors" }
+        p { "Spot where real users get stuck across auth, picks, and payment — or look up one visitor by address, request id, session id, or account to read their full timeline." }
+        @if !query.is_empty() {
+            p { a href="/admin/visitors" { "← UX & funnel overview" } }
+        }
+        @if !logs.configured() && !query.is_empty() {
             p.notice {
                 "Visitor logs are not configured. Set " code { "COORDINATOR_LOGS_URL" }
                 " (or " code { "[admin_settings.logs] url" } ") to the monitoring base URL."
@@ -99,7 +111,17 @@ pub fn visitors_page(logs: &VisitorLogs, query: &VisitorQuery) -> Markup {
             label { input type="checkbox" name="synth" value="1" checked[query.synthetic]; " Show lab and synthetic traffic" }
             button type="submit" { "Search" }
         }
-        @if logs.configured() && !query.is_empty() {
+        @if query.is_empty() {
+            @if let Some(report) = ux {
+                (crate::templates::admin::visitors_ux::ux_overview(report, logs, query.synthetic))
+            } @else if !logs.configured() {
+                p.notice {
+                    "Visitor logs are not configured. Set " code { "COORDINATOR_LOGS_URL" }
+                    " (or " code { "[admin_settings.logs] url" } ") to the monitoring base URL."
+                    @if let Some(error) = &logs.configuration_error { " The configured URL was refused: " (error) "." }
+                }
+            }
+        } @else if logs.configured() {
             section id="visitor-results" hx-get=(format!("/admin/visitors/results?{}", query.query_string(query.synthetic)))
                 hx-trigger="load" hx-swap="outerHTML" aria-busy="true" {
                 p.note { "Reading visitor logs…" }

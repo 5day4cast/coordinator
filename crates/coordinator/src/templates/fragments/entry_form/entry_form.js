@@ -240,6 +240,7 @@ class Entry {
         }
       }
       $copyFeedback.textContent = "✓ Invoice copied";
+      window.fdcMark?.("pay_copy");
       setTimeout(() => ($copyFeedback.textContent = hint), 2000);
     };
     $qrButton.onclick = copyInvoice;
@@ -266,7 +267,12 @@ class Entry {
     return new Promise((resolve, reject) => {
       let finished = false;
       // Closing (the backdrop, Esc, the close button) only hides the invoice.
-      const closed = () => { if (ownsModal()) this.onDialogClosed?.(); };
+      const closed = () => {
+        if (ownsModal()) {
+          window.fdcMark?.("pay_closed_unpaid");
+          this.onDialogClosed?.();
+        }
+      };
       const finish = (error) => {
         if (finished) return;
         finished = true;
@@ -282,6 +288,8 @@ class Entry {
         if (error) {
           // The ticket expired or failed: the next Pay starts a new entry.
           this.renew = true;
+          const msg = String(error.message || "").toLowerCase();
+          window.fdcMark?.(msg.includes("expir") || msg.includes("wasn't confirmed") ? "pay_expired" : "pay_fail");
           $error.textContent = error.message;
           $error.classList.remove("is-hidden");
           reject(error);
@@ -312,7 +320,10 @@ class Entry {
   // The invoice of the ticket already issued, shown again after its dialog was closed.
   reopenPayment() {
     const modal = document.getElementById("ticketPaymentModal");
-    if (modal?.dataset.ticketId === this.ticket.id) openModal(modal);
+    if (modal?.dataset.ticketId === this.ticket.id) {
+      openModal(modal);
+      window.fdcMark?.("pay_reopen");
+    }
   }
 
   // Pays for the ticket, unless it is paid already, then enters the picks as they are now
@@ -710,6 +721,7 @@ function showEntrySuccess(competitionId) {
 }
 
 function showEntryFailure(competitionId, message) {
+  window.fdcMark?.("entry_fail");
   const button = currentPayButton(competitionId);
   if (!button) return;
   const error = document.getElementById("errorMessage");
@@ -746,21 +758,25 @@ async function submitEntry() {
     choiceCount += Object.keys(stationPicks).length;
   }
   if (choiceCount === 0) {
+    window.fdcMark?.("picks_incomplete");
     askForPicks(form, errorMsg);
     return;
   }
   const maxValues = parseInt(form.dataset.maxValues, 10) || 1;
   if (choiceCount !== maxValues) {
+    window.fdcMark?.("picks_incomplete");
     errorMsg.textContent = `Make exactly ${maxValues} ${maxValues === 1 ? "pick" : "picks"}; you made ${choiceCount}.`;
     errorMsg.classList.remove("hidden");
     return;
   }
 
   if (!isLoggedIn() || !session.nostrClient || !session.dlcWallet) {
+    window.fdcMark?.("entry_auth_gate");
     showLogin();
     return;
   }
   if (typeof session.nostrClient.isSignerReady === "function" && !session.nostrClient.isSignerReady()) {
+    window.fdcMark?.("entry_auth_gate");
     errorMsg.textContent = "Session expired. Please log in again.";
     errorMsg.classList.remove("hidden");
     showLogin();
@@ -791,6 +807,7 @@ async function submitEntry() {
   }
 
   submissionBusy = true;
+  window.fdcMark?.("entry_start");
   setBusy(submitBtn, true);
   const payButton = () => currentPayButton(competitionId);
 

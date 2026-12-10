@@ -274,10 +274,64 @@ fn factory_floor_andon(
     owed: Option<&[crate::domain::OwedWinner]>,
     payout_progress: Option<&std::collections::HashMap<Uuid, OperatorPayoutProgress>>,
     payments: Option<&crate::domain::admin_payments::PaymentsAndonSummary>,
+    ux: Option<&crate::domain::admin_ux::UxAndonSummary>,
+    stats: Option<&crate::domain::admin_stats::StatsReport>,
 ) -> Markup {
     use crate::templates::{
         admin::andon::{andon_strip, AndonLamp, AndonLevel},
         format::{sats, thousands},
+    };
+
+    let ux_lamp = match ux {
+        Some(summary) if !summary.telemetry_enabled => AndonLamp {
+            title: "Site UX".into(),
+            level: AndonLevel::Unknown,
+            status_text: Some("Telemetry off".into()),
+            value: "Disabled".into(),
+            detail: "Enable browser telemetry to monitor funnels & JS errors.".into(),
+            target: Some("0 JS errors · 0 HTMX 5xx".into()),
+            link: Some(("UX & visitors".into(), "/admin/visitors".into())),
+        },
+        Some(summary) => {
+            let level = if summary.js_errors_24h > 0 || summary.htmx_5xx_24h > 0 {
+                AndonLevel::Action
+            } else if summary.htmx_errors_24h > 0 {
+                AndonLevel::Watch
+            } else {
+                AndonLevel::Ok
+            };
+            AndonLamp {
+                title: "Site UX (24h)".into(),
+                level,
+                status_text: None,
+                value: if summary.js_errors_24h > 0 || summary.htmx_5xx_24h > 0 {
+                    format!(
+                        "{} JS · {} 5xx",
+                        thousands(summary.js_errors_24h),
+                        thousands(summary.htmx_5xx_24h)
+                    )
+                } else {
+                    format!("{} views", thousands(summary.page_views_24h))
+                },
+                detail: format!(
+                    "{} pay shown → {} entered · {} HTMX errs",
+                    thousands(summary.pay_shown_24h),
+                    thousands(summary.entry_done_24h),
+                    thousands(summary.htmx_errors_24h)
+                ),
+                target: Some("0 JS errors · 0 HTMX 5xx".into()),
+                link: Some(("UX funnel & sessions".into(), "/admin/visitors".into())),
+            }
+        }
+        None => AndonLamp {
+            title: "Site UX".into(),
+            level: AndonLevel::Unknown,
+            status_text: None,
+            value: "Unknown".into(),
+            detail: "Telemetry rollup could not be read.".into(),
+            target: Some("0 JS errors · 0 HTMX 5xx".into()),
+            link: Some(("UX & visitors".into(), "/admin/visitors".into())),
+        },
     };
 
     let payments_lamp = match payments {
@@ -405,7 +459,55 @@ fn factory_floor_andon(
         )),
     };
 
-    andon_strip("Floor status", &[payments_lamp, payouts_lamp, oracle_lamp])
+    let stats_lamp = match stats {
+        Some(report) => {
+            let ties = &report.ties;
+            let tie_pct = ties.payout_tie_rate_pct();
+            let level = match (ties.scored_competitions, tie_pct) {
+                (0, _) => AndonLevel::Unknown,
+                (n, Some(pct)) if n >= 4 && pct >= 30.0 => AndonLevel::Action,
+                (_, Some(pct)) if pct >= 15.0 => AndonLevel::Watch,
+                _ => AndonLevel::Ok,
+            };
+            AndonLamp {
+                title: "Game Balance (30d)".into(),
+                level,
+                status_text: None,
+                value: match tie_pct {
+                    Some(pct) => format!("{pct:.1}% ties"),
+                    None => "No scored".into(),
+                },
+                detail: format!(
+                    "{}/{} scored games had payout-deciding ties · {} picks",
+                    ties.payout_deciding_tie_competitions,
+                    ties.scored_competitions,
+                    thousands(report.overall_picks.total())
+                ),
+                target: Some("<15% payout-deciding ties".into()),
+                link: Some(("Game & player stats".into(), "/admin/stats".into())),
+            }
+        }
+        None => AndonLamp {
+            title: "Game Balance (30d)".into(),
+            level: AndonLevel::Unknown,
+            status_text: None,
+            value: "Unknown".into(),
+            detail: "Could not load 30-day competition statistics.".into(),
+            target: Some("<15% payout-deciding ties".into()),
+            link: Some(("Game & player stats".into(), "/admin/stats".into())),
+        },
+    };
+
+    andon_strip(
+        "Floor status",
+        &[
+            ux_lamp,
+            payments_lamp,
+            payouts_lamp,
+            oracle_lamp,
+            stats_lamp,
+        ],
+    )
 }
 
 pub async fn operations_page(
@@ -414,12 +516,21 @@ pub async fn operations_page(
     Query(filter): Query<QueueFilter>,
     headers: HeaderMap,
 ) -> Html<String> {
-    let (competitions, refunds, monitoring, owed, payments_summary) = tokio::join!(
+    let empty_names = std::collections::HashMap::new();
+    let (competitions, refunds, monitoring, owed, payments_summary, ux_summary, stats_report) = tokio::join!(
         state.coordinator.list_competitions(),
         state.coordinator.refund_progress(None),
         state.admin_monitoring.read(),
         state.coordinator.owed_winners(false),
-        state.coordinator.admin_payments_andon_summary()
+        state.coordinator.admin_payments_andon_summary(),
+        state
+            .coordinator
+            .admin_ux_andon_summary(&state.telemetry_rollups, crate::api::telemetry::enabled()),
+        state.coordinator.admin_stats_report(
+            crate::domain::admin_stats::StatsWindow::Month,
+            crate::domain::admin_stats::RulesFilter::All,
+            &empty_names,
+        )
     );
     let content = match (competitions, refunds) {
         (Ok(mut competitions), Ok(refunds)) => {
@@ -434,6 +545,8 @@ pub async fn operations_page(
                 owed.as_deref().ok(),
                 payout_progress.as_ref().ok(),
                 payments_summary.as_ref().ok(),
+                ux_summary.as_ref().ok(),
+                stats_report.as_ref().ok(),
             );
             sort_competitions(&mut competitions, filter.sort);
             let search = filter.q.trim().to_lowercase();

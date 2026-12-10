@@ -426,6 +426,7 @@ class AuthManager {
   }
 
   async handleUsernameRegisterStep1() {
+    window.fdcMark?.("signup_start");
     const errorElement = document.querySelector("#usernameRegisterError");
     if (errorElement) errorElement.textContent = "";
 
@@ -438,17 +439,20 @@ class AuthManager {
     )?.value;
 
     if (!username || !password || !confirmPassword) {
+      window.fdcMark?.("signup_validation_fail");
       if (errorElement) errorElement.textContent = "Please fill in all fields";
       return;
     }
 
     const usernameError = this.validateUsername(username);
     if (usernameError) {
+      window.fdcMark?.("signup_validation_fail");
       if (errorElement) errorElement.textContent = usernameError;
       return;
     }
 
     if (password !== confirmPassword) {
+      window.fdcMark?.("signup_validation_fail");
       if (errorElement) errorElement.textContent = "Passwords do not match";
       return;
     }
@@ -456,6 +460,7 @@ class AuthManager {
     // The server never sees the password, so strength is only enforced here.
     const passwordError = this.validatePasswordStrength(password);
     if (passwordError) {
+      window.fdcMark?.("signup_validation_fail");
       if (errorElement) errorElement.textContent = passwordError;
       return;
     }
@@ -466,6 +471,7 @@ class AuthManager {
     const useSatchel = signupUsesSatchel("registerLightningAddress");
     const addressError = useSatchel ? null : validateLightningAddress(lightningAddress);
     if (addressError) {
+      window.fdcMark?.("signup_validation_fail");
       if (errorElement) errorElement.textContent = addressError;
       return;
     }
@@ -499,7 +505,9 @@ class AuthManager {
       document
         .getElementById("usernameRegisterStep2")
         ?.classList.remove("is-hidden");
+      window.fdcMark?.("signup_step1_ok");
     } catch (error) {
+      window.fdcMark?.("signup_fail");
       console.error("Registration step 1 failed:", error);
       if (errorElement)
         errorElement.textContent = "Failed to generate keys. Please try again.";
@@ -556,6 +564,7 @@ class AuthManager {
             ),
         );
       } catch (error) {
+        window.fdcMark?.("signup_fail");
         wallet.free();
         const data = await error.response?.json().catch(() => ({}));
         if (errorElement)
@@ -585,6 +594,7 @@ class AuthManager {
         this.onLoginSuccess();
       }, 2000);
     } catch (error) {
+      window.fdcMark?.("signup_fail");
       console.error("Registration step 2 failed:", error);
       if (errorElement)
         errorElement.textContent = pending.useSatchel
@@ -594,6 +604,7 @@ class AuthManager {
   }
 
   async handleExtensionRegistration() {
+    window.fdcMark?.("signup_start");
     const errorElement = document.querySelector("#extensionRegisterError");
     if (errorElement) errorElement.textContent = "";
 
@@ -603,6 +614,7 @@ class AuthManager {
     const useSatchel = signupUsesSatchel("extensionLightningAddress");
     const addressError = useSatchel ? null : validateLightningAddress(lightningAddress);
     if (addressError) {
+      window.fdcMark?.("signup_validation_fail");
       if (errorElement) errorElement.textContent = addressError;
       return;
     }
@@ -629,6 +641,7 @@ class AuthManager {
       window.fdcMark?.("signup_ok");
       await this.performLogin();
     } catch (error) {
+      window.fdcMark?.("signup_fail");
       console.error("Extension registration failed:", error);
       const data = await error.response?.json().catch(() => null);
       if (errorElement) {
@@ -921,7 +934,7 @@ class AuthManager {
 
   // `remember` is false for a login restored from the remembered one.
   onLoginSuccess({ remember = true } = {}) {
-    window.fdcMark?.("login_ok");
+    window.fdcMark?.(remember ? "login_ok" : "session_restored");
     if (remember) this.rememberSigner();
     document.getElementById("authButtons")?.classList.add("is-hidden");
     document.getElementById("logoutContainer")?.classList.remove("is-hidden");

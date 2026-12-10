@@ -873,6 +873,39 @@ impl VisitorLogs {
         Some(url.to_string())
     }
 
+    /// Recent real browser sessions showing friction (JS errors, HTMX 4xx/5xx, failed auth/pay
+    /// marks, or starting payment without finishing) so operators can drill straight into them.
+    pub async fn recent_friction_sessions(
+        &self,
+        window: Window,
+        include_synthetic: bool,
+    ) -> Result<FrictionReport, SearchError> {
+        let client = self.client.as_ref().ok_or(SearchError::NotConfigured)?;
+        let started = Instant::now();
+        let end = time::OffsetDateTime::now_utc().unix_timestamp_nanos();
+        let start = end - i128::from(window.seconds()) * 1_000_000_000;
+        let query = r#"{job="application-journal"} |= "ui_event" |~ "ev=(js_error|mark|htmx)""#;
+        let lines = tokio::time::timeout(SEARCH_BUDGET, self.query(client, query, (start, end)))
+            .await
+            .map_err(|_| SearchError::TimedOut)?
+            .map_err(|error| {
+                if error.chain().any(|cause| {
+                    cause
+                        .downcast_ref::<reqwest::Error>()
+                        .is_some_and(reqwest::Error::is_timeout)
+                }) {
+                    SearchError::TimedOut
+                } else {
+                    SearchError::Failed(error.to_string())
+                }
+            })?;
+        let truncated = lines.len() >= LINE_LIMIT;
+        let mut report = build_friction_report(lines, include_synthetic);
+        report.truncated = truncated;
+        report.took = started.elapsed();
+        Ok(report)
+    }
+
     /// The report for `search` over `window`, reused for [`CACHE_TTL`].
     pub async fn search(
         &self,
@@ -996,6 +1029,128 @@ impl VisitorLogs {
         }
         let answer: Value = serde_json::from_slice(&body)?;
         parse_answer(&answer)
+    }
+}
+
+/// A real browser session that hit a client-side error, HTMX failure, or dropped off mid-flow.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FrictionSession {
+    pub sid: String,
+    pub first_ns: i64,
+    pub last_ns: i64,
+    pub js_errors: usize,
+    pub htmx_errors: usize,
+    pub marks: Vec<String>,
+    pub reasons: Vec<String>,
+}
+
+/// Summary of recent sessions showing UX friction, read from Loki.
+#[derive(Clone, Debug, Default)]
+pub struct FrictionReport {
+    pub total_sessions_scanned: usize,
+    pub sessions: Vec<FrictionSession>,
+    pub truncated: bool,
+    pub took: Duration,
+}
+
+const FRICTION_MARKS: &[(&str, &str)] = &[
+    ("login_fail", "Login failed"),
+    ("signup_fail", "Signup failed"),
+    ("signup_validation_fail", "Signup validation bounce"),
+    ("picks_incomplete", "Tried paying with incomplete picks"),
+    ("pay_closed_unpaid", "Closed payment dialog unpaid"),
+    ("pay_expired", "Invoice expired unpaid"),
+    ("pay_fail", "Payment failed"),
+    ("entry_fail", "Entry submission failed"),
+    ("payout_fail", "Payout claim failed"),
+    ("ln_address_fail", "Lightning Address save failed"),
+    ("satchel_popup_blocked", "Satchel popup blocked"),
+    ("satchel_fail", "Satchel handoff failed"),
+];
+
+/// Extract recent stuck or errored browser sessions from raw `ui_event` lines.
+pub fn build_friction_report(lines: Vec<LogLine>, include_synthetic: bool) -> FrictionReport {
+    let report = build_report(lines, None);
+    let mut total_scanned = 0usize;
+    let mut sessions = Vec::new();
+
+    for session in &report.sessions {
+        if !include_synthetic && session.synthetic {
+            continue;
+        }
+        let SessionKey::Sid(sid) = &session.key else {
+            continue;
+        };
+        total_scanned += 1;
+        let mut js_errors = 0usize;
+        let mut htmx_errors = 0usize;
+        let mut marks: Vec<String> = Vec::new();
+        for &idx in &session.timeline {
+            let line = &report.lines[idx];
+            if line.kind != Kind::UiEvent {
+                continue;
+            }
+            match line.get("ev") {
+                Some("js_error") => js_errors += 1,
+                Some("htmx") => {
+                    if line.status().is_some_and(|s| s == 0 || s >= 400) {
+                        htmx_errors += 1;
+                    }
+                }
+                Some("mark") => {
+                    if let Some(name) = line.get("name") {
+                        if !marks.iter().any(|m| m == name) {
+                            marks.push(name.to_owned());
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        let has_mark = |name: &str| marks.iter().any(|m| m == name);
+        let mut reasons = Vec::new();
+        if js_errors > 0 {
+            reasons.push(format!("{js_errors} JS error(s)"));
+        }
+        if htmx_errors > 0 {
+            reasons.push(format!("{htmx_errors} failed HTMX request(s)"));
+        }
+        if has_mark("pay_ok") && !has_mark("entry_done") {
+            reasons.push("Paid in UI without entry_done".into());
+        } else if has_mark("pay_shown") && !has_mark("pay_ok") {
+            reasons.push("Opened payment modal without paying".into());
+        }
+        if has_mark("signup_start") && !has_mark("signup_ok") {
+            reasons.push("Started signup without finishing".into());
+        }
+        for &(mark, label) in FRICTION_MARKS {
+            if has_mark(mark) && !reasons.iter().any(|r| r == label) {
+                reasons.push(label.to_owned());
+            }
+        }
+        if !reasons.is_empty() {
+            sessions.push(FrictionSession {
+                sid: sid.clone(),
+                first_ns: session.first_ns,
+                last_ns: session.last_ns,
+                js_errors,
+                htmx_errors,
+                marks,
+                reasons,
+            });
+        }
+    }
+    sessions.sort_by(|a, b| {
+        (b.js_errors + b.htmx_errors)
+            .cmp(&(a.js_errors + a.htmx_errors))
+            .then_with(|| b.last_ns.cmp(&a.last_ns))
+    });
+    sessions.truncate(25);
+    FrictionReport {
+        total_sessions_scanned: total_scanned,
+        sessions,
+        truncated: false,
+        took: Duration::ZERO,
     }
 }
 
