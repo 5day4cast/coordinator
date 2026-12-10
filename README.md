@@ -324,6 +324,11 @@ updated `manifest.json`, and deletes superseded objects after `--retain-hours` (
 24). Pages fall back to the local `/satellite…` routes while unconfigured or if any loop
 is absent from the manifest.
 
+The Watch party's **22,000 Miles Up** channel cycles through the live auto-updating wide
+and regional NOAA GOES loops (refreshing from `/watch/loops` in open tabs), while its
+**Highlights** channel plays clips from `ui_settings.loops`. Operators can curate either
+channel's lineup from `/admin/watch-videos`.
+
 ### Sign-up proof of work
 
 Off by default. When enabled, every new account (username and password, or a

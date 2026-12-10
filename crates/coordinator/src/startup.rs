@@ -389,6 +389,8 @@ pub struct AppState {
     /// The feedback form's messages, proof of work and limits.
     pub feedback: Arc<crate::domain::feedback::Feedback>,
     pub mainnet_signup: Arc<crate::domain::mainnet_signup::MainnetSignup>,
+    /// Operator curation for the Watch party's live NOAA GOES and Highlights channels.
+    pub watch_videos: Arc<crate::domain::watch_videos::WatchVideoStore>,
     /// Visitor logs for the operator's Visitors page.
     pub visitor_logs: Arc<crate::infra::visitor_logs::VisitorLogs>,
 }
@@ -1063,6 +1065,9 @@ pub async fn build_app(
             config.feedback_settings.enabled,
             feedback_store,
         )),
+        watch_videos: Arc::new(crate::domain::watch_videos::WatchVideoStore::new(
+            users_db_clone.clone(),
+        )),
         visitor_logs: Arc::new(crate::infra::visitor_logs::VisitorLogs::from_settings(
             &config.admin_settings.logs,
         )),
@@ -1196,6 +1201,7 @@ pub fn app(app_state: Arc<AppState>, api: &APISettings) -> Result<Router, anyhow
             "/watch/cities",
             get(crate::api::routes::watch_search_cities),
         )
+        .route("/watch/loops", get(crate::api::routes::watch_loops_handler))
         .route("/help", get(crate::api::routes::help_fragment));
 
     let api_routes = Router::new()
@@ -1451,6 +1457,26 @@ pub fn admin_app(app_state: Arc<AppState>, access: Arc<AdminAccess>, network: Ne
         .route("/stats", get(crate::api::routes::stats_page_handler))
         .route("/keymeld", get(crate::api::routes::keymeld_page))
         .route("/services", get(crate::api::routes::services_page))
+        .route(
+            "/watch-videos",
+            get(crate::api::routes::admin_watch_videos_page),
+        )
+        .route(
+            "/watch-videos/highlights",
+            post(crate::api::routes::admin_watch_highlights_save),
+        )
+        .route(
+            "/watch-videos/highlights/reset",
+            post(crate::api::routes::admin_watch_highlights_reset),
+        )
+        .route(
+            "/watch-videos/live",
+            post(crate::api::routes::admin_watch_live_save),
+        )
+        .route(
+            "/watch-videos/live/reset",
+            post(crate::api::routes::admin_watch_live_reset),
+        )
         .route(
             "/mainnet-signups",
             get(crate::api::routes::admin_mainnet_signups),
@@ -1861,6 +1887,11 @@ mod startup_tests {
         ("POST", FEEDBACK_PATH),
         ("GET", "/admin/visitors"),
         ("GET", "/admin/visitors/results"),
+        ("GET", "/admin/watch-videos"),
+        ("POST", "/admin/watch-videos/highlights"),
+        ("POST", "/admin/watch-videos/highlights/reset"),
+        ("POST", "/admin/watch-videos/live"),
+        ("POST", "/admin/watch-videos/live/reset"),
     ];
 
     fn protected_routes() -> impl Iterator<Item = &'static (&'static str, &'static str)> {
@@ -3250,6 +3281,196 @@ mod startup_tests {
             "{st}"
         );
         assert!(st.contains("Repeat player skill"), "{st}");
+        test.stop().await;
+    }
+
+    #[tokio::test]
+    async fn admin_watch_videos_curates_live_and_highlights_for_watch_party() {
+        let s3_listing = "<ListBucketResult>\
+            <Contents><Key>Satellite+loops/2019-06-24+Raikoke+-+GOES-17.mp4</Key></Contents>\
+            <Contents><Key>Satellite+loops/2020-08-11+Midwest+Derecho+-+GOES-16.mp4</Key></Contents>\
+            </ListBucketResult>";
+        let manifest_json = r#"{"updated_at":"2026-12-10T15:54:00Z","loops":{"conus/geocolor":{"path":"v/conus-geocolor/abc123.mp4","updated_at":"2026-12-10T15:54:00Z"}}}"#;
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        let media_server = Router::new()
+            .route("/", get(move || async move { s3_listing }))
+            .route("/manifest.json", get(move || async move { manifest_json }));
+        tokio::spawn(async move { axum::serve(listener, media_server).await.unwrap() });
+
+        let origin_for_cfg = origin.clone();
+        let test = TestState::start_with(move |settings| {
+            settings.ui_settings.loops = Some(crate::config::MediaFolderSettings {
+                url: format!("{origin_for_cfg}/Satellite loops"),
+            });
+            settings.ui_settings.satellite = Some(crate::config::MediaFolderSettings {
+                url: origin_for_cfg,
+            });
+        })
+        .await;
+
+        let public = test.public();
+        let admin = test.admin(token_access(), Network::Regtest);
+        let bearer = [("authorization", BEARER)];
+
+        // Opening the admin page waits briefly for initial S3 + manifest fetches.
+        let (status, _, body) =
+            send(&admin, request("GET", "/admin/watch-videos", &bearer, "")).await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(body.contains("Watch videos"), "{body}");
+        assert!(body.contains("Raikoke"), "{body}");
+        assert!(body.contains("Midwest Derecho"), "{body}");
+        assert!(body.contains("R2 CDN"), "{body}");
+        assert!(body.contains("15:54 UTC"), "{body}");
+
+        // Initially /watch/loops serves 38 default live loops (with R2 CDN URL for conus/geocolor
+        // and local fallback for unsynced loops) and all 2 discovered highlights.
+        let (status, _, body) = send(&public, request("GET", "/watch/loops", &[], "")).await;
+        assert_eq!(status, StatusCode::OK);
+        let json: serde_json::Value = serde_json::from_str(&body).unwrap();
+        let live = json["live"].as_array().unwrap();
+        let highlights = json["highlights"].as_array().unwrap();
+        assert_eq!(live.len(), 38);
+        assert_eq!(
+            live[0]["url"].as_str().unwrap(),
+            format!("{origin}/v/conus-geocolor/abc123.mp4")
+        );
+        assert!(live[0]["about"].as_str().unwrap().contains("15:54 UTC"));
+        assert_eq!(
+            live[1]["url"].as_str().unwrap(),
+            "/satellite/conus/lightning"
+        );
+        assert_eq!(highlights.len(), 2);
+
+        // /watch embeds both live and highlights playlists.
+        let (status, _, watch_html) = send(&public, request("GET", "/watch", &[], "")).await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(watch_html.contains("data-loops="));
+        assert!(watch_html.contains("data-highlights="));
+
+        // Curate Highlights to 1 valid clip (ignoring an unknown key).
+        let (status, _, body) = send(
+            &admin,
+            request(
+                "POST",
+                "/admin/watch-videos/highlights",
+                &[("authorization", BEARER), ("content-type", FORM)],
+                "items=2019-06-24+Raikoke+-+GOES-17.mp4&items=not-in-bucket.mp4",
+            ),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert!(body.contains("Saved."));
+        assert!(body.contains(r#"id="watch-highlights-summary""#));
+        assert!(body.contains(r#"hx-swap-oob="true""#));
+        assert!(body.contains("Curated (1 of 2)"));
+
+        let (_, _, body) = send(&public, request("GET", "/watch/loops", &[], "")).await;
+        let json: serde_json::Value = serde_json::from_str(&body).unwrap();
+        let highlights = json["highlights"].as_array().unwrap();
+        assert_eq!(highlights.len(), 1);
+        assert_eq!(highlights[0]["title"], "Raikoke");
+
+        // Reset Highlights restores all discovered clips.
+        let (status, _, body) = send(
+            &admin,
+            request("POST", "/admin/watch-videos/highlights/reset", &bearer, ""),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert!(body.contains("Saved."));
+        let (_, _, body) = send(&public, request("GET", "/watch/loops", &[], "")).await;
+        let json: serde_json::Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(json["highlights"].as_array().unwrap().len(), 2);
+
+        // Curate Live lineup to 2 specific loops (ignoring unknown keys).
+        let (status, _, body) = send(
+            &admin,
+            request(
+                "POST",
+                "/admin/watch-videos/live",
+                &[("authorization", BEARER), ("content-type", FORM)],
+                "items=conus%2Fgeocolor&items=ak%2Fvapor&items=fake%2Fview",
+            ),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert!(body.contains("Saved."));
+        let (_, _, body) = send(&public, request("GET", "/watch/loops", &[], "")).await;
+        let json: serde_json::Value = serde_json::from_str(&body).unwrap();
+        let live = json["live"].as_array().unwrap();
+        assert_eq!(live.len(), 2);
+        assert_eq!(
+            live[0]["url"].as_str().unwrap(),
+            format!("{origin}/v/conus-geocolor/abc123.mp4")
+        );
+        assert_eq!(live[1]["url"].as_str().unwrap(), "/satellite/ak/vapor");
+
+        // Reset Live lineup restores the 38 defaults.
+        let (status, _, body) = send(
+            &admin,
+            request("POST", "/admin/watch-videos/live/reset", &bearer, ""),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert!(body.contains("Saved."));
+        let (_, _, body) = send(&public, request("GET", "/watch/loops", &[], "")).await;
+        let json: serde_json::Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(json["live"].as_array().unwrap().len(), 38);
+
+        test.stop().await;
+    }
+
+    #[tokio::test]
+    async fn admin_watch_highlights_save_refuses_to_wipe_when_folder_is_empty() {
+        let test = TestState::start().await;
+        let admin = test.admin(token_access(), Network::Regtest);
+        let bearer = [("authorization", BEARER)];
+
+        // Pre-seed a curated selection as if clips were previously curated before an S3 outage.
+        let seeded = std::collections::BTreeSet::from(["2019-06-24 Raikoke.mp4".to_owned()]);
+        test.state
+            .watch_videos
+            .save_curated(
+                crate::domain::watch_videos::WatchVideoChannel::Highlights,
+                seeded.clone(),
+                time::OffsetDateTime::now_utc(),
+            )
+            .await
+            .unwrap();
+
+        let (status, _, page) =
+            send(&admin, request("GET", "/admin/watch-videos", &bearer, "")).await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(
+            !page.contains("Save curated highlights"),
+            "save button must be omitted when no clips are listed"
+        );
+
+        let (status, _, body) = send(
+            &admin,
+            request(
+                "POST",
+                "/admin/watch-videos/highlights",
+                &[("authorization", BEARER), ("content-type", FORM)],
+                "",
+            ),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert!(body.contains("existing selection was kept"), "{body}");
+
+        let after = test
+            .state
+            .watch_videos
+            .get(crate::domain::watch_videos::WatchVideoChannel::Highlights)
+            .await
+            .unwrap();
+        assert_eq!(
+            after.selection,
+            crate::domain::watch_videos::ChannelSelection::Curated(seeded)
+        );
         test.stop().await;
     }
 

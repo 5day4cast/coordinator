@@ -81,15 +81,44 @@ impl SatelliteManifest {
             .refresh("manifest", REFRESH_AFTER, move || fetch_manifest(base));
     }
 
-    /// Resolve a loop key (`"conus"` or `"{sector}/{view}"`) to its full immutable CDN URL.
-    pub fn url_for(&self, key: &str) -> Option<String> {
+    /// Wait up to `wait` for an initial or due refresh, useful for admin inspection pages.
+    pub async fn warm_wait(&self, wait: Duration) {
+        let base = self.base.clone();
+        let _ = self
+            .manifest
+            .get_fresh("manifest", REFRESH_AFTER, wait, move || {
+                fetch_manifest(base)
+            })
+            .await;
+    }
+
+    /// Timestamp of the last manifest publication, if loaded.
+    pub fn updated_at(&self) -> Option<String> {
+        self.warm();
+        self.manifest
+            .peek(&"manifest")
+            .and_then(|data| data.value.updated_at.clone())
+    }
+
+    /// Resolve a loop key (`"conus"` or `"{sector}/{view}"`) to its full immutable CDN URL
+    /// and per-loop update timestamp (falling back to the manifest's `updated_at`).
+    pub fn entry_for(&self, key: &str) -> Option<(String, Option<String>)> {
         self.warm();
         let data = self.manifest.peek(&"manifest")?;
         let entry = data.value.loops.get(key)?;
         if !is_safe_relative_path(&entry.path) {
             return None;
         }
-        Some(format!("{}/{}", self.base_str, entry.path))
+        let updated_at = entry
+            .updated_at
+            .clone()
+            .or_else(|| data.value.updated_at.clone());
+        Some((format!("{}/{}", self.base_str, entry.path), updated_at))
+    }
+
+    /// Resolve a loop key (`"conus"` or `"{sector}/{view}"`) to its full immutable CDN URL.
+    pub fn url_for(&self, key: &str) -> Option<String> {
+        self.entry_for(key).map(|(url, _)| url)
     }
 
     /// Resolve the public page background loop URL, if present in the manifest.

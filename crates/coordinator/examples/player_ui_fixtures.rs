@@ -416,6 +416,7 @@ fn main() -> Result<(), Box<dyn Error>> {
                 &Contests::Live(vec![]),
                 &[],
                 &[],
+                &[],
             ),
         ),
     ];

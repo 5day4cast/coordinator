@@ -143,13 +143,39 @@ fn songs(state: &AppState) -> Vec<String> {
         .unwrap_or_default()
 }
 
-/// Addresses of the satellite loops the Watch party's monitors play; none unless configured.
-fn loops(state: &AppState) -> Vec<String> {
-    state
+/// Live NOAA GOES loops ("22,000 Miles Up") and curated highlight clips ("Highlights") for the
+/// Watch party's satellite monitors.
+async fn watch_video_playlists(
+    state: &AppState,
+) -> (
+    Vec<crate::domain::watch_videos::WatchLoopItem>,
+    Vec<crate::domain::watch_videos::WatchLoopItem>,
+) {
+    use crate::domain::watch_videos::{
+        resolve_highlight_loops, resolve_live_loops, ChannelSelection, WatchVideoChannel,
+    };
+
+    let (live_state, highlights_state) = tokio::join!(
+        state.watch_videos.get(WatchVideoChannel::Live),
+        state.watch_videos.get(WatchVideoChannel::Highlights),
+    );
+    let live_selection = live_state
+        .inspect_err(|error| warn!("watch live video selection unavailable: {error}"))
+        .map(|s| s.selection)
+        .unwrap_or(ChannelSelection::Default);
+    let highlights_selection = highlights_state
+        .inspect_err(|error| warn!("watch highlights video selection unavailable: {error}"))
+        .map(|s| s.selection)
+        .unwrap_or(ChannelSelection::Default);
+
+    let live = resolve_live_loops(state.satellite_manifest.as_ref(), &live_selection);
+    let folder_urls = state
         .loops
         .as_ref()
         .map(|loops| loops.files())
-        .unwrap_or_default()
+        .unwrap_or_default();
+    let highlights = resolve_highlight_loops(&folder_urls, &highlights_selection);
+    (live, highlights)
 }
 
 /// Content for htmx, or the whole page for a direct visit.
@@ -694,8 +720,11 @@ pub async fn watch_fragment(
 ) -> Response {
     let title = "Watch party · 5day4cast";
     let player = auth.as_ref().map(|auth| auth.pubkey);
-    let (viewer, (cities, contests, entries)) =
-        tokio::join!(watch_viewer(&state, auth), watch_lineup(&state, player));
+    let (viewer, (cities, contests, entries), (live_loops, highlights)) = tokio::join!(
+        watch_viewer(&state, auth),
+        watch_lineup(&state, player),
+        watch_video_playlists(&state),
+    );
     page(
         &headers,
         &state,
@@ -705,11 +734,29 @@ pub async fn watch_fragment(
             viewer,
             &cities,
             &contests,
-            &loops(&state),
+            &live_loops,
+            &highlights,
             &entries,
         ),
         Caching::Private,
     )
+}
+
+#[derive(serde::Serialize)]
+struct WatchLoopsResponse {
+    live: Vec<crate::domain::watch_videos::WatchLoopItem>,
+    highlights: Vec<crate::domain::watch_videos::WatchLoopItem>,
+}
+
+/// Live NOAA GOES loops and curated highlight clips as JSON, polled by open Watch party tabs so
+/// they pick up newly synced weather hashes and admin curation changes without reloading.
+pub async fn watch_loops_handler(State(state): State<Arc<AppState>>) -> Response {
+    let (live, highlights) = watch_video_playlists(&state).await;
+    (
+        [(header::CACHE_CONTROL, "public, max-age=30")],
+        Json(WatchLoopsResponse { live, highlights }),
+    )
+        .into_response()
 }
 
 /// A player is known by their leaderboard name, else their username. A Nostr-extension account

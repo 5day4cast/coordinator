@@ -62,6 +62,7 @@ pub fn admin_base(config: &AdminPageConfig, content: Markup) -> Markup {
                     a href="/admin/wallet" aria-current=[config.title.starts_with("Node").then_some("page")] { "Node & wallets" }
                     a href="/admin/keymeld" aria-current=[config.title.starts_with("Keymeld").then_some("page")] { "Keymeld" }
                     a href="/admin/services" aria-current=[(config.title == "Services").then_some("page")] { "Services" }
+                    a href="/admin/watch-videos" aria-current=[(config.title == "Watch videos").then_some("page")] { "Watch videos" }
                     a href="/admin/visitors" aria-current=[(config.title == "Visitors").then_some("page")] { "Visitors" }
                     // The unread count loads after the page, so no page waits for it.
                     a href="/admin/mainnet-signups" aria-current=[(config.title == "Mainnet signups").then_some("page")] { "Mainnet signups" }
