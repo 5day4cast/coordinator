@@ -307,64 +307,66 @@ impl CompetitionStore {
         registration: String,
         deadline: Option<OffsetDateTime>,
     ) -> Result<Option<RegistrationStored>, DatabaseWriteError> {
+        use crate::infra::db::WriteDecision;
+
         self.db_connection
-            .execute_write(move |pool| async move {
-                let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
-                if !before_deadline(deadline) {
-                    tx.rollback().await?;
-                    return Ok(None);
-                }
-                let ticket = sqlx::query(
-                    "SELECT paid_at IS NOT NULL AS paid FROM tickets
-                     WHERE id = ? AND hash = ? AND reserved_by = ?",
-                )
-                .bind(ticket_id.to_string())
-                .bind(&ticket_hash)
-                .bind(&player)
-                .fetch_optional(&mut *tx)
-                .await?;
-                let Some(ticket) = ticket else {
-                    return Ok(Some(RegistrationStored::ReservationChanged));
-                };
-                let paid: bool = ticket.try_get("paid")?;
-                sqlx::query(
-                    "DELETE FROM ticket_keymeld_registrations WHERE ticket_id = ? AND ticket_hash != ?",
-                )
-                .bind(ticket_id.to_string())
-                .bind(&ticket_hash)
-                .execute(&mut *tx)
-                .await?;
-                let stored: Option<String> = sqlx::query_scalar(
-                    "SELECT registration_json FROM ticket_keymeld_registrations WHERE ticket_id = ?",
-                )
-                .bind(ticket_id.to_string())
-                .fetch_optional(&mut *tx)
-                .await?;
-                let outcome = match stored {
-                    Some(stored) if stored == registration => RegistrationStored::Unchanged,
-                    Some(_) if paid => RegistrationStored::Fixed,
-                    _ => {
-                        sqlx::query(
-                            "INSERT INTO ticket_keymeld_registrations(ticket_id, ticket_hash, registration_json)
-                             VALUES (?, ?, ?)
-                             ON CONFLICT(ticket_id) DO UPDATE SET
-                                 ticket_hash = excluded.ticket_hash,
-                                 registration_json = excluded.registration_json",
-                        )
-                        .bind(ticket_id.to_string())
-                        .bind(&ticket_hash)
-                        .bind(&registration)
-                        .execute(&mut *tx)
-                        .await?;
-                        RegistrationStored::Stored
+            .write_or_rollback(move |conn, _| {
+                Box::pin(async move {
+                    if !before_deadline(deadline) {
+                        return Ok(WriteDecision::Rollback(None));
                     }
-                };
-                if !before_deadline(deadline) {
-                    tx.rollback().await?;
-                    return Ok(None);
-                }
-                tx.commit().await?;
-                Ok(Some(outcome))
+                    let ticket = sqlx::query(
+                        "SELECT paid_at IS NOT NULL AS paid FROM tickets
+                         WHERE id = ? AND hash = ? AND reserved_by = ?",
+                    )
+                    .bind(ticket_id.to_string())
+                    .bind(&ticket_hash)
+                    .bind(&player)
+                    .fetch_optional(&mut *conn)
+                    .await?;
+                    let Some(ticket) = ticket else {
+                        return Ok(WriteDecision::Commit(Some(
+                            RegistrationStored::ReservationChanged,
+                        )));
+                    };
+                    let paid: bool = ticket.try_get("paid")?;
+                    sqlx::query(
+                        "DELETE FROM ticket_keymeld_registrations WHERE ticket_id = ? AND ticket_hash != ?",
+                    )
+                    .bind(ticket_id.to_string())
+                    .bind(&ticket_hash)
+                    .execute(&mut *conn)
+                    .await?;
+                    let stored: Option<String> = sqlx::query_scalar(
+                        "SELECT registration_json FROM ticket_keymeld_registrations WHERE ticket_id = ?",
+                    )
+                    .bind(ticket_id.to_string())
+                    .fetch_optional(&mut *conn)
+                    .await?;
+                    let outcome = match stored {
+                        Some(stored) if stored == registration => RegistrationStored::Unchanged,
+                        Some(_) if paid => RegistrationStored::Fixed,
+                        _ => {
+                            sqlx::query(
+                                "INSERT INTO ticket_keymeld_registrations(ticket_id, ticket_hash, registration_json)
+                                 VALUES (?, ?, ?)
+                                 ON CONFLICT(ticket_id) DO UPDATE SET
+                                     ticket_hash = excluded.ticket_hash,
+                                     registration_json = excluded.registration_json",
+                            )
+                            .bind(ticket_id.to_string())
+                            .bind(&ticket_hash)
+                            .bind(&registration)
+                            .execute(&mut *conn)
+                            .await?;
+                            RegistrationStored::Stored
+                        }
+                    };
+                    if !before_deadline(deadline) {
+                        return Ok(WriteDecision::Rollback(None));
+                    }
+                    Ok(WriteDecision::Commit(Some(outcome)))
+                })
             })
             .await
     }
@@ -422,42 +424,39 @@ impl CompetitionStore {
     /// - in a competition that was cancelled or failed, or a queued competition that formed its
     ///   pools, a ticket's once its escrow has no refund left to sign (it settled, or was written
     ///   off), or, while unpaid, once its invoice can no longer be paid.
+    #[sole_writer::write(db = self.db_connection, conn)]
     pub async fn purge_ticket_registrations(&self) -> Result<u64, DatabaseWriteError> {
-        self.db_connection
-            .execute_write(move |pool| async move {
-                let deleted = sqlx::query(
-                    "DELETE FROM ticket_keymeld_registrations WHERE ticket_id IN (
-                        SELECT r.ticket_id
-                        FROM ticket_keymeld_registrations r
-                        JOIN tickets t ON t.id = r.ticket_id
-                        JOIN competitions c ON c.id = t.event_id
-                        WHERE (t.paid_at IS NULL
-                               AND (t.hash != r.ticket_hash OR t.reserved_by IS NULL))
-                           OR c.completed_at IS NOT NULL
-                           OR ((c.cancelled_at IS NOT NULL OR c.failed_at IS NOT NULL
-                                OR (c.kind = 'queued' AND c.pools_formed_at IS NOT NULL))
-                               AND NOT EXISTS (
-                                   SELECT 1 FROM ticket_ark_escrows e
-                                   LEFT JOIN ticket_ark_refunds f ON f.ticket_id = e.ticket_id
-                                   WHERE e.ticket_id = t.id AND e.ticket_hash = t.hash
-                                     AND e.funded_at IS NOT NULL
-                                     AND (f.state IS NULL OR f.state != 'settled')
-                                     AND NOT EXISTS (
-                                         SELECT 1 FROM ticket_ark_refund_write_offs w
-                                         WHERE w.ticket_id = e.ticket_id
-                                           AND w.ticket_hash = e.ticket_hash)
-                                     AND NOT EXISTS (
-                                         SELECT 1 FROM ark_funded_competitions a
-                                         WHERE a.event_id = c.id AND a.commitment_tx IS NOT NULL))
-                               AND NOT (t.paid_at IS NULL
-                                        AND t.invoice_cancelled_at IS NULL
-                                        AND t.invoice_expires_at > datetime('now'))))",
-                )
-                .execute(&pool)
-                .await?
-                .rows_affected();
-                Ok(deleted)
-            })
-            .await
+        let deleted = sqlx::query(
+            "DELETE FROM ticket_keymeld_registrations WHERE ticket_id IN (
+                SELECT r.ticket_id
+                FROM ticket_keymeld_registrations r
+                JOIN tickets t ON t.id = r.ticket_id
+                JOIN competitions c ON c.id = t.event_id
+                WHERE (t.paid_at IS NULL
+                       AND (t.hash != r.ticket_hash OR t.reserved_by IS NULL))
+                   OR c.completed_at IS NOT NULL
+                   OR ((c.cancelled_at IS NOT NULL OR c.failed_at IS NOT NULL
+                        OR (c.kind = 'queued' AND c.pools_formed_at IS NOT NULL))
+                       AND NOT EXISTS (
+                           SELECT 1 FROM ticket_ark_escrows e
+                           LEFT JOIN ticket_ark_refunds f ON f.ticket_id = e.ticket_id
+                           WHERE e.ticket_id = t.id AND e.ticket_hash = t.hash
+                             AND e.funded_at IS NOT NULL
+                             AND (f.state IS NULL OR f.state != 'settled')
+                             AND NOT EXISTS (
+                                 SELECT 1 FROM ticket_ark_refund_write_offs w
+                                 WHERE w.ticket_id = e.ticket_id
+                                   AND w.ticket_hash = e.ticket_hash)
+                             AND NOT EXISTS (
+                                 SELECT 1 FROM ark_funded_competitions a
+                                 WHERE a.event_id = c.id AND a.commitment_tx IS NOT NULL))
+                       AND NOT (t.paid_at IS NULL
+                                AND t.invoice_cancelled_at IS NULL
+                                AND t.invoice_expires_at > datetime('now'))))",
+        )
+        .execute(&mut *conn)
+        .await?
+        .rows_affected();
+        Ok(deleted)
     }
 }

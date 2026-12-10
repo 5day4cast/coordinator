@@ -5,7 +5,11 @@ use keymeld_sdk::{
     types::{EnclaveId, RegistrationContext},
     SessionId, UserId,
 };
+use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
+use std::future::Future;
 use tempfile::TempDir;
+use tokio::sync::oneshot;
+use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 #[tokio::test]
@@ -155,14 +159,16 @@ async fn database() -> (TempDir, DBConnection) {
     ))
     .await
     .unwrap();
-    bounded(database.execute_write(|pool| async move {
-        sqlx::query("CREATE TABLE writer_test (value INTEGER NOT NULL)")
-            .execute(&pool)
-            .await?;
-        sqlx::query("INSERT INTO writer_test VALUES (0)")
-            .execute(&pool)
-            .await?;
-        Ok(())
+    bounded(database.execute_write(|conn| {
+        Box::pin(async move {
+            sqlx::query("CREATE TABLE writer_test (value INTEGER NOT NULL)")
+                .execute(&mut *conn)
+                .await?;
+            sqlx::query("INSERT INTO writer_test VALUES (0)")
+                .execute(&mut *conn)
+                .await?;
+            Ok(())
+        })
     }))
     .await
     .unwrap();
@@ -172,18 +178,17 @@ async fn database() -> (TempDir, DBConnection) {
 #[tokio::test]
 async fn writes_commit_before_reply_and_readers_observe_them_without_checkpoint() {
     let (_directory, database) = database().await;
-    assert_eq!(database.write_pool.options().get_max_connections(), 1);
     let (started, start) = oneshot::channel();
     let (release, released) = oneshot::channel();
-    let mut write = Box::pin(database.execute_write(move |pool| async move {
-        let mut transaction = pool.begin().await?;
-        sqlx::query("UPDATE writer_test SET value = 1")
-            .execute(&mut *transaction)
-            .await?;
-        started.send(()).unwrap();
-        released.await.unwrap();
-        transaction.commit().await?;
-        Ok(())
+    let mut write = Box::pin(database.execute_write(move |conn| {
+        Box::pin(async move {
+            sqlx::query("UPDATE writer_test SET value = 1")
+                .execute(&mut *conn)
+                .await?;
+            started.send(()).unwrap();
+            released.await.unwrap();
+            Ok(())
+        })
     }));
     assert!(poll!(write.as_mut()).is_pending());
     bounded(start).await.unwrap();
@@ -219,10 +224,8 @@ async fn readers_reject_persistent_and_temporary_writes() {
     bounded(database.close()).await.unwrap();
 }
 
-/// Writes share one connection, but other processes, such as replication, also take SQLite's
-/// write lock. A deferred transaction that reads first asks for that lock only at its first
-/// write, and then fails at once with `SQLITE_BUSY` instead of waiting out the busy timeout, so
-/// every transaction on the write pool begins immediate.
+/// Every write transaction is opened with `BEGIN IMMEDIATE` inside `sole-writer`,
+/// so production stores must never open manual `BEGIN` / `begin_with` transactions.
 #[test]
 fn write_transactions_take_the_write_lock_when_they_begin() {
     fn sources(directory: &std::path::Path, found: &mut Vec<std::path::PathBuf>) {
@@ -240,7 +243,7 @@ fn write_transactions_take_the_write_lock_when_they_begin() {
         &std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src"),
         &mut found,
     );
-    let deferred: Vec<String> = found
+    let manual_tx: Vec<String> = found
         .iter()
         .filter(|path| {
             let name = path.file_name().unwrap().to_str().unwrap();
@@ -251,14 +254,20 @@ fn write_transactions_take_the_write_lock_when_they_begin() {
                 .unwrap()
                 .lines()
                 .enumerate()
-                .filter(|(_, line)| line.contains("pool.begin()") || line.contains("db.begin()"))
+                .take_while(|(_, line)| line.trim() != "#[cfg(test)]")
+                .filter(|(_, line)| {
+                    line.contains("conn.begin()")
+                        || line.contains("pool.begin()")
+                        || line.contains("db.begin()")
+                        || line.contains(".begin_with(")
+                })
                 .map(|(number, _)| format!("{}:{}", path.display(), number + 1))
                 .collect::<Vec<_>>()
         })
         .collect();
     assert!(
-        deferred.is_empty(),
-        "begin write transactions with BEGIN IMMEDIATE: {deferred:?}"
+        manual_tx.is_empty(),
+        "sole-writer owns BEGIN IMMEDIATE transactions; remove manual begin calls: {manual_tx:?}"
     );
 }
 
@@ -267,33 +276,39 @@ async fn full_queue_rejects_new_writes_before_admission() {
     let (_directory, database) = database().await;
     let (started, start) = oneshot::channel();
     let (release, released) = oneshot::channel();
-    let mut first = Box::pin(database.execute_write(move |_pool| async move {
-        started.send(()).unwrap();
-        released.await.unwrap();
-        Ok(())
+    let mut first = Box::pin(database.execute_write(move |_conn| {
+        Box::pin(async move {
+            started.send(()).unwrap();
+            released.await.unwrap();
+            Ok(())
+        })
     }));
     assert!(poll!(first.as_mut()).is_pending());
     bounded(start).await.unwrap();
 
     let mut queued = Vec::new();
     for _ in 0..WRITE_QUEUE_CAPACITY {
-        let mut write = Box::pin(database.execute_write(|pool| async move {
-            sqlx::query("UPDATE writer_test SET value = value + 1")
-                .execute(&pool)
-                .await?;
-            Ok(())
+        let mut write = Box::pin(database.execute_write(|conn| {
+            Box::pin(async move {
+                sqlx::query("UPDATE writer_test SET value = value + 1")
+                    .execute(&mut *conn)
+                    .await?;
+                Ok(())
+            })
         }));
         assert!(poll!(write.as_mut()).is_pending());
         queued.push(write);
     }
-    let rejected = bounded(database.execute_write(|pool| async move {
-        sqlx::query("UPDATE writer_test SET value = -1")
-            .execute(&pool)
-            .await?;
-        Ok(())
+    let rejected = bounded(database.execute_write(|conn| {
+        Box::pin(async move {
+            sqlx::query("UPDATE writer_test SET value = -1")
+                .execute(&mut *conn)
+                .await?;
+            Ok(())
+        })
     }))
     .await;
-    assert!(matches!(rejected, Err(DatabaseWriteError::QueueFull)));
+    assert!(matches!(rejected, Err(DatabaseWriteError::Unavailable)));
     release.send(()).unwrap();
     bounded(first).await.unwrap();
     for write in queued {
@@ -310,18 +325,22 @@ async fn full_queue_rejects_new_writes_before_admission() {
 async fn admit_writes_without_waiting(database: &DBConnection) -> oneshot::Sender<()> {
     let (started, start) = oneshot::channel();
     let (release, released) = oneshot::channel();
-    let mut first = Box::pin(database.execute_write(move |_pool| async move {
-        started.send(()).unwrap();
-        released.await.unwrap();
-        Ok(())
+    let mut first = Box::pin(database.execute_write(move |_conn| {
+        Box::pin(async move {
+            started.send(()).unwrap();
+            released.await.unwrap();
+            Ok(())
+        })
     }));
     assert!(poll!(first.as_mut()).is_pending());
     bounded(start).await.unwrap();
-    let mut accepted = Box::pin(database.execute_write(|pool| async move {
-        sqlx::query("UPDATE writer_test SET value = 42")
-            .execute(&pool)
-            .await?;
-        Ok(())
+    let mut accepted = Box::pin(database.execute_write(|conn| {
+        Box::pin(async move {
+            sqlx::query("UPDATE writer_test SET value = 42")
+                .execute(&mut *conn)
+                .await?;
+            Ok(())
+        })
     }));
     assert!(poll!(accepted.as_mut()).is_pending());
 
@@ -336,8 +355,8 @@ async fn shutdown_drains_accepted_writes_after_callers_drop() {
     let mut close = Box::pin(database.clone().close());
     assert!(poll!(close.as_mut()).is_pending());
     assert!(matches!(
-        database.execute_write(|_| async { Ok(()) }).await,
-        Err(DatabaseWriteError::ChannelClosed)
+        database.execute_write(|_| Box::pin(async { Ok(()) })).await,
+        Err(DatabaseWriteError::Unavailable)
     ));
     release.send(()).unwrap();
     bounded(close).await.unwrap();
@@ -359,7 +378,7 @@ async fn shutdown_drains_accepted_writes_after_callers_drop() {
 }
 
 #[tokio::test]
-async fn shared_memory_readers_are_query_only() {
+async fn testing_config_readers_are_query_only() {
     let directory = tempfile::tempdir().unwrap();
     let database = bounded(DBConnection::new(
         directory.path().to_str().unwrap(),
@@ -379,23 +398,101 @@ async fn shared_memory_readers_are_query_only() {
 
 #[tokio::test]
 async fn writer_failure_reports_unknown_outcome_and_notifies_supervision() {
-    let (_directory, database) = database().await;
-    let mut stopped = Box::pin(database.writer_stopped());
-    assert!(poll!(stopped.as_mut()).is_pending());
-    let result = bounded(database.execute_write::<(), _, _>(|_| async {
-        panic!("simulated writer failure");
+    let directory = tempfile::tempdir().unwrap();
+    let (database, writer) = bounded(DBConnection::open(
+        directory.path().to_str().unwrap(),
+        "users",
+        DatabasePoolConfig::testing(),
+        DatabaseType::Users,
+    ))
+    .await
+    .unwrap();
+    let shutdown = CancellationToken::new();
+    let mut supervisor = tokio::spawn(writer.run(shutdown.clone()));
+    assert!(poll!(&mut supervisor).is_pending());
+    let result = bounded(database.execute_write::<(), _>(|_| {
+        Box::pin(async {
+            panic!("simulated writer failure");
+        })
     }))
     .await;
-    assert!(matches!(
-        result,
-        Err(DatabaseWriteError::ResultChannelClosed)
-    ));
-    bounded(stopped).await;
+    assert!(matches!(result, Err(DatabaseWriteError::OutcomeUnknown)));
+    let exit = bounded(supervisor).await.unwrap();
+    assert!(exit.is_err(), "supervisor must see writer task failure");
+    assert!(database.is_writer_closed());
     assert!(matches!(
         database.ping().await,
         Err(sqlx::Error::PoolClosed)
     ));
-    assert!(bounded(database.close()).await.is_err());
+}
+
+#[tokio::test]
+async fn write_or_rollback_commits_or_rolls_back_without_poisoning_writer() {
+    let directory = tempfile::tempdir().unwrap();
+    let database = bounded(DBConnection::new(
+        directory.path().to_str().unwrap(),
+        "users",
+        DatabasePoolConfig::testing(),
+        DatabaseType::Users,
+    ))
+    .await
+    .unwrap();
+
+    bounded(database.execute_write::<(), _>(|conn| {
+        Box::pin(async move {
+            sqlx::query("CREATE TABLE decision_probe (value TEXT PRIMARY KEY)")
+                .execute(&mut *conn)
+                .await?;
+            Ok(())
+        })
+    }))
+    .await
+    .unwrap();
+
+    let rolled_back: &'static str = bounded(database.write_or_rollback(|conn, _now| {
+        Box::pin(async move {
+            sqlx::query("INSERT INTO decision_probe (value) VALUES ('aborted')")
+                .execute(&mut *conn)
+                .await?;
+            Ok::<_, sqlx::Error>(WriteDecision::Rollback("rolled-back"))
+        })
+    }))
+    .await
+    .unwrap();
+    assert_eq!(rolled_back, "rolled-back");
+
+    let count_after_rollback: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM decision_probe")
+        .fetch_one(database.read())
+        .await
+        .unwrap();
+    assert_eq!(count_after_rollback, 0);
+
+    let committed: &'static str = bounded(database.write_or_rollback(|conn, _now| {
+        Box::pin(async move {
+            sqlx::query("INSERT INTO decision_probe (value) VALUES ('kept')")
+                .execute(&mut *conn)
+                .await?;
+            Ok::<_, sqlx::Error>(WriteDecision::Commit("committed"))
+        })
+    }))
+    .await
+    .unwrap();
+    assert_eq!(committed, "committed");
+
+    let values: Vec<String> = sqlx::query_scalar("SELECT value FROM decision_probe ORDER BY value")
+        .fetch_all(database.read())
+        .await
+        .unwrap();
+    assert_eq!(values, vec!["kept".to_string()]);
+
+    database.ping().await.unwrap();
+    database.stop_readiness();
+    assert!(matches!(
+        database.ping().await,
+        Err(sqlx::Error::PoolClosed)
+    ));
+
+    bounded(database.close()).await.unwrap();
 }
 
 #[tokio::test]
@@ -565,20 +662,22 @@ async fn failed_competition_delete_preserves_related_tickets() {
     .await
     .unwrap();
     let event_id = Uuid::now_v7();
-    bounded(database.execute_write(move |pool| async move {
-        sqlx::query("INSERT INTO competitions (id, created_at, event_submission) VALUES (?, datetime('now'), '{}')")
-            .bind(event_id.to_string())
-            .execute(&pool)
-            .await?;
-        sqlx::query("INSERT INTO tickets (id, event_id, encrypted_preimage, hash) VALUES (?, ?, 'encrypted', 'hash')")
-            .bind(Uuid::now_v7().to_string())
-            .bind(event_id.to_string())
-            .execute(&pool)
-            .await?;
-        sqlx::query("CREATE TRIGGER fail_competition_delete BEFORE DELETE ON competitions BEGIN SELECT RAISE(ABORT, 'simulated failure'); END")
-            .execute(&pool)
-            .await?;
-        Ok(())
+    bounded(database.execute_write(move |conn| {
+        Box::pin(async move {
+            sqlx::query("INSERT INTO competitions (id, created_at, event_submission) VALUES (?, datetime('now'), '{}')")
+                .bind(event_id.to_string())
+                .execute(&mut *conn)
+                .await?;
+            sqlx::query("INSERT INTO tickets (id, event_id, encrypted_preimage, hash) VALUES (?, ?, 'encrypted', 'hash')")
+                .bind(Uuid::now_v7().to_string())
+                .bind(event_id.to_string())
+                .execute(&mut *conn)
+                .await?;
+            sqlx::query("CREATE TRIGGER fail_competition_delete BEFORE DELETE ON competitions BEGIN SELECT RAISE(ABORT, 'simulated failure'); END")
+                .execute(&mut *conn)
+                .await?;
+            Ok(())
+        })
     }))
     .await
     .unwrap();
@@ -606,17 +705,19 @@ async fn taking_over_a_stale_reservation_rotates_the_ticket_and_reports_the_old_
     let store = CompetitionStore::new(database.clone());
     let event_id = Uuid::now_v7();
     let ticket_id = Uuid::now_v7();
-    bounded(database.execute_write(move |pool| async move {
-        sqlx::query("INSERT INTO competitions (id, created_at, event_submission) VALUES (?, datetime('now'), '{}')")
-            .bind(event_id.to_string())
-            .execute(&pool)
-            .await?;
-        sqlx::query("INSERT INTO tickets (id, event_id, encrypted_preimage, hash) VALUES (?, ?, 'old-preimage', 'old-hash')")
-            .bind(ticket_id.to_string())
-            .bind(event_id.to_string())
-            .execute(&pool)
-            .await?;
-        Ok(())
+    bounded(database.execute_write(move |conn| {
+        Box::pin(async move {
+            sqlx::query("INSERT INTO competitions (id, created_at, event_submission) VALUES (?, datetime('now'), '{}')")
+                .bind(event_id.to_string())
+                .execute(&mut *conn)
+                .await?;
+            sqlx::query("INSERT INTO tickets (id, event_id, encrypted_preimage, hash) VALUES (?, ?, 'old-preimage', 'old-hash')")
+                .bind(ticket_id.to_string())
+                .bind(event_id.to_string())
+                .execute(&mut *conn)
+                .await?;
+            Ok(())
+        })
     }))
     .await
     .unwrap();
@@ -633,12 +734,16 @@ async fn taking_over_a_stale_reservation_rotates_the_ticket_and_reports_the_old_
     ))
     .await
     .unwrap();
-    bounded(database.execute_write(move |pool| async move {
-        sqlx::query("UPDATE tickets SET reserved_at = datetime('now', '-11 minutes') WHERE id = ?")
+    bounded(database.execute_write(move |conn| {
+        Box::pin(async move {
+            sqlx::query(
+                "UPDATE tickets SET reserved_at = datetime('now', '-11 minutes') WHERE id = ?",
+            )
             .bind(ticket_id.to_string())
-            .execute(&pool)
+            .execute(&mut *conn)
             .await?;
-        Ok(())
+            Ok(())
+        })
     }))
     .await
     .unwrap();
@@ -706,12 +811,14 @@ async fn ticket_database() -> (TempDir, DBConnection, CompetitionStore, Uuid, Uu
     .unwrap();
     let event_id = Uuid::now_v7();
     let ticket_id = Uuid::now_v7();
-    bounded(database.execute_write(move |pool| async move {
-        sqlx::query("INSERT INTO competitions (id, created_at, event_submission) VALUES (?, datetime('now'), '{}')")
-            .bind(event_id.to_string()).execute(&pool).await?;
-        sqlx::query("INSERT INTO tickets (id, event_id, encrypted_preimage, hash) VALUES (?, ?, 'old-preimage', 'old-hash')")
-            .bind(ticket_id.to_string()).bind(event_id.to_string()).execute(&pool).await?;
-        Ok(())
+    bounded(database.execute_write(move |conn| {
+        Box::pin(async move {
+            sqlx::query("INSERT INTO competitions (id, created_at, event_submission) VALUES (?, datetime('now'), '{}')")
+                .bind(event_id.to_string()).execute(&mut *conn).await?;
+            sqlx::query("INSERT INTO tickets (id, event_id, encrypted_preimage, hash) VALUES (?, ?, 'old-preimage', 'old-hash')")
+                .bind(ticket_id.to_string()).bind(event_id.to_string()).execute(&mut *conn).await?;
+            Ok(())
+        })
     })).await.unwrap();
     let store = CompetitionStore::new(database.clone());
     (directory, database, store, event_id, ticket_id)
@@ -786,11 +893,13 @@ async fn concurrent_payouts_are_exclusive_and_terminal_states_cannot_be_overwrit
     use crate::domain::PayoutError;
     let (_directory, database, store, event_id, ticket_id) = ticket_database().await;
     let entry_id = Uuid::now_v7();
-    bounded(database.execute_write(move |pool| async move {
-        sqlx::query("INSERT INTO entries (id, event_id, ticket_id, pubkey, ephemeral_pubkey, payout_hash, entry_submission) VALUES (?, ?, ?, 'owner', 'ephemeral', 'hash', '{}')")
-            .bind(entry_id.to_string()).bind(event_id.to_string()).bind(ticket_id.to_string())
-            .execute(&pool).await?;
-        Ok(())
+    bounded(database.execute_write(move |conn| {
+        Box::pin(async move {
+            sqlx::query("INSERT INTO entries (id, event_id, ticket_id, pubkey, ephemeral_pubkey, payout_hash, entry_submission) VALUES (?, ?, ?, 'owner', 'ephemeral', 'hash', '{}')")
+                .bind(entry_id.to_string()).bind(event_id.to_string()).bind(ticket_id.to_string())
+                .execute(&mut *conn).await?;
+            Ok(())
+        })
     })).await.unwrap();
     let start = || {
         store.store_payout_info_pending(

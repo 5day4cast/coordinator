@@ -35,11 +35,11 @@ impl Fixture {
         let directory = tempfile::tempdir().unwrap();
         let database = open(&directory).await;
         let event_id = Uuid::now_v7();
-        bounded(database.execute_write(move |pool| async move {
+        bounded(database.execute_write(move |conn| Box::pin(async move {
             sqlx::query("INSERT INTO competitions (id, created_at, event_submission) VALUES (?, datetime('now'), '{}')")
-                .bind(event_id.to_string()).execute(&pool).await?;
+                .bind(event_id.to_string()).execute(&mut *conn).await?;
             Ok(())
-        })).await.unwrap();
+        }))).await.unwrap();
         let store = CompetitionStore::new(database.clone());
         let mut fixture = Self {
             directory,
@@ -62,17 +62,15 @@ impl Fixture {
             .base_point_mul()
             .to_string();
         let payout_hash = hex::encode(hashlock::sha256(&[key_byte + 1; 32]));
-        bounded(self.database.execute_write(move |pool| async move {
-            let mut tx = pool.begin().await?;
+        bounded(self.database.execute_write(move |conn| Box::pin(async move {
             sqlx::query("INSERT INTO tickets (id, event_id, encrypted_preimage, hash) VALUES (?, ?, 'encrypted', ?)")
                 .bind(ticket_id.to_string()).bind(event_id.to_string()).bind(format!("ticket-{ticket_id}"))
-                .execute(&mut *tx).await?;
+                .execute(&mut *conn).await?;
             sqlx::query("INSERT INTO entries (id, event_id, ticket_id, pubkey, ephemeral_pubkey, payout_hash, entry_submission) VALUES (?, ?, ?, 'owner', ?, ?, '{}')")
                 .bind(entry_id.to_string()).bind(event_id.to_string()).bind(ticket_id.to_string())
-                .bind(pubkey).bind(payout_hash).execute(&mut *tx).await?;
-            tx.commit().await?;
+                .bind(pubkey).bind(payout_hash).execute(&mut *conn).await?;
             Ok(())
-        })).await.unwrap();
+        }))).await.unwrap();
         (entry_id, ticket_id)
     }
 
@@ -276,12 +274,14 @@ async fn a_failed_send_keeps_the_payout_pending_with_a_growing_retry_delay() {
 
     // The invoice is not sent again before its retry time.
     assert!(!bounded(f.store.begin_payout_resend(payout)).await.unwrap());
-    bounded(f.database.execute_write(move |pool| async move {
-        sqlx::query("UPDATE payouts SET next_send_at = 0 WHERE id = ?")
-            .bind(payout.to_string())
-            .execute(&pool)
-            .await?;
-        Ok(())
+    bounded(f.database.execute_write(move |conn| {
+        Box::pin(async move {
+            sqlx::query("UPDATE payouts SET next_send_at = 0 WHERE id = ?")
+                .bind(payout.to_string())
+                .execute(&mut *conn)
+                .await?;
+            Ok(())
+        })
     }))
     .await
     .unwrap();
@@ -353,11 +353,13 @@ async fn pending_payment_batch_rotates_before_new_claims_and_paid_recovery() {
     ))
     .await
     .unwrap();
-    bounded(f.database.execute_write(|pool| async move {
-        sqlx::query("UPDATE payout_jobs SET retry_at = 0")
-            .execute(&pool)
-            .await?;
-        Ok(())
+    bounded(f.database.execute_write(|conn| {
+        Box::pin(async move {
+            sqlx::query("UPDATE payout_jobs SET retry_at = 0")
+                .execute(&mut *conn)
+                .await?;
+            Ok(())
+        })
     }))
     .await
     .unwrap();
@@ -376,12 +378,14 @@ async fn pending_payment_batch_rotates_before_new_claims_and_paid_recovery() {
 
     // Even if processing one batch takes longer than the polling interval,
     // newly due polls must remain behind the work that has never been polled.
-    bounded(f.database.execute_write(|pool| async move {
-        sqlx::query("UPDATE payout_jobs SET retry_at = ? WHERE retry_at > 0")
-            .bind(OffsetDateTime::now_utc().unix_timestamp() - 1)
-            .execute(&pool)
-            .await?;
-        Ok(())
+    bounded(f.database.execute_write(|conn| {
+        Box::pin(async move {
+            sqlx::query("UPDATE payout_jobs SET retry_at = ? WHERE retry_at > 0")
+                .bind(OffsetDateTime::now_utc().unix_timestamp() - 1)
+                .execute(&mut *conn)
+                .await?;
+            Ok(())
+        })
     }))
     .await
     .unwrap();
@@ -808,17 +812,17 @@ async fn cancelled_competitions_keep_cleanup_work_until_each_invoice_and_escrow_
     let (_, escrow_ticket) = f.add_entry(5).await;
     let event = f.event_id.to_string();
     let held = f.ticket_id.to_string();
-    bounded(f.database.execute_write(move |pool| async move {
+    bounded(f.database.execute_write(move |conn| Box::pin(async move {
         sqlx::query("UPDATE competitions SET failed_at = datetime('now', '-8 days'), cancelled_at = datetime('now', '-7 days') WHERE id = ?")
-            .bind(event).execute(&pool).await?;
+            .bind(event).execute(&mut *conn).await?;
         sqlx::query("UPDATE tickets SET paid_at = datetime('now') WHERE id = ?")
-            .bind(held).execute(&pool).await?;
+            .bind(held).execute(&mut *conn).await?;
         sqlx::query("UPDATE tickets SET paid_at = datetime('now'), settled_at = datetime('now') WHERE id = ?")
-            .bind(settled_ticket.to_string()).execute(&pool).await?;
+            .bind(settled_ticket.to_string()).execute(&mut *conn).await?;
         sqlx::query("UPDATE tickets SET escrow_transaction = 'durably-stored-transaction' WHERE id = ?")
-            .bind(escrow_ticket.to_string()).execute(&pool).await?;
+            .bind(escrow_ticket.to_string()).execute(&mut *conn).await?;
         Ok(())
-    })).await.unwrap();
+    }))).await.unwrap();
     assert!(bounded(f.store.get_competitions(true))
         .await
         .unwrap()
@@ -881,14 +885,16 @@ async fn cancelled_competitions_keep_cleanup_work_until_each_invoice_and_escrow_
 async fn escrow_reservation_key_update_rejects_a_recycled_ticket() {
     let f = Fixture::new().await;
     let id = f.ticket_id.to_string();
-    bounded(f.database.execute_write(move |pool| async move {
-        sqlx::query(
+    bounded(f.database.execute_write(move |conn| {
+        Box::pin(async move {
+            sqlx::query(
             "UPDATE tickets SET reserved_by = 'owner', reserved_at = datetime('now') WHERE id = ?",
         )
         .bind(id)
-        .execute(&pool)
+        .execute(&mut *conn)
         .await?;
-        Ok(())
+            Ok(())
+        })
     }))
     .await
     .unwrap();
@@ -900,11 +906,11 @@ async fn escrow_reservation_key_update_rejects_a_recycled_ticket() {
     .await
     .unwrap());
     let id = f.ticket_id.to_string();
-    bounded(f.database.execute_write(move |pool| async move {
+    bounded(f.database.execute_write(move |conn| Box::pin(async move {
         sqlx::query("UPDATE tickets SET hash = 'new-reservation-hash', ephemeral_pubkey = 'replacement-key' WHERE id = ?")
-            .bind(id).execute(&pool).await?;
+            .bind(id).execute(&mut *conn).await?;
         Ok(())
-    })).await.unwrap();
+    }))).await.unwrap();
     assert!(
         !bounded(f.store.update_ticket_pubkey(&old, "stale-key".into()))
             .await
@@ -1014,7 +1020,7 @@ async fn payout_discovery_filters_before_decoding_contracts() {
         if matches!(excluded, "eligible" | "expiry") {
             expected.push(id);
         }
-        f.database.execute_write(move |pool| async move {
+        f.database.execute_write(move |conn| Box::pin(async move {
             // Intentionally not decodable as a signed contract: discovery must only read IDs.
             sqlx::query("INSERT INTO competitions (id, created_at, event_submission, signed_contract,
                 attestation, expiry_broadcasted_at, funding_confirmed_at, cancelled_at, completed_at, failed_at, kind)
@@ -1028,13 +1034,13 @@ async fn payout_discovery_filters_before_decoding_contracts() {
                 .bind((excluded == "completed").then_some("2026-10-08T00:00:00Z"))
                 .bind((excluded == "failed").then_some("2026-10-08T00:00:00Z"))
                 .bind(if excluded == "queued" { "queued" } else { "pool" })
-                .execute(&pool).await?;
+                .execute(&mut *conn).await?;
             if excluded != "manual" {
                 sqlx::query("INSERT INTO automatic_payout_competitions(event_id, payout_window_closed_at) VALUES (?, ?)")
-                    .bind(id.to_string()).bind((excluded == "closed").then_some(1_i64)).execute(&pool).await?;
+                    .bind(id.to_string()).bind((excluded == "closed").then_some(1_i64)).execute(&mut *conn).await?;
             }
             Ok(())
-        }).await.unwrap();
+        })).await.unwrap();
     }
     assert_eq!(
         f.store.automatic_payout_candidates().await.unwrap(),

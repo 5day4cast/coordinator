@@ -144,33 +144,34 @@ async fn service_with_state(parts: i64) -> (tempfile::TempDir, KeymeldService, S
     service.db = Some(db.clone());
     let session = SessionId::new_v7();
     let id = session.to_string();
-    db.execute_write(move |pool| async move {
-        let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
-        sqlx::query(
-            "INSERT INTO keymeld_protocol_state (session_id, version, encrypted_state, format)
-             VALUES (?, 7, 'sealed root', 3)",
-        )
-        .bind(&id)
-        .execute(&mut *tx)
-        .await?;
-        sqlx::query(
-            "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < ?)
-             INSERT INTO keymeld_protocol_parts (session_id, digest, body)
-             SELECT ?, randomblob(32), zeroblob(1000) FROM n",
-        )
-        .bind(parts)
-        .bind(&id)
-        .execute(&mut *tx)
-        .await?;
-        sqlx::query(
-            "INSERT INTO refund_invoice_authorizations
-                 (keygen_session_id, user_id, invoice, authorization)
-             VALUES (?, 'player', 'lnbcrt1refund', 'authenticated receipt')",
-        )
-        .bind(&id)
-        .execute(&mut *tx)
-        .await?;
-        tx.commit().await
+    db.execute_write(move |conn| {
+        Box::pin(async move {
+            sqlx::query(
+                "INSERT INTO keymeld_protocol_state (session_id, version, encrypted_state, format)
+                 VALUES (?, 7, 'sealed root', 3)",
+            )
+            .bind(&id)
+            .execute(&mut *conn)
+            .await?;
+            sqlx::query(
+                "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < ?)
+                 INSERT INTO keymeld_protocol_parts (session_id, digest, body)
+                 SELECT ?, randomblob(32), zeroblob(1000) FROM n",
+            )
+            .bind(parts)
+            .bind(&id)
+            .execute(&mut *conn)
+            .await?;
+            sqlx::query(
+                "INSERT INTO refund_invoice_authorizations
+                     (keygen_session_id, user_id, invoice, authorization)
+                 VALUES (?, 'player', 'lnbcrt1refund', 'authenticated receipt')",
+            )
+            .bind(&id)
+            .execute(&mut *conn)
+            .await?;
+            Ok(())
+        })
     })
     .await
     .unwrap();

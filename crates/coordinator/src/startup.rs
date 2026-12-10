@@ -36,7 +36,9 @@ use crate::{
     },
     infra::{
         bitcoin::{Bitcoin, BitcoinClient, BitcoinSyncWatcher, ElectrumHeaders},
-        db::{DBConnection, DatabasePoolConfig, DatabaseType},
+        db::{
+            DBConnection, DatabasePoolConfig, DatabaseType, DatabaseWriter, DATABASE_CLOSE_TIMEOUT,
+        },
         file_utils::create_folder,
         keymeld::create_keymeld_service,
         lightning::{Ln, LnClient},
@@ -111,6 +113,114 @@ type HttpServer = Serve<
     AddExtension<Router, ConnectInfo<SocketAddr>>,
 >;
 
+type WriterTask = JoinHandle<Result<(), anyhow::Error>>;
+
+/// Supervises the sole-writer tasks opened for the application's SQLite databases.
+pub struct DatabaseHandles {
+    databases: Vec<DBConnection>,
+    writers: Vec<(&'static str, Option<WriterTask>)>,
+    shutdown: CancellationToken,
+}
+
+impl DatabaseHandles {
+    fn start(entries: Vec<(&'static str, DBConnection, DatabaseWriter)>) -> Self {
+        let shutdown = CancellationToken::new();
+        let mut databases = Vec::with_capacity(entries.len());
+        let mut writers = Vec::with_capacity(entries.len());
+        for (name, db, writer) in entries {
+            let task = tokio::spawn(writer.run(shutdown.clone()));
+            databases.push(db);
+            writers.push((name, Some(task)));
+        }
+        Self {
+            databases,
+            writers,
+            shutdown,
+        }
+    }
+
+    pub fn stop_readiness(&self) {
+        for db in &self.databases {
+            db.stop_readiness();
+        }
+    }
+
+    async fn wait_unexpected_exit(&mut self) -> anyhow::Error {
+        let active: Vec<(usize, &mut WriterTask)> = self
+            .writers
+            .iter_mut()
+            .enumerate()
+            .filter_map(|(idx, (_, task))| task.as_mut().map(|handle| (idx, handle)))
+            .collect();
+        if active.is_empty() {
+            std::future::pending::<()>().await;
+        }
+        let (indices, futures): (Vec<_>, Vec<_>) = active.into_iter().unzip();
+        let (result, pos, _) = futures::future::select_all(futures).await;
+        let idx = indices[pos];
+        self.writers[idx].1 = None;
+        let name = self.writers[idx].0;
+        match result {
+            Ok(Ok(())) => anyhow!("Database writer ({name}) stopped unexpectedly"),
+            Ok(Err(error)) => anyhow!("Database writer ({name}) failed: {error:#}"),
+            Err(error) => anyhow!("Database writer ({name}) panicked: {error}"),
+        }
+    }
+
+    pub async fn close(mut self) -> Result<(), anyhow::Error> {
+        self.stop_readiness();
+        self.shutdown.cancel();
+        let mut first_error = None;
+        for (name, task) in self.writers.iter_mut() {
+            let Some(handle) = task.as_mut() else {
+                continue;
+            };
+            match tokio::time::timeout(DATABASE_CLOSE_TIMEOUT, &mut *handle).await {
+                Ok(Ok(Ok(()))) => {
+                    task.take();
+                }
+                Ok(Ok(Err(error))) => {
+                    task.take();
+                    error!("Database shutdown failed ({name}): {error:#}");
+                    first_error.get_or_insert(error);
+                }
+                Ok(Err(error)) => {
+                    task.take();
+                    let err = anyhow!("Database writer ({name}) task error: {error}");
+                    error!("{err}");
+                    first_error.get_or_insert(err);
+                }
+                Err(_) => {
+                    handle.abort();
+                    let _ = handle.await;
+                    task.take();
+                    let err = anyhow!("Database writer ({name}) did not drain before timeout");
+                    error!("{err}");
+                    first_error.get_or_insert(err);
+                }
+            }
+        }
+        match first_error {
+            Some(error) => Err(error),
+            None => Ok(()),
+        }
+    }
+}
+
+impl Drop for DatabaseHandles {
+    fn drop(&mut self) {
+        self.shutdown.cancel();
+    }
+}
+
+impl std::ops::Index<usize> for DatabaseHandles {
+    type Output = DBConnection;
+
+    fn index(&self, index: usize) -> &Self::Output {
+        &self.databases[index]
+    }
+}
+
 /// Owns the HTTP listeners, the background producers, and the databases.
 ///
 /// The public listener serves participants. The admin listener serves operator routes
@@ -123,7 +233,7 @@ pub struct Application {
     cancellation_token: CancellationToken,
     background_tasks: TaskTracker,
     background_abort_handles: Vec<AbortHandle>,
-    db_connections: Vec<DBConnection>,
+    databases: DatabaseHandles,
 }
 
 impl Application {
@@ -139,7 +249,7 @@ impl Application {
         let network = config.bitcoin_settings.network;
         // Fail on a missing operator token before connecting to LND or opening databases.
         let admin_access = Arc::new(AdminAccess::from_settings(&config.admin_settings)?);
-        let (app_state, background_tasks, cancellation_token, db_connections) =
+        let (app_state, background_tasks, cancellation_token, databases) =
             build_app(config.clone()).await?;
         let background_abort_handles: Vec<_> = app_state
             .background_threads
@@ -177,10 +287,8 @@ impl Application {
                     handle.abort();
                 }
                 let _ = tokio::time::timeout(Duration::from_secs(5), background_tasks.wait()).await;
-                for database in db_connections {
-                    if let Err(close_error) = database.close().await {
-                        error!("Database cleanup after HTTP bind failure failed: {close_error}");
-                    }
+                if let Err(close_error) = databases.close().await {
+                    error!("Database cleanup after HTTP bind failure failed: {close_error}");
                 }
                 return Err(error);
             }
@@ -192,7 +300,7 @@ impl Application {
             cancellation_token,
             background_tasks,
             background_abort_handles,
-            db_connections,
+            databases,
         })
     }
 
@@ -205,7 +313,7 @@ impl Application {
             cancellation_token,
             background_tasks,
             background_abort_handles,
-            db_connections,
+            mut databases,
         } = self;
         let stop_http = CancellationToken::new();
         let mut http = spawn_http(server, stop_http.clone());
@@ -215,16 +323,6 @@ impl Application {
         let mut admin_http_finished = false;
         let mut metrics_http_finished = false;
         let mut shutdown_error = None;
-        let writer_stopped = async {
-            let waiters: Vec<_> = db_connections
-                .iter()
-                .map(|database| Box::pin(database.writer_stopped()))
-                .collect();
-            if waiters.is_empty() {
-                std::future::pending::<()>().await;
-            }
-            futures::future::select_all(waiters).await;
-        };
         select! {
             result = &mut http => {
                 http_finished = true;
@@ -246,13 +344,14 @@ impl Application {
             result = shutdown_signal() => {
                 if let Err(error) = result { shutdown_error = Some(error.into()); }
             }
-            () = writer_stopped => {
-                shutdown_error = Some(anyhow!("Database writer stopped unexpectedly"));
+            error = databases.wait_unexpected_exit() => {
+                shutdown_error = Some(error);
             }
             () = cancellation_token.cancelled() => {
                 shutdown_error = Some(anyhow!("A background worker stopped unexpectedly"));
             }
         }
+        databases.stop_readiness();
         stop_http.cancel();
         let (public_drain, admin_drain, metrics_drain) = tokio::join!(
             drain_http("HTTP server", http, http_finished),
@@ -290,13 +389,11 @@ impl Application {
             }
         }
 
-        // Close admission, drain accepted writes, then close SQLite. A local
-        // commit does not guarantee that Litestream has replicated it remotely.
-        for db in db_connections {
-            if let Err(error) = db.close().await {
-                error!("Database shutdown failed: {error}");
-                shutdown_error.get_or_insert(error);
-            }
+        // Close admission, drain accepted writes, then close readers before
+        // the writable connection checkpoints. A local commit does not
+        // guarantee that Litestream has replicated it remotely.
+        if let Err(error) = databases.close().await {
+            shutdown_error.get_or_insert(error);
         }
 
         match shutdown_error {
@@ -473,7 +570,7 @@ fn create_oracle_client(
 
 pub async fn build_app(
     config: Settings,
-) -> Result<(AppState, TaskTracker, CancellationToken, Vec<DBConnection>), anyhow::Error> {
+) -> Result<(AppState, TaskTracker, CancellationToken, DatabaseHandles), anyhow::Error> {
     let admin_weather = Arc::new(crate::infra::admin_weather::WeatherDiscovery::new(
         &config.coordinator_settings.oracle_url,
     )?);
@@ -496,7 +593,7 @@ pub async fn build_app(
 
     let pool_config: DatabasePoolConfig = config.db_settings.clone().into();
 
-    let competition_db = DBConnection::new(
+    let (competition_db, competitions_writer) = DBConnection::open(
         &config.db_settings.data_folder,
         "competitions",
         pool_config.clone(),
@@ -508,7 +605,7 @@ pub async fn build_app(
     let competition_db_clone = competition_db.clone();
     let competition_store = CompetitionStore::new(competition_db);
 
-    let users_db = DBConnection::new(
+    let (users_db, users_writer) = DBConnection::open(
         &config.db_settings.data_folder,
         "users",
         pool_config.clone(),
@@ -519,6 +616,15 @@ pub async fn build_app(
 
     let users_db_clone = users_db.clone();
     let users_store = UserStore::new(users_db);
+
+    let databases = DatabaseHandles::start(vec![
+        (
+            "competitions",
+            competition_db_clone.clone(),
+            competitions_writer,
+        ),
+        ("users", users_db_clone.clone(), users_writer),
+    ]);
 
     // Create Keymeld service
     // Get the coordinator's private key for keymeld credentials
@@ -1075,12 +1181,7 @@ pub async fn build_app(
             &config.admin_settings.logs,
         )),
     };
-    Ok((
-        app_state,
-        tracker,
-        cancel_token,
-        vec![competition_db_clone, users_db_clone],
-    ))
+    Ok((app_state, tracker, cancel_token, databases))
 }
 
 pub async fn build_server(
@@ -1913,7 +2014,7 @@ mod startup_tests {
         state: Arc<AppState>,
         tasks: TaskTracker,
         cancel: CancellationToken,
-        databases: Vec<DBConnection>,
+        databases: DatabaseHandles,
         _data: tempfile::TempDir,
     }
 
@@ -1964,9 +2065,7 @@ mod startup_tests {
                 handle.abort();
             }
             self.tasks.wait().await;
-            for database in self.databases {
-                database.close().await.unwrap();
-            }
+            self.databases.close().await.unwrap();
         }
     }
 

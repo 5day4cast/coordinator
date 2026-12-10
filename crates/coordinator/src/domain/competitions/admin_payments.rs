@@ -925,125 +925,127 @@ mod tests {
         let t_hold_stuck_c = t_hold_stuck.clone();
         let t_unregistered_c = t_unregistered.clone();
 
-        db.execute_write(move |pool| async move {
-            let active_s = active_id.to_string();
-            let cancelled_s = cancelled_id.to_string();
-            // Mark cancelled_at in SQLite explicitly (add_competition_with_tickets inserts created_at)
-            sqlx::query("UPDATE competitions SET cancelled_at = ? WHERE id = ?")
-                .bind(sqlite_time(now - Duration::hours(2)))
-                .bind(&cancelled_s)
-                .execute(&pool)
-                .await?;
+        db.execute_write(move |conn| {
+            Box::pin(async move {
+                let active_s = active_id.to_string();
+                let cancelled_s = cancelled_id.to_string();
+                // Mark cancelled_at in SQLite explicitly (add_competition_with_tickets inserts created_at)
+                sqlx::query("UPDATE competitions SET cancelled_at = ? WHERE id = ?")
+                    .bind(sqlite_time(now - Duration::hours(2)))
+                    .bind(&cancelled_s)
+                    .execute(&mut *conn)
+                    .await?;
 
-            // 1. Happy path paid + funded + used ticket (30s reserve->paid, 10s paid->funded)
-            let r1 = now - Duration::minutes(40);
-            let p1 = r1 + Duration::seconds(30);
-            sqlx::query(
-                "INSERT INTO tickets (id, event_id, encrypted_preimage, hash, reserved_at, paid_at, settled_at)
-                 VALUES (?, ?, 'enc', 'h-ok', ?, ?, ?)",
-            )
-            .bind(&t_ok_c).bind(&active_s).bind(sqlite_time(r1)).bind(sqlite_time(p1)).bind(sqlite_time(p1))
-            .execute(&pool).await?;
-            sqlx::query(
-                "INSERT INTO ticket_ark_escrows (ticket_id, ticket_hash, escrow_tap_tree, escrow_address, swap_id, vtxo_outpoint, vtxo_sats, funded_at)
-                 VALUES (?, 'h-ok', '', 'ark1ok', 'swap-ok', 'aa:0', 5500, ?)",
-            )
-            .bind(&t_ok_c).bind(p1.unix_timestamp() + 10)
-            .execute(&pool).await?;
-            sqlx::query(
-                "INSERT INTO entries (id, event_id, ticket_id, pubkey, ephemeral_pubkey, payout_hash, entry_submission)
-                 VALUES (?, ?, ?, 'pk1', 'epk1', 'ph1', X'7B7D')",
-            )
-            .bind(&entry_ok).bind(&active_s).bind(&t_ok_c)
-            .execute(&pool).await?;
+                // 1. Happy path paid + funded + used ticket (30s reserve->paid, 10s paid->funded)
+                let r1 = now - Duration::minutes(40);
+                let p1 = r1 + Duration::seconds(30);
+                sqlx::query(
+                    "INSERT INTO tickets (id, event_id, encrypted_preimage, hash, reserved_at, paid_at, settled_at)
+                     VALUES (?, ?, 'enc', 'h-ok', ?, ?, ?)",
+                )
+                .bind(&t_ok_c).bind(&active_s).bind(sqlite_time(r1)).bind(sqlite_time(p1)).bind(sqlite_time(p1))
+                .execute(&mut *conn).await?;
+                sqlx::query(
+                    "INSERT INTO ticket_ark_escrows (ticket_id, ticket_hash, escrow_tap_tree, escrow_address, swap_id, vtxo_outpoint, vtxo_sats, funded_at)
+                     VALUES (?, 'h-ok', '', 'ark1ok', 'swap-ok', 'aa:0', 5500, ?)",
+                )
+                .bind(&t_ok_c).bind(p1.unix_timestamp() + 10)
+                .execute(&mut *conn).await?;
+                sqlx::query(
+                    "INSERT INTO entries (id, event_id, ticket_id, pubkey, ephemeral_pubkey, payout_hash, entry_submission)
+                     VALUES (?, ?, ?, 'pk1', 'epk1', 'ph1', X'7B7D')",
+                )
+                .bind(&entry_ok).bind(&active_s).bind(&t_ok_c)
+                .execute(&mut *conn).await?;
 
-            // 2. Expired unpaid checkout (25 min ago)
-            sqlx::query(
-                "INSERT INTO tickets (id, event_id, encrypted_preimage, hash, reserved_at)
-                 VALUES (?, ?, 'enc', 'h-exp', ?)",
-            )
-            .bind(&t_expired_c).bind(&active_s).bind(sqlite_time(now - Duration::minutes(25)))
-            .execute(&pool).await?;
+                // 2. Expired unpaid checkout (25 min ago)
+                sqlx::query(
+                    "INSERT INTO tickets (id, event_id, encrypted_preimage, hash, reserved_at)
+                     VALUES (?, ?, 'enc', 'h-exp', ?)",
+                )
+                .bind(&t_expired_c).bind(&active_s).bind(sqlite_time(now - Duration::minutes(25)))
+                .execute(&mut *conn).await?;
 
-            // 3. Paid orphan on active game (20 min ago, no entry, swap unfunded)
-            let p_orphan = now - Duration::minutes(20);
-            sqlx::query(
-                "INSERT INTO tickets (id, event_id, encrypted_preimage, hash, reserved_at, paid_at)
-                 VALUES (?, ?, 'enc', 'h-orph', ?, ?)",
-            )
-            .bind(&t_paid_orphan_c).bind(&active_s).bind(sqlite_time(p_orphan - Duration::seconds(15))).bind(sqlite_time(p_orphan))
-            .execute(&pool).await?;
-            sqlx::query(
-                "INSERT INTO ticket_ark_escrows (ticket_id, ticket_hash, escrow_tap_tree, escrow_address, swap_id, vtxo_sats, funded_at)
-                 VALUES (?, 'h-orph', '', 'ark1orph', 'swap-orph', 5500, NULL)",
-            )
-            .bind(&t_paid_orphan_c)
-            .execute(&pool).await?;
+                // 3. Paid orphan on active game (20 min ago, no entry, swap unfunded)
+                let p_orphan = now - Duration::minutes(20);
+                sqlx::query(
+                    "INSERT INTO tickets (id, event_id, encrypted_preimage, hash, reserved_at, paid_at)
+                     VALUES (?, ?, 'enc', 'h-orph', ?, ?)",
+                )
+                .bind(&t_paid_orphan_c).bind(&active_s).bind(sqlite_time(p_orphan - Duration::seconds(15))).bind(sqlite_time(p_orphan))
+                .execute(&mut *conn).await?;
+                sqlx::query(
+                    "INSERT INTO ticket_ark_escrows (ticket_id, ticket_hash, escrow_tap_tree, escrow_address, swap_id, vtxo_sats, funded_at)
+                     VALUES (?, 'h-orph', '', 'ark1orph', 'swap-orph', 5500, NULL)",
+                )
+                .bind(&t_paid_orphan_c)
+                .execute(&mut *conn).await?;
 
-            // 4. Refund with error on cancelled game
-            let p_ref = now - Duration::hours(3);
-            sqlx::query(
-                "INSERT INTO tickets (id, event_id, encrypted_preimage, hash, reserved_at, paid_at, settled_at)
-                 VALUES (?, ?, 'enc', 'h-rerr', ?, ?, ?)",
-            )
-            .bind(&t_refund_err_c).bind(&cancelled_s).bind(sqlite_time(p_ref)).bind(sqlite_time(p_ref)).bind(sqlite_time(p_ref))
-            .execute(&pool).await?;
-            sqlx::query(
-                "INSERT INTO ticket_ark_escrows (ticket_id, ticket_hash, escrow_tap_tree, escrow_address, swap_id, vtxo_outpoint, vtxo_sats, funded_at)
-                 VALUES (?, 'h-rerr', '', 'ark1rerr', 'swap-rerr', 'bb:0', 5200, ?)",
-            )
-            .bind(&t_refund_err_c).bind(p_ref.unix_timestamp())
-            .execute(&pool).await?;
-            sqlx::query(
-                "INSERT INTO ticket_ark_refunds (ticket_id, refund_id, invoice, payment_hash, fee_sats, state, error, created_at, updated_at, recovery_remints)
-                 VALUES (?, 'ref-1', 'lnbc1', 'rph1', 25, 'minted', 'lightning address unreachable: timeout', ?, ?, 2)",
-            )
-            .bind(&t_refund_err_c).bind((now - Duration::hours(1)).unix_timestamp()).bind((now - Duration::minutes(45)).unix_timestamp())
-            .execute(&pool).await?;
+                // 4. Refund with error on cancelled game
+                let p_ref = now - Duration::hours(3);
+                sqlx::query(
+                    "INSERT INTO tickets (id, event_id, encrypted_preimage, hash, reserved_at, paid_at, settled_at)
+                     VALUES (?, ?, 'enc', 'h-rerr', ?, ?, ?)",
+                )
+                .bind(&t_refund_err_c).bind(&cancelled_s).bind(sqlite_time(p_ref)).bind(sqlite_time(p_ref)).bind(sqlite_time(p_ref))
+                .execute(&mut *conn).await?;
+                sqlx::query(
+                    "INSERT INTO ticket_ark_escrows (ticket_id, ticket_hash, escrow_tap_tree, escrow_address, swap_id, vtxo_outpoint, vtxo_sats, funded_at)
+                     VALUES (?, 'h-rerr', '', 'ark1rerr', 'swap-rerr', 'bb:0', 5200, ?)",
+                )
+                .bind(&t_refund_err_c).bind(p_ref.unix_timestamp())
+                .execute(&mut *conn).await?;
+                sqlx::query(
+                    "INSERT INTO ticket_ark_refunds (ticket_id, refund_id, invoice, payment_hash, fee_sats, state, error, created_at, updated_at, recovery_remints)
+                     VALUES (?, 'ref-1', 'lnbc1', 'rph1', 25, 'minted', 'lightning address unreachable: timeout', ?, ?, 2)",
+                )
+                .bind(&t_refund_err_c).bind((now - Duration::hours(1)).unix_timestamp()).bind((now - Duration::minutes(45)).unix_timestamp())
+                .execute(&mut *conn).await?;
 
-            // 5. Settled refund on cancelled game
-            sqlx::query(
-                "INSERT INTO tickets (id, event_id, encrypted_preimage, hash, reserved_at, paid_at, settled_at)
-                 VALUES (?, ?, 'enc', 'h-rset', ?, ?, ?)",
-            )
-            .bind(&t_refund_settled_c).bind(&cancelled_s).bind(sqlite_time(p_ref)).bind(sqlite_time(p_ref)).bind(sqlite_time(p_ref))
-            .execute(&pool).await?;
-            sqlx::query(
-                "INSERT INTO ticket_ark_escrows (ticket_id, ticket_hash, escrow_tap_tree, escrow_address, swap_id, vtxo_outpoint, vtxo_sats, funded_at)
-                 VALUES (?, 'h-rset', '', 'ark1rset', 'swap-rset', 'cc:0', 5200, ?)",
-            )
-            .bind(&t_refund_settled_c).bind(p_ref.unix_timestamp())
-            .execute(&pool).await?;
-            sqlx::query(
-                "INSERT INTO ticket_ark_refunds (ticket_id, refund_id, invoice, payment_hash, fee_sats, state, created_at, updated_at)
-                 VALUES (?, 'ref-2', 'lnbc2', 'rph2', 20, 'settled', ?, ?)",
-            )
-            .bind(&t_refund_settled_c).bind((now - Duration::minutes(50)).unix_timestamp()).bind((now - Duration::minutes(48)).unix_timestamp())
-            .execute(&pool).await?;
+                // 5. Settled refund on cancelled game
+                sqlx::query(
+                    "INSERT INTO tickets (id, event_id, encrypted_preimage, hash, reserved_at, paid_at, settled_at)
+                     VALUES (?, ?, 'enc', 'h-rset', ?, ?, ?)",
+                )
+                .bind(&t_refund_settled_c).bind(&cancelled_s).bind(sqlite_time(p_ref)).bind(sqlite_time(p_ref)).bind(sqlite_time(p_ref))
+                .execute(&mut *conn).await?;
+                sqlx::query(
+                    "INSERT INTO ticket_ark_escrows (ticket_id, ticket_hash, escrow_tap_tree, escrow_address, swap_id, vtxo_outpoint, vtxo_sats, funded_at)
+                     VALUES (?, 'h-rset', '', 'ark1rset', 'swap-rset', 'cc:0', 5200, ?)",
+                )
+                .bind(&t_refund_settled_c).bind(p_ref.unix_timestamp())
+                .execute(&mut *conn).await?;
+                sqlx::query(
+                    "INSERT INTO ticket_ark_refunds (ticket_id, refund_id, invoice, payment_hash, fee_sats, state, created_at, updated_at)
+                     VALUES (?, 'ref-2', 'lnbc2', 'rph2', 20, 'settled', ?, ?)",
+                )
+                .bind(&t_refund_settled_c).bind((now - Duration::minutes(50)).unix_timestamp()).bind((now - Duration::minutes(48)).unix_timestamp())
+                .execute(&mut *conn).await?;
 
-            // 6. Held Lightning invoice unreleased on cancelled game
-            sqlx::query(
-                "INSERT INTO tickets (id, event_id, encrypted_preimage, hash, reserved_at, paid_at)
-                 VALUES (?, ?, 'enc', 'h-hold', ?, ?)",
-            )
-            .bind(&t_hold_stuck_c).bind(&cancelled_s).bind(sqlite_time(p_ref)).bind(sqlite_time(p_ref))
-            .execute(&pool).await?;
+                // 6. Held Lightning invoice unreleased on cancelled game
+                sqlx::query(
+                    "INSERT INTO tickets (id, event_id, encrypted_preimage, hash, reserved_at, paid_at)
+                     VALUES (?, ?, 'enc', 'h-hold', ?, ?)",
+                )
+                .bind(&t_hold_stuck_c).bind(&cancelled_s).bind(sqlite_time(p_ref)).bind(sqlite_time(p_ref))
+                .execute(&mut *conn).await?;
 
-            // 7. Unregistered funded escrow on cancelled game (no refund row yet)
-            sqlx::query(
-                "INSERT INTO tickets (id, event_id, encrypted_preimage, hash, reserved_at, paid_at, settled_at)
-                 VALUES (?, ?, 'enc', 'h-unreg', ?, ?, ?)",
-            )
-            .bind(&t_unregistered_c).bind(&cancelled_s).bind(sqlite_time(p_ref)).bind(sqlite_time(p_ref)).bind(sqlite_time(p_ref))
-            .execute(&pool).await?;
-            sqlx::query(
-                "INSERT INTO ticket_ark_escrows (ticket_id, ticket_hash, escrow_tap_tree, escrow_address, swap_id, vtxo_outpoint, vtxo_sats, funded_at)
-                 VALUES (?, 'h-unreg', '', 'ark1unreg', 'swap-unreg', 'dd:0', 5100, ?)",
-            )
-            .bind(&t_unregistered_c).bind(p_ref.unix_timestamp())
-            .execute(&pool).await?;
+                // 7. Unregistered funded escrow on cancelled game (no refund row yet)
+                sqlx::query(
+                    "INSERT INTO tickets (id, event_id, encrypted_preimage, hash, reserved_at, paid_at, settled_at)
+                     VALUES (?, ?, 'enc', 'h-unreg', ?, ?, ?)",
+                )
+                .bind(&t_unregistered_c).bind(&cancelled_s).bind(sqlite_time(p_ref)).bind(sqlite_time(p_ref)).bind(sqlite_time(p_ref))
+                .execute(&mut *conn).await?;
+                sqlx::query(
+                    "INSERT INTO ticket_ark_escrows (ticket_id, ticket_hash, escrow_tap_tree, escrow_address, swap_id, vtxo_outpoint, vtxo_sats, funded_at)
+                     VALUES (?, 'h-unreg', '', 'ark1unreg', 'swap-unreg', 'dd:0', 5100, ?)",
+                )
+                .bind(&t_unregistered_c).bind(p_ref.unix_timestamp())
+                .execute(&mut *conn).await?;
 
-            Ok::<_, sqlx::Error>(())
+                Ok::<_, sqlx::Error>(())
+            })
         })
         .await
         .unwrap();

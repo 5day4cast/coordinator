@@ -117,90 +117,90 @@ async fn busy_queues() -> (Queue, Vec<Uuid>) {
     let queues: Vec<String> = ids.iter().map(Uuid::to_string).collect();
     queue
         .db
-        .execute_write(move |pool| async move {
-            let mut tx = pool.begin().await?;
-            for (index, queue) in queues.iter().enumerate() {
-                if index >= FORMED {
-                    for _ in 0..PLAYERS {
-                        paid_entry(&mut tx, queue).await?;
+        .execute_write(move |conn| {
+            Box::pin(async move {
+                for (index, queue) in queues.iter().enumerate() {
+                    if index >= FORMED {
+                        for _ in 0..PLAYERS {
+                            paid_entry(conn, queue).await?;
+                        }
+                        for left in [
+                            Left::Paid,
+                            Left::Lapsed,
+                            Left::Reserved,
+                            Left::Invoiced,
+                            Left::Expired,
+                        ] {
+                            let ticket = match left {
+                                Left::Lapsed => entry_id_at(now - Duration::hours(2)),
+                                _ => Uuid::now_v7(),
+                            };
+                            left_ticket(conn, queue, ticket, left).await?;
+                        }
+                        continue;
                     }
-                    for left in [
-                        Left::Paid,
-                        Left::Lapsed,
-                        Left::Reserved,
-                        Left::Invoiced,
-                        Left::Expired,
-                    ] {
-                        let ticket = match left {
-                            Left::Lapsed => entry_id_at(now - Duration::hours(2)),
-                            _ => Uuid::now_v7(),
-                        };
-                        left_ticket(&mut tx, queue, ticket, left).await?;
+                    for pool_index in 0..1 + index % 2 {
+                        let pool_id = Uuid::now_v7().to_string();
+                        sqlx::query(
+                            "INSERT INTO competitions (id, created_at, event_submission, kind,
+                                parent_id, pool_index)
+                             VALUES (?, ?, ?, 'pool', ?, ?)",
+                        )
+                        .bind(&pool_id)
+                        .bind(&created_at)
+                        .bind(&submission)
+                        .bind(queue)
+                        .bind(pool_index as i64)
+                        .execute(&mut *conn)
+                        .await?;
+                        let mut members = Vec::with_capacity(PLAYERS);
+                        for _ in 0..PLAYERS {
+                            members.push(paid_entry(conn, &pool_id).await?);
+                        }
+                        members.sort();
+                        let members = serde_json::to_string(&members).unwrap();
+                        sqlx::query(
+                            "INSERT INTO competition_pools (competition_id, parent_id, pool_index,
+                                close_height, block_hash, tickets_json, members_json, formed_at)
+                             VALUES (?, ?, ?, 100, ?, ?, ?, ?)",
+                        )
+                        .bind(&pool_id)
+                        .bind(queue)
+                        .bind(pool_index as i64)
+                        .bind("00".repeat(32))
+                        .bind(&members)
+                        .bind(&members)
+                        .bind(now.unix_timestamp())
+                        .execute(&mut *conn)
+                        .await?;
                     }
-                    continue;
+                    sqlx::query("UPDATE competitions SET pools_formed_at = ? WHERE id = ?")
+                        .bind(&created_at)
+                        .bind(queue)
+                        .execute(&mut *conn)
+                        .await?;
+                    // What the kickoff left on the queue: a paid ticket whose entry's hour passed,
+                    // and an unpaid one whose invoice expired.
+                    let lapsed = entry_id_at(now - Duration::hours(2));
+                    left_ticket(conn, queue, lapsed, Left::Lapsed).await?;
+                    left_ticket(conn, queue, Uuid::now_v7(), Left::Expired).await?;
                 }
-                for pool_index in 0..1 + index % 2 {
-                    let pool_id = Uuid::now_v7().to_string();
+                for _ in 0..SINGLES {
+                    let single = Uuid::now_v7().to_string();
                     sqlx::query(
-                        "INSERT INTO competitions (id, created_at, event_submission, kind,
-                            parent_id, pool_index)
-                         VALUES (?, ?, ?, 'pool', ?, ?)",
+                        "INSERT INTO competitions (id, created_at, event_submission) VALUES (?, ?, ?)",
                     )
-                    .bind(&pool_id)
+                    .bind(&single)
                     .bind(&created_at)
                     .bind(&submission)
-                    .bind(queue)
-                    .bind(pool_index as i64)
-                    .execute(&mut *tx)
+                    .execute(&mut *conn)
                     .await?;
-                    let mut members = Vec::with_capacity(PLAYERS);
-                    for _ in 0..PLAYERS {
-                        members.push(paid_entry(&mut tx, &pool_id).await?);
+                    for _ in 0..5 {
+                        paid_entry(conn, &single).await?;
                     }
-                    members.sort();
-                    let members = serde_json::to_string(&members).unwrap();
-                    sqlx::query(
-                        "INSERT INTO competition_pools (competition_id, parent_id, pool_index,
-                            close_height, block_hash, tickets_json, members_json, formed_at)
-                         VALUES (?, ?, ?, 100, ?, ?, ?, ?)",
-                    )
-                    .bind(&pool_id)
-                    .bind(queue)
-                    .bind(pool_index as i64)
-                    .bind("00".repeat(32))
-                    .bind(&members)
-                    .bind(&members)
-                    .bind(now.unix_timestamp())
-                    .execute(&mut *tx)
-                    .await?;
                 }
-                sqlx::query("UPDATE competitions SET pools_formed_at = ? WHERE id = ?")
-                    .bind(&created_at)
-                    .bind(queue)
-                    .execute(&mut *tx)
-                    .await?;
-                // What the kickoff left on the queue: a paid ticket whose entry's hour passed,
-                // and an unpaid one whose invoice expired.
-                let lapsed = entry_id_at(now - Duration::hours(2));
-                left_ticket(&mut tx, queue, lapsed, Left::Lapsed).await?;
-                left_ticket(&mut tx, queue, Uuid::now_v7(), Left::Expired).await?;
-            }
-            for _ in 0..SINGLES {
-                let single = Uuid::now_v7().to_string();
-                sqlx::query(
-                    "INSERT INTO competitions (id, created_at, event_submission) VALUES (?, ?, ?)",
-                )
-                .bind(&single)
-                .bind(&created_at)
-                .bind(&submission)
-                .execute(&mut *tx)
-                .await?;
-                for _ in 0..5 {
-                    paid_entry(&mut tx, &single).await?;
-                }
-            }
-            tx.commit().await?;
-            Ok(())
+                Ok(())
+            })
         })
         .await
         .unwrap();

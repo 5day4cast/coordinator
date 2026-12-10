@@ -68,6 +68,15 @@ const SEAL_BATCH: u32 = 100;
 /// How long the worker lease outlives its holder. Another instance takes over a stopped one's
 /// swaps after this, or at once when it shuts down cleanly.
 const LEASE_TTL: Duration = Duration::from_secs(15);
+const DATABASE_CLOSE_TIMEOUT: Duration = Duration::from_secs(15);
+
+struct CancelOnDrop(tokio_util::sync::CancellationToken);
+
+impl Drop for CancelOnDrop {
+    fn drop(&mut self) {
+        self.0.cancel();
+    }
+}
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
@@ -106,24 +115,55 @@ async fn main() -> anyhow::Result<()> {
     let preimages = PreimageKey::from_wallet_secret(
         &wallet::load_or_create_key(&config.data_dir.join("wallet.key"))?.secret_bytes(),
     );
-    let store = Store::open(&config.data_dir.join("swaps.sqlite"), preimages).await?;
-    ark_grpc::set_vtxo_request_budget(&config.ark_server_url, Arc::new(store.clone())).await;
-    {
-        let store = store.clone();
+    let (store, db_writer) = Store::open(&config.data_dir.join("swaps.sqlite"), preimages).await?;
+    let db_shutdown = tokio_util::sync::CancellationToken::new();
+    let writer_exited = tokio_util::sync::CancellationToken::new();
+    let mut writer_task = {
+        let shutdown = db_shutdown.clone();
+        let exited = writer_exited.clone();
         tokio::spawn(async move {
-            loop {
-                match store.seal_plaintext_preimages(SEAL_BATCH).await {
-                    Ok(0) => {}
-                    Ok(sealed) => log::info!("sealed {sealed} stored preimages"),
-                    Err(error) => log::warn!("cannot seal stored preimages: {error:#}"),
-                }
-                tokio::time::sleep(SEAL_EVERY).await;
-            }
-        });
+            let _guard = CancelOnDrop(exited);
+            db_writer.run(shutdown).await
+        })
+    };
+
+    let service_result = run_service(config, token, store.clone(), writer_exited).await;
+
+    store.stop_readiness();
+    db_shutdown.cancel();
+    let writer_result = match tokio::time::timeout(DATABASE_CLOSE_TIMEOUT, &mut writer_task).await {
+        Ok(Ok(result)) => result,
+        Ok(Err(join_error)) => {
+            Err(anyhow::Error::new(join_error).context("database writer task panicked"))
+        }
+        Err(_) => {
+            writer_task.abort();
+            Err(anyhow::anyhow!(
+                "database writer did not drain before shutdown timeout"
+            ))
+        }
+    };
+    match (service_result, writer_result) {
+        (Ok(()), Ok(())) => Ok(()),
+        (Err(error), Ok(())) => Err(error),
+        (Ok(()), Err(error)) => Err(error),
+        (Err(service_error), Err(writer_error)) => {
+            log::error!("database writer shutdown also failed: {writer_error:#}");
+            Err(service_error)
+        }
     }
+}
+
+async fn run_service(
+    config: Config,
+    token: String,
+    store: Store,
+    writer_exited: tokio_util::sync::CancellationToken,
+) -> anyhow::Result<()> {
+    ark_grpc::set_vtxo_request_budget(&config.ark_server_url, Arc::new(store.clone())).await;
 
     let swapper = Arc::new(Swapper {
-        store,
+        store: store.clone(),
         lnd: Lnd::new(&config.lnd)?,
         wallet: ArkWallet::open(&config).await?,
         invoice_expiry_secs: config.invoice_expiry_secs,
@@ -138,23 +178,43 @@ async fn main() -> anyhow::Result<()> {
     // Coin selection still requires a fresh successful read before spending.
     match swapper.wallet.view().await {
         Ok(view) => log::info!(
-        "Ark wallet {} holds {} sat confirmed and {} sat preconfirmed, {} sat of it too close to \
-         expiry to pay an escrow, and {} sat recoverable; {} sat await boarding at {}",
-        view.ark_address,
-        view.confirmed_sat,
-        view.pre_confirmed_sat,
-        view.expiring_sat,
-        view.recoverable_sat,
-        view.boarding_sat,
-        view.boarding_address
+            "Ark wallet {} holds {} sat confirmed and {} sat preconfirmed, {} sat of it too close to \
+             expiry to pay an escrow, and {} sat recoverable; {} sat await boarding at {}",
+            view.ark_address,
+            view.confirmed_sat,
+            view.pre_confirmed_sat,
+            view.expiring_sat,
+            view.recoverable_sat,
+            view.boarding_sat,
+            view.boarding_address
         ),
         Err(error) => log::warn!("initial wallet reading deferred: {error:#}"),
     }
+
+    let listener = tokio::net::TcpListener::bind(config.listen).await?;
 
     // Two instances can share the database during a blue/green deploy. Only the lease holder
     // advances swaps and moves the wallet's coins; both serve the API.
     let holder = format!("ark-swapd-{}", uuid::Uuid::now_v7());
     let (stop, stopped) = tokio::sync::watch::channel(false);
+
+    let seal_task = {
+        let store = swapper.store.clone();
+        let mut stopped = stopped.clone();
+        tokio::spawn(async move {
+            loop {
+                match store.seal_plaintext_preimages(SEAL_BATCH).await {
+                    Ok(0) => {}
+                    Ok(sealed) => log::info!("sealed {sealed} stored preimages"),
+                    Err(error) => log::warn!("cannot seal stored preimages: {error:#}"),
+                }
+                tokio::select! {
+                    _ = tokio::time::sleep(SEAL_EVERY) => {}
+                    _ = stopped.changed() => break,
+                }
+            }
+        })
+    };
 
     // The lease is renewed apart from the work, so a slow tick cannot let it lapse. It is released
     // only once the worker has finished its last tick.
@@ -191,10 +251,11 @@ async fn main() -> anyhow::Result<()> {
         })
     };
 
-    let listener = tokio::net::TcpListener::bind(config.listen).await?;
     log::info!("listening on {} as {holder}", config.listen);
     // The peer address goes into each request's log line (request_context.rs).
-    axum::serve(
+    let shutdown_stop = stop.clone();
+    let shutdown_store = store.clone();
+    let server_result = axum::serve(
         listener,
         api::router(swapper, token, holder)
             .into_make_service_with_connect_info::<std::net::SocketAddr>(),
@@ -204,14 +265,42 @@ async fn main() -> anyhow::Result<()> {
             tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
                 .expect("SIGTERM handler");
         tokio::select! {
-            _ = terminate.recv() => {}
-            _ = tokio::signal::ctrl_c() => {}
+            _ = terminate.recv() => {
+                log::info!("stopping: finishing the current swap tick, then handing over");
+            }
+            _ = tokio::signal::ctrl_c() => {
+                log::info!("stopping: finishing the current swap tick, then handing over");
+            }
+            _ = writer_exited.cancelled() => {
+                log::error!("database writer exited unexpectedly; shutting down");
+            }
         }
-        log::info!("stopping: finishing the current swap tick, then handing over");
-        let _ = stop.send(true);
+        shutdown_store.stop_readiness();
+        let _ = shutdown_stop.send(true);
     })
-    .await?;
-    worker_task.await?;
-    lease_task.await?;
-    Ok(())
+    .await;
+
+    store.stop_readiness();
+    let _ = stop.send(true);
+
+    let mut first_error: Option<anyhow::Error> = server_result.err().map(anyhow::Error::from);
+    for (name, result) in [
+        ("worker", worker_task.await),
+        ("lease", lease_task.await),
+        ("seal", seal_task.await),
+    ] {
+        if let Err(error) = result {
+            let error = anyhow::Error::new(error).context(format!("{name} task failed"));
+            if first_error.is_none() {
+                first_error = Some(error);
+            } else {
+                log::error!("{error:#}");
+            }
+        }
+    }
+
+    match first_error {
+        Some(error) => Err(error),
+        None => Ok(()),
+    }
 }

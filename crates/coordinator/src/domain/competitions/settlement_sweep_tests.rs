@@ -542,30 +542,32 @@ impl UnpaidWinners {
             .unwrap();
             let ephemeral_pubkey = hex::encode(player.base_point_mul().serialize());
             database
-                .execute_write(move |pool| async move {
-                    sqlx::query(
-                        "INSERT INTO tickets (id, event_id, encrypted_preimage, hash, paid_at)
-                         VALUES (?, ?, 'unused', ?, datetime('now'))",
-                    )
-                    .bind(ticket_id.to_string())
-                    .bind(event_id.to_string())
-                    .bind(format!("ticket-{ticket_id}"))
-                    .execute(&pool)
-                    .await?;
-                    sqlx::query(
-                        "INSERT INTO entries (id, event_id, ticket_id, pubkey, ephemeral_pubkey,
-                             payout_hash, entry_submission)
-                         VALUES (?, ?, ?, 'player', ?, ?, ?)",
-                    )
-                    .bind(entry_id.to_string())
-                    .bind(event_id.to_string())
-                    .bind(ticket_id.to_string())
-                    .bind(ephemeral_pubkey)
-                    .bind(format!("payout-{entry_id}"))
-                    .bind(submission)
-                    .execute(&pool)
-                    .await?;
-                    Ok(())
+                .execute_write(move |conn| {
+                    Box::pin(async move {
+                        sqlx::query(
+                            "INSERT INTO tickets (id, event_id, encrypted_preimage, hash, paid_at)
+                             VALUES (?, ?, 'unused', ?, datetime('now'))",
+                        )
+                        .bind(ticket_id.to_string())
+                        .bind(event_id.to_string())
+                        .bind(format!("ticket-{ticket_id}"))
+                        .execute(&mut *conn)
+                        .await?;
+                        sqlx::query(
+                            "INSERT INTO entries (id, event_id, ticket_id, pubkey, ephemeral_pubkey,
+                                 payout_hash, entry_submission)
+                             VALUES (?, ?, ?, 'player', ?, ?, ?)",
+                        )
+                        .bind(entry_id.to_string())
+                        .bind(event_id.to_string())
+                        .bind(ticket_id.to_string())
+                        .bind(ephemeral_pubkey)
+                        .bind(format!("payout-{entry_id}"))
+                        .bind(submission)
+                        .execute(&mut *conn)
+                        .await?;
+                        Ok(())
+                    })
                 })
                 .await
                 .unwrap();
@@ -609,24 +611,26 @@ impl UnpaidWinners {
             .format(&time::format_description::well_known::Rfc3339)
             .unwrap();
         self.database
-            .execute_write(move |pool| async move {
-                sqlx::query(
-                    "INSERT INTO payouts (id, entry_id, payout_payment_request,
-                         payout_amount_sats, initiated_at, succeed_at)
-                     VALUES (?, ?, 'paid', 1, ?, ?)",
-                )
-                .bind(Uuid::now_v7().to_string())
-                .bind(entry_id.to_string())
-                .bind(now.clone())
-                .bind(now)
-                .execute(&pool)
-                .await?;
-                sqlx::query("UPDATE entries SET ephemeral_privatekey = ? WHERE id = ?")
-                    .bind(secret)
+            .execute_write(move |conn| {
+                Box::pin(async move {
+                    sqlx::query(
+                        "INSERT INTO payouts (id, entry_id, payout_payment_request,
+                             payout_amount_sats, initiated_at, succeed_at)
+                         VALUES (?, ?, 'paid', 1, ?, ?)",
+                    )
+                    .bind(Uuid::now_v7().to_string())
                     .bind(entry_id.to_string())
-                    .execute(&pool)
+                    .bind(now.clone())
+                    .bind(now)
+                    .execute(&mut *conn)
                     .await?;
-                Ok(())
+                    sqlx::query("UPDATE entries SET ephemeral_privatekey = ? WHERE id = ?")
+                        .bind(secret)
+                        .bind(entry_id.to_string())
+                        .execute(&mut *conn)
+                        .await?;
+                    Ok(())
+                })
             })
             .await
             .unwrap();

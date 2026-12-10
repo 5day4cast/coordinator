@@ -45,6 +45,20 @@ pub enum ReplayRejection {
     Expired,
 }
 
+impl From<crate::infra::db::DatabaseWriteError> for ReplayRejection {
+    fn from(error: crate::infra::db::DatabaseWriteError) -> Self {
+        if !matches!(error, crate::infra::db::DatabaseWriteError::Unavailable) {
+            log::warn!("NIP-98 replay guard database write failed: {error}");
+        }
+        Self::Unavailable
+    }
+}
+
+fn db_unavailable(error: sqlx::Error) -> ReplayRejection {
+    log::warn!("NIP-98 replay guard query failed: {error}");
+    ReplayRejection::Unavailable
+}
+
 impl Nip98ReplayGuard {
     #[cfg(test)]
     pub fn new(capacity: usize) -> Self {
@@ -80,46 +94,50 @@ impl Nip98ReplayGuard {
         let capacity = i64::try_from(self.capacity).unwrap_or(i64::MAX);
         let id = id.to_hex();
         database
-            .execute_write(move |pool| async move {
-                let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
-                // The transaction holds SQLite's writer lock before counting/admitting.
-                sqlx::query("DELETE FROM nip98_consumed_events WHERE expires_at < ?")
-                    .bind(now)
-                    .execute(&mut *tx)
-                    .await?;
-                // Recheck after queueing and acquiring the writer lock. An old proof
-                // must not be re-admitted after another request pruned its row.
-                let admitted_at = time::OffsetDateTime::now_utc().unix_timestamp();
-                if created_at.saturating_add(MAX_EVENT_SKEW_SECS) < admitted_at {
-                    return Ok(Err(ReplayRejection::Expired));
-                }
-                let exists: bool = sqlx::query_scalar(
-                    "SELECT EXISTS(SELECT 1 FROM nip98_consumed_events WHERE event_id = ?)",
-                )
-                .bind(&id)
-                .fetch_one(&mut *tx)
-                .await?;
-                if exists {
-                    return Ok(Err(ReplayRejection::Replayed));
-                }
-                let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM nip98_consumed_events")
-                    .fetch_one(&mut *tx)
-                    .await?;
-                if count >= capacity {
-                    return Ok(Err(ReplayRejection::Full));
-                }
-                sqlx::query(
-                    "INSERT INTO nip98_consumed_events (event_id, expires_at) VALUES (?, ?)",
-                )
-                .bind(id)
-                .bind(created_at.saturating_add(MAX_EVENT_SKEW_SECS))
-                .execute(&mut *tx)
-                .await?;
-                tx.commit().await?;
-                Ok(Ok(()))
+            .write::<(), ReplayRejection, _>(move |conn, admitted_now| {
+                Box::pin(async move {
+                    // The sole writer already holds a BEGIN IMMEDIATE lock before counting/admitting.
+                    sqlx::query("DELETE FROM nip98_consumed_events WHERE expires_at < ?")
+                        .bind(now)
+                        .execute(&mut *conn)
+                        .await
+                        .map_err(db_unavailable)?;
+                    // Recheck after queueing and acquiring the writer lock. An old proof
+                    // must not be re-admitted after another request pruned its row.
+                    let admitted_at = admitted_now.unix_timestamp();
+                    if created_at.saturating_add(MAX_EVENT_SKEW_SECS) < admitted_at {
+                        return Err(ReplayRejection::Expired);
+                    }
+                    let exists: bool = sqlx::query_scalar(
+                        "SELECT EXISTS(SELECT 1 FROM nip98_consumed_events WHERE event_id = ?)",
+                    )
+                    .bind(&id)
+                    .fetch_one(&mut *conn)
+                    .await
+                    .map_err(db_unavailable)?;
+                    if exists {
+                        return Err(ReplayRejection::Replayed);
+                    }
+                    let count: i64 =
+                        sqlx::query_scalar("SELECT COUNT(*) FROM nip98_consumed_events")
+                            .fetch_one(&mut *conn)
+                            .await
+                            .map_err(db_unavailable)?;
+                    if count >= capacity {
+                        return Err(ReplayRejection::Full);
+                    }
+                    sqlx::query(
+                        "INSERT INTO nip98_consumed_events (event_id, expires_at) VALUES (?, ?)",
+                    )
+                    .bind(id)
+                    .bind(created_at.saturating_add(MAX_EVENT_SKEW_SECS))
+                    .execute(&mut *conn)
+                    .await
+                    .map_err(db_unavailable)?;
+                    Ok(())
+                })
             })
             .await
-            .map_err(|_| ReplayRejection::Unavailable)?
     }
 
     /// Claim `id` for a single use. Admission also prunes a full guard,
@@ -203,22 +221,30 @@ mod tests {
         first.claim_verified(id(7), now, now).await.unwrap();
     }
 
-    #[sqlx::test(migrations = "./migrations/users")]
-    async fn database_claims_survive_guard_replacement_and_serialize_writers(
-        pool: sqlx::SqlitePool,
-    ) {
-        let database = || {
-            DBConnection::new_with_pools(
-                "auth-test".into(),
-                ":memory:".into(),
-                pool.clone(),
-                pool.clone(),
+    #[tokio::test]
+    async fn database_claims_survive_guard_replacement_and_serialize_writers() {
+        use crate::infra::db::{DatabasePoolConfig, DatabaseType};
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().to_str().unwrap().to_owned();
+        let open_db = || async {
+            DBConnection::new(
+                &path,
+                "users",
+                DatabasePoolConfig::testing(),
+                DatabaseType::Users,
             )
+            .await
+            .unwrap()
         };
         let now = time::OffsetDateTime::now_utc().unix_timestamp();
-        claim_before_guard_replacement(database(), now).await;
-        let second = Nip98ReplayGuard::with_database(8, database());
-        let third = Nip98ReplayGuard::with_database(8, database());
+        let db1 = open_db().await;
+        claim_before_guard_replacement(db1.clone(), now).await;
+        db1.close().await.unwrap();
+        let db2 = open_db().await;
+        let db3 = open_db().await;
+        let second = Nip98ReplayGuard::with_database(8, db2.clone());
+        let third = Nip98ReplayGuard::with_database(8, db3.clone());
         assert_eq!(
             second.claim_verified(id(7), now, now).await,
             Err(ReplayRejection::Replayed)
@@ -237,5 +263,7 @@ mod tests {
             second.claim_verified(id(9), now - 61, now - 61).await,
             Err(ReplayRejection::Expired)
         );
+        db2.close().await.unwrap();
+        db3.close().await.unwrap();
     }
 }

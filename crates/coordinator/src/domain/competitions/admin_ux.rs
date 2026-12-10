@@ -317,28 +317,28 @@ impl CompetitionStore {
         }
         let prune_before = floor_hour((now - Duration::days(RETENTION_DAYS)).unix_timestamp());
         self.db_connection
-            .execute_write(move |pool| async move {
-                let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
-                for (hour_ts, kind, key, count) in entries {
-                    sqlx::query(
-                        "INSERT INTO telemetry_rollups (hour_ts, kind, key, count)
-                         VALUES (?1, ?2, ?3, ?4)
-                         ON CONFLICT(hour_ts, kind, key) DO UPDATE SET
-                             count = telemetry_rollups.count + excluded.count",
-                    )
-                    .bind(hour_ts)
-                    .bind(kind)
-                    .bind(key)
-                    .bind(count as i64)
-                    .execute(&mut *tx)
-                    .await?;
-                }
-                sqlx::query("DELETE FROM telemetry_rollups WHERE hour_ts < ?")
-                    .bind(prune_before)
-                    .execute(&mut *tx)
-                    .await?;
-                tx.commit().await?;
-                Ok(())
+            .execute_write(move |conn| {
+                Box::pin(async move {
+                    for (hour_ts, kind, key, count) in entries {
+                        sqlx::query(
+                            "INSERT INTO telemetry_rollups (hour_ts, kind, key, count)
+                             VALUES (?1, ?2, ?3, ?4)
+                             ON CONFLICT(hour_ts, kind, key) DO UPDATE SET
+                                 count = telemetry_rollups.count + excluded.count",
+                        )
+                        .bind(hour_ts)
+                        .bind(kind)
+                        .bind(key)
+                        .bind(count as i64)
+                        .execute(&mut *conn)
+                        .await?;
+                    }
+                    sqlx::query("DELETE FROM telemetry_rollups WHERE hour_ts < ?")
+                        .bind(prune_before)
+                        .execute(&mut *conn)
+                        .await?;
+                    Ok(())
+                })
             })
             .await
     }

@@ -431,35 +431,35 @@ impl CompetitionStore {
             return Ok(());
         }
         self.db_connection
-            .execute_write(move |pool| async move {
-                let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
-                for event in &events {
-                    sqlx::query(
-                        "INSERT INTO recovery_outbox (d_tag, kind, user_pubkey, competition_id, content_sha256,
-                                event_json, created_at, attempts, next_attempt_at, accepted_relays, published_at, last_error)
-                         VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, '[]', ?, NULL)
-                         ON CONFLICT(d_tag) DO UPDATE SET
-                            kind = excluded.kind, user_pubkey = excluded.user_pubkey,
-                            competition_id = excluded.competition_id, content_sha256 = excluded.content_sha256,
-                            event_json = excluded.event_json, created_at = excluded.created_at, attempts = 0,
-                            next_attempt_at = excluded.next_attempt_at, accepted_relays = '[]',
-                            published_at = excluded.published_at, last_error = NULL,
-                            deleted_at = NULL, deletion_json = NULL, deletion_published_at = NULL",
-                    )
-                    .bind(&event.d_tag)
-                    .bind(event.kind)
-                    .bind(&event.user_pubkey)
-                    .bind(event.competition_id.map(|id| id.to_string()))
-                    .bind(&event.content_sha256)
-                    .bind(&event.event_json)
-                    .bind(event.created_at)
-                    .bind(now)
-                    .bind(published_at)
-                    .execute(&mut *tx)
-                    .await?;
-                }
-                tx.commit().await?;
-                Ok(())
+            .execute_write(move |conn| {
+                Box::pin(async move {
+                    for event in &events {
+                        sqlx::query(
+                            "INSERT INTO recovery_outbox (d_tag, kind, user_pubkey, competition_id, content_sha256,
+                                    event_json, created_at, attempts, next_attempt_at, accepted_relays, published_at, last_error)
+                             VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, '[]', ?, NULL)
+                             ON CONFLICT(d_tag) DO UPDATE SET
+                                kind = excluded.kind, user_pubkey = excluded.user_pubkey,
+                                competition_id = excluded.competition_id, content_sha256 = excluded.content_sha256,
+                                event_json = excluded.event_json, created_at = excluded.created_at, attempts = 0,
+                                next_attempt_at = excluded.next_attempt_at, accepted_relays = '[]',
+                                published_at = excluded.published_at, last_error = NULL,
+                                deleted_at = NULL, deletion_json = NULL, deletion_published_at = NULL",
+                        )
+                        .bind(&event.d_tag)
+                        .bind(event.kind)
+                        .bind(&event.user_pubkey)
+                        .bind(event.competition_id.map(|id| id.to_string()))
+                        .bind(&event.content_sha256)
+                        .bind(&event.event_json)
+                        .bind(event.created_at)
+                        .bind(now)
+                        .bind(published_at)
+                        .execute(&mut *conn)
+                        .await?;
+                    }
+                    Ok(())
+                })
             })
             .await
     }
@@ -511,39 +511,39 @@ impl CompetitionStore {
             return Ok(());
         }
         self.db_connection
-            .execute_write(move |pool| async move {
-                let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
-                for attempt in &attempts {
-                    let accepted = serde_json::to_string(&attempt.accepted_relays)
-                        .map_err(|e| sqlx::Error::Encode(Box::new(e)))?;
-                    let before = serde_json::to_string(&attempt.accepted_before)
-                        .map_err(|e| sqlx::Error::Encode(Box::new(e)))?;
-                    let deletion = attempt.deletion.is_some();
-                    sqlx::query(
-                        "UPDATE recovery_outbox SET attempts = attempts + 1, accepted_relays = ?,
-                                published_at = CASE WHEN ? THEN published_at ELSE ? END,
-                                deletion_published_at = CASE WHEN ? THEN ? ELSE deletion_published_at END,
-                                next_attempt_at = ?, last_error = ?
-                         WHERE d_tag = ? AND content_sha256 = ? AND deleted_at IS ? AND attempts = ?
-                           AND accepted_relays = ?",
-                    )
-                    .bind(accepted)
-                    .bind(deletion)
-                    .bind(attempt.published_at)
-                    .bind(deletion)
-                    .bind(attempt.published_at)
-                    .bind(attempt.next_attempt_at)
-                    .bind(&attempt.error)
-                    .bind(&attempt.d_tag)
-                    .bind(&attempt.content_sha256)
-                    .bind(attempt.deletion)
-                    .bind(i64::from(attempt.attempts))
-                    .bind(before)
-                    .execute(&mut *tx)
-                    .await?;
-                }
-                tx.commit().await?;
-                Ok(())
+            .execute_write(move |conn| {
+                Box::pin(async move {
+                    for attempt in &attempts {
+                        let accepted = serde_json::to_string(&attempt.accepted_relays)
+                            .map_err(|e| sqlx::Error::Encode(Box::new(e)))?;
+                        let before = serde_json::to_string(&attempt.accepted_before)
+                            .map_err(|e| sqlx::Error::Encode(Box::new(e)))?;
+                        let deletion = attempt.deletion.is_some();
+                        sqlx::query(
+                            "UPDATE recovery_outbox SET attempts = attempts + 1, accepted_relays = ?,
+                                    published_at = CASE WHEN ? THEN published_at ELSE ? END,
+                                    deletion_published_at = CASE WHEN ? THEN ? ELSE deletion_published_at END,
+                                    next_attempt_at = ?, last_error = ?
+                             WHERE d_tag = ? AND content_sha256 = ? AND deleted_at IS ? AND attempts = ?
+                               AND accepted_relays = ?",
+                        )
+                        .bind(accepted)
+                        .bind(deletion)
+                        .bind(attempt.published_at)
+                        .bind(deletion)
+                        .bind(attempt.published_at)
+                        .bind(attempt.next_attempt_at)
+                        .bind(&attempt.error)
+                        .bind(&attempt.d_tag)
+                        .bind(&attempt.content_sha256)
+                        .bind(attempt.deletion)
+                        .bind(i64::from(attempt.attempts))
+                        .bind(before)
+                        .execute(&mut *conn)
+                        .await?;
+                    }
+                    Ok(())
+                })
             })
             .await
     }
@@ -560,20 +560,17 @@ impl CompetitionStore {
     /// Make every event waiting out a retry due at `now`, as when a relay that was unreachable
     /// answers again. Events a republish spread out, not tried yet, keep their pace. Returns how
     /// many were waiting.
+    #[sole_writer::write(db = self.db_connection, conn)]
     pub async fn reset_recovery_backoff(&self, now: i64) -> Result<u64, DatabaseWriteError> {
-        self.db_connection
-            .execute_write(move |pool| async move {
-                Ok(sqlx::query(sqlx::AssertSqlSafe(format!(
-                    "UPDATE recovery_outbox SET next_attempt_at = ?
-                     WHERE next_attempt_at > ? AND attempts > 0 AND {PENDING}"
-                )))
-                .bind(now)
-                .bind(now)
-                .execute(&pool)
-                .await?
-                .rows_affected())
-            })
-            .await
+        Ok(sqlx::query(sqlx::AssertSqlSafe(format!(
+            "UPDATE recovery_outbox SET next_attempt_at = ?
+             WHERE next_attempt_at > ? AND attempts > 0 AND {PENDING}"
+        )))
+        .bind(now)
+        .bind(now)
+        .execute(&mut *conn)
+        .await?
+        .rows_affected())
     }
 
     /// Offer every live record again: to the relays in `relays` only, or to every relay when it
@@ -581,6 +578,7 @@ impl CompetitionStore {
     /// they come due `per_tick` every `tick_secs` seconds from `now`, wallets first and then
     /// newest first, so a large backlog does not crowd out new versions. Retired records are
     /// left alone. Returns how many were queued.
+    #[sole_writer::write(db = self.db_connection, conn)]
     pub async fn requeue_recovery_records(
         &self,
         relays: Vec<String>,
@@ -589,43 +587,37 @@ impl CompetitionStore {
         tick_secs: i64,
     ) -> Result<u64, DatabaseWriteError> {
         let per_tick = per_tick.max(1);
-        self.db_connection
-            .execute_write(move |pool| async move {
-                let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
-                let rows: Vec<(String, String)> = sqlx::query_as(
-                    "SELECT d_tag, accepted_relays FROM recovery_outbox WHERE deleted_at IS NULL
-                     ORDER BY kind = 'wallet' DESC, created_at DESC, d_tag",
-                )
-                .fetch_all(&mut *tx)
-                .await?;
-                for (index, (d_tag, accepted)) in rows.iter().enumerate() {
-                    let kept: Vec<String> = if relays.is_empty() {
-                        Vec::new()
-                    } else {
-                        serde_json::from_str::<Vec<String>>(accepted)
-                            .unwrap_or_default()
-                            .into_iter()
-                            .filter(|relay| !relays.contains(relay))
-                            .collect()
-                    };
-                    let kept =
-                        serde_json::to_string(&kept).map_err(|e| sqlx::Error::Encode(Box::new(e)))?;
-                    let due = now + (index / per_tick) as i64 * tick_secs;
-                    sqlx::query(
-                        "UPDATE recovery_outbox SET accepted_relays = ?, published_at = NULL, attempts = 0,
-                                next_attempt_at = ?, last_error = NULL
-                         WHERE d_tag = ?",
-                    )
-                    .bind(kept)
-                    .bind(due)
-                    .bind(d_tag)
-                    .execute(&mut *tx)
-                    .await?;
-                }
-                tx.commit().await?;
-                Ok(rows.len() as u64)
-            })
-            .await
+        let rows: Vec<(String, String)> = sqlx::query_as(
+            "SELECT d_tag, accepted_relays FROM recovery_outbox WHERE deleted_at IS NULL
+             ORDER BY kind = 'wallet' DESC, created_at DESC, d_tag",
+        )
+        .fetch_all(&mut *conn)
+        .await?;
+        for (index, (d_tag, accepted)) in rows.iter().enumerate() {
+            let kept: Vec<String> = if relays.is_empty() {
+                Vec::new()
+            } else {
+                serde_json::from_str::<Vec<String>>(accepted)
+                    .unwrap_or_default()
+                    .into_iter()
+                    .filter(|relay| !relays.contains(relay))
+                    .collect()
+            };
+            let kept =
+                serde_json::to_string(&kept).map_err(|e| sqlx::Error::Encode(Box::new(e)))?;
+            let due = now + (index / per_tick) as i64 * tick_secs;
+            sqlx::query(
+                "UPDATE recovery_outbox SET accepted_relays = ?, published_at = NULL, attempts = 0,
+                        next_attempt_at = ?, last_error = NULL
+                 WHERE d_tag = ?",
+            )
+            .bind(kept)
+            .bind(due)
+            .bind(d_tag)
+            .execute(&mut *conn)
+            .await?;
+        }
+        Ok(rows.len() as u64)
     }
 
     /// Record which records' money is settled: `settled` from `now` on, unless they already
@@ -640,58 +632,53 @@ impl CompetitionStore {
             return Ok(());
         }
         self.db_connection
-            .execute_write(move |pool| async move {
-                let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
-                for d_tag in &settled {
-                    sqlx::query(
-                        "UPDATE recovery_outbox SET settled_at = ? WHERE d_tag = ? AND settled_at IS NULL",
-                    )
-                    .bind(now)
-                    .bind(d_tag)
-                    .execute(&mut *tx)
-                    .await?;
-                }
-                for d_tag in &unsettled {
-                    sqlx::query(
-                        "UPDATE recovery_outbox SET settled_at = NULL WHERE d_tag = ? AND settled_at IS NOT NULL",
-                    )
-                    .bind(d_tag)
-                    .execute(&mut *tx)
-                    .await?;
-                }
-                tx.commit().await?;
-                Ok(())
+            .execute_write(move |conn| {
+                Box::pin(async move {
+                    for d_tag in &settled {
+                        sqlx::query(
+                            "UPDATE recovery_outbox SET settled_at = ? WHERE d_tag = ? AND settled_at IS NULL",
+                        )
+                        .bind(now)
+                        .bind(d_tag)
+                        .execute(&mut *conn)
+                        .await?;
+                    }
+                    for d_tag in &unsettled {
+                        sqlx::query(
+                            "UPDATE recovery_outbox SET settled_at = NULL WHERE d_tag = ? AND settled_at IS NOT NULL",
+                        )
+                        .bind(d_tag)
+                        .execute(&mut *conn)
+                        .await?;
+                    }
+                    Ok(())
+                })
             })
             .await
     }
 
     /// A wallet record is settled from when its player has no entry record left whose money is
     /// not, and unsettled again once they have one.
+    #[sole_writer::write(db = self.db_connection, conn)]
     pub async fn settle_recovery_wallets(&self, now: i64) -> Result<(), DatabaseWriteError> {
         const UNSETTLED_ENTRY: &str = "SELECT 1 FROM recovery_outbox e
              WHERE e.kind = 'entry' AND e.user_pubkey = recovery_outbox.user_pubkey
                AND e.settled_at IS NULL AND e.deleted_at IS NULL";
-        self.db_connection
-            .execute_write(move |pool| async move {
-                let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
-                sqlx::query(sqlx::AssertSqlSafe(format!(
-                    "UPDATE recovery_outbox SET settled_at = ?
-                     WHERE kind = 'wallet' AND settled_at IS NULL AND deleted_at IS NULL
-                       AND NOT EXISTS ({UNSETTLED_ENTRY})"
-                )))
-                .bind(now)
-                .execute(&mut *tx)
-                .await?;
-                sqlx::query(sqlx::AssertSqlSafe(format!(
-                    "UPDATE recovery_outbox SET settled_at = NULL
-                     WHERE kind = 'wallet' AND settled_at IS NOT NULL AND EXISTS ({UNSETTLED_ENTRY})"
-                )))
-                .execute(&mut *tx)
-                .await?;
-                tx.commit().await?;
-                Ok(())
-            })
-            .await
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "UPDATE recovery_outbox SET settled_at = ?
+             WHERE kind = 'wallet' AND settled_at IS NULL AND deleted_at IS NULL
+               AND NOT EXISTS ({UNSETTLED_ENTRY})"
+        )))
+        .bind(now)
+        .execute(&mut *conn)
+        .await?;
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "UPDATE recovery_outbox SET settled_at = NULL
+             WHERE kind = 'wallet' AND settled_at IS NOT NULL AND EXISTS ({UNSETTLED_ENTRY})"
+        )))
+        .execute(&mut *conn)
+        .await?;
+        Ok(())
     }
 
     /// Hex pubkeys of players whose wallet record was retired but who have an entry record
@@ -753,32 +740,32 @@ impl CompetitionStore {
             return Ok(0);
         }
         self.db_connection
-            .execute_write(move |pool| async move {
-                let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
-                let mut retired = 0;
-                for deletion in &deletions {
-                    retired += sqlx::query(
-                        "UPDATE recovery_outbox SET deleted_at = ?, deletion_json = ?,
-                                deletion_published_at = ?, attempts = 0, accepted_relays = '[]',
-                                next_attempt_at = ?, published_at = COALESCE(published_at, ?),
-                                last_error = NULL
-                         WHERE d_tag = ? AND content_sha256 = ? AND created_at = ?
-                           AND settled_at IS NOT NULL",
-                    )
-                    .bind(deletion.deleted_at)
-                    .bind(&deletion.deletion_json)
-                    .bind(published_at)
-                    .bind(now)
-                    .bind(now)
-                    .bind(&deletion.d_tag)
-                    .bind(&deletion.content_sha256)
-                    .bind(deletion.created_at)
-                    .execute(&mut *tx)
-                    .await?
-                    .rows_affected();
-                }
-                tx.commit().await?;
-                Ok(retired)
+            .execute_write(move |conn| {
+                Box::pin(async move {
+                    let mut retired = 0;
+                    for deletion in &deletions {
+                        retired += sqlx::query(
+                            "UPDATE recovery_outbox SET deleted_at = ?, deletion_json = ?,
+                                    deletion_published_at = ?, attempts = 0, accepted_relays = '[]',
+                                    next_attempt_at = ?, published_at = COALESCE(published_at, ?),
+                                    last_error = NULL
+                             WHERE d_tag = ? AND content_sha256 = ? AND created_at = ?
+                               AND settled_at IS NOT NULL",
+                        )
+                        .bind(deletion.deleted_at)
+                        .bind(&deletion.deletion_json)
+                        .bind(published_at)
+                        .bind(now)
+                        .bind(now)
+                        .bind(&deletion.d_tag)
+                        .bind(&deletion.content_sha256)
+                        .bind(deletion.created_at)
+                        .execute(&mut *conn)
+                        .await?
+                        .rows_affected();
+                    }
+                    Ok(retired)
+                })
             })
             .await
     }

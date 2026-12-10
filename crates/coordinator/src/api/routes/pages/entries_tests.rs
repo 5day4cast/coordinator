@@ -57,47 +57,49 @@ async fn get(
 async fn entries(coordinator: &Coordinator, competition: Uuid, pubkey: &str, count: usize) {
     let (event, pubkey) = (competition.to_string(), pubkey.to_owned());
     coordinator.databases[0]
-        .execute_write(move |pool| async move {
-            for index in 0..count {
-                let (entry, ticket) = (Uuid::now_v7().to_string(), Uuid::now_v7().to_string());
-                sqlx::query(
-                    "INSERT INTO tickets (id, event_id, encrypted_preimage, hash, reserved_at,
-                         paid_at, settled_at, network_fee_sats)
-                     VALUES (?, ?, 'preimage', ?, datetime('now'), datetime('now'),
-                         datetime('now'), 40)",
-                )
-                .bind(&ticket)
-                .bind(&event)
-                .bind(format!("hash-{ticket}"))
-                .execute(&pool)
-                .await?;
-                sqlx::query(
-                    "INSERT INTO entries (id, event_id, ticket_id, pubkey, ephemeral_pubkey,
-                         payout_hash, entry_submission)
-                     VALUES (?, ?, ?, ?, ?, ?, '{}')",
-                )
-                .bind(&entry)
-                .bind(&event)
-                .bind(&ticket)
-                .bind(&pubkey)
-                .bind(format!("pubkey-{entry}"))
-                .bind(format!("hash-{entry}"))
-                .execute(&pool)
-                .await?;
-                if index % 2 == 0 {
+        .execute_write(move |conn| {
+            Box::pin(async move {
+                for index in 0..count {
+                    let (entry, ticket) = (Uuid::now_v7().to_string(), Uuid::now_v7().to_string());
                     sqlx::query(
-                        "INSERT INTO payouts (id, entry_id, payout_payment_request,
-                             payout_amount_sats, initiated_at, succeed_at)
-                         VALUES (?, ?, 'lnbc1', 9000, '2026-09-03T10:00:00Z',
-                             '2026-09-03T10:00:05Z')",
+                        "INSERT INTO tickets (id, event_id, encrypted_preimage, hash, reserved_at,
+                             paid_at, settled_at, network_fee_sats)
+                         VALUES (?, ?, 'preimage', ?, datetime('now'), datetime('now'),
+                             datetime('now'), 40)",
                     )
-                    .bind(Uuid::now_v7().to_string())
-                    .bind(&entry)
-                    .execute(&pool)
+                    .bind(&ticket)
+                    .bind(&event)
+                    .bind(format!("hash-{ticket}"))
+                    .execute(&mut *conn)
                     .await?;
+                    sqlx::query(
+                        "INSERT INTO entries (id, event_id, ticket_id, pubkey, ephemeral_pubkey,
+                             payout_hash, entry_submission)
+                         VALUES (?, ?, ?, ?, ?, ?, '{}')",
+                    )
+                    .bind(&entry)
+                    .bind(&event)
+                    .bind(&ticket)
+                    .bind(&pubkey)
+                    .bind(format!("pubkey-{entry}"))
+                    .bind(format!("hash-{entry}"))
+                    .execute(&mut *conn)
+                    .await?;
+                    if index % 2 == 0 {
+                        sqlx::query(
+                            "INSERT INTO payouts (id, entry_id, payout_payment_request,
+                                 payout_amount_sats, initiated_at, succeed_at)
+                             VALUES (?, ?, 'lnbc1', 9000, '2026-09-03T10:00:00Z',
+                                 '2026-09-03T10:00:05Z')",
+                        )
+                        .bind(Uuid::now_v7().to_string())
+                        .bind(&entry)
+                        .execute(&mut *conn)
+                        .await?;
+                    }
                 }
-            }
-            Ok(())
+                Ok(())
+            })
         })
         .await
         .unwrap();
@@ -261,18 +263,20 @@ async fn only_the_owner_sees_their_escrow_and_everyone_the_contract_funding() {
     let vtxo = format!("{vtxo_txid}:0");
     let (pubkey, outpoint) = (owner.public_key().to_hex(), vtxo.clone());
     coordinator.databases[0]
-        .execute_write(move |pool| async move {
-            sqlx::query(
-                "INSERT INTO ticket_ark_escrows (ticket_id, ticket_hash, escrow_tap_tree,
-                     escrow_address, vtxo_outpoint, vtxo_sats, funded_at)
-                 SELECT t.id, t.hash, '', 'tark1escrow', ?, 6340, 1756720800
-                 FROM tickets t JOIN entries e ON e.ticket_id = t.id WHERE e.pubkey = ?",
-            )
-            .bind(outpoint)
-            .bind(pubkey)
-            .execute(&pool)
-            .await?;
-            Ok(())
+        .execute_write(move |conn| {
+            Box::pin(async move {
+                sqlx::query(
+                    "INSERT INTO ticket_ark_escrows (ticket_id, ticket_hash, escrow_tap_tree,
+                         escrow_address, vtxo_outpoint, vtxo_sats, funded_at)
+                     SELECT t.id, t.hash, '', 'tark1escrow', ?, 6340, 1756720800
+                     FROM tickets t JOIN entries e ON e.ticket_id = t.id WHERE e.pubkey = ?",
+                )
+                .bind(outpoint)
+                .bind(pubkey)
+                .execute(&mut *conn)
+                .await?;
+                Ok(())
+            })
         })
         .await
         .unwrap();
@@ -334,17 +338,19 @@ async fn only_the_owner_sees_their_escrow_and_everyone_the_contract_funding() {
         serde_json::to_string(&commitment).unwrap(),
     );
     coordinator.databases[0]
-        .execute_write(move |pool| async move {
-            sqlx::query(
-                "UPDATE competitions SET funding_outpoint = ?, funding_transaction = ?,
-                     funding_broadcasted_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now') WHERE id = ?",
-            )
-            .bind(outpoint)
-            .bind(transaction)
-            .bind(event)
-            .execute(&pool)
-            .await?;
-            Ok(())
+        .execute_write(move |conn| {
+            Box::pin(async move {
+                sqlx::query(
+                    "UPDATE competitions SET funding_outpoint = ?, funding_transaction = ?,
+                         funding_broadcasted_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now') WHERE id = ?",
+                )
+                .bind(outpoint)
+                .bind(transaction)
+                .bind(event)
+                .execute(&mut *conn)
+                .await?;
+                Ok(())
+            })
         })
         .await
         .unwrap();

@@ -16,12 +16,12 @@ pub(super) fn entry_write_error(error: DatabaseWriteError, ticket_has_entry: boo
         // A concurrent retry can pass the earlier unused-ticket check. Only
         // classify a uniqueness failure as that retry after confirming the
         // ticket was consumed; other storage failures remain server errors.
-        DatabaseWriteError::Sqlx(sqlx::Error::Database(error))
+        DatabaseWriteError::Database(sqlx::Error::Database(error))
             if ticket_has_entry && error.is_unique_violation() =>
         {
             Error::BadRequest("Ticket has already been used".into())
         }
-        DatabaseWriteError::Sqlx(sqlx::Error::RowNotFound) => Error::BadRequest(
+        DatabaseWriteError::Database(sqlx::Error::RowNotFound) => Error::BadRequest(
             "Failed to claim ticket - may have expired or been claimed by another entry".into(),
         ),
         error => Error::from(error),
@@ -98,43 +98,52 @@ impl CompetitionStore {
         competition: &Competition,
         lease: &Lease,
     ) -> Result<bool, DatabaseWriteError> {
-        let id = competition.id.to_string();
-        let capacity = competition.event_submission.total_allowed_entries as i64;
-        let deadline = competition.event_submission.start_observation_date;
-        let lease = lease.clone();
-        self.db_connection
-            .execute_write(move |pool| async move {
-                let now = OffsetDateTime::now_utc();
-                if now < deadline {
-                    return Ok(false);
-                }
-                let cancelled_at = now.format(&Rfc3339)
-                    .map_err(|error| sqlx::Error::Encode(Box::new(error)))?;
-                let changed = sqlx::query(
-                    "UPDATE competitions SET cancelled_at = ?
-                     WHERE id = ? AND kind != 'queued'
-                       AND cancelled_at IS NULL AND failed_at IS NULL AND completed_at IS NULL
-                       AND escrow_funds_confirmed_at IS NULL AND event_created_at IS NULL
-                       AND entries_submitted_at IS NULL AND contract_parameters IS NULL
-                       AND keymeld_keygen_completed_at IS NULL AND signed_at IS NULL
-                       AND funding_broadcasted_at IS NULL AND funding_confirmed_at IS NULL
-                       AND funding_settled_at IS NULL AND awaiting_attestation_at IS NULL
-                       AND attestation IS NULL AND expiry_broadcasted_at IS NULL
-                       AND outcome_broadcasted_at IS NULL AND delta_broadcasted_at IS NULL
-                       AND (SELECT count(*) FROM entries WHERE event_id = competitions.id) < ?
-                       AND EXISTS (SELECT 1 FROM leases WHERE resource = ? AND holder = ? AND token = ?)",
-                )
-                .bind(cancelled_at)
-                .bind(id)
-                .bind(capacity)
-                .bind(lease.resource)
-                .bind(lease.holder)
-                .bind(lease.token)
-                .execute(&pool)
-                .await?
-                .rows_affected();
-                Ok(changed == 1)
-            })
-            .await
+        self.cancel_unfilled_at_deadline_owned(
+            competition.id.to_string(),
+            competition.event_submission.total_allowed_entries as i64,
+            competition.event_submission.start_observation_date,
+            lease.clone(),
+        )
+        .await
+    }
+
+    #[sole_writer::write(db = self.db_connection, conn, now)]
+    async fn cancel_unfilled_at_deadline_owned(
+        &self,
+        id: String,
+        capacity: i64,
+        deadline: OffsetDateTime,
+        lease: Lease,
+    ) -> Result<bool, DatabaseWriteError> {
+        if now < deadline {
+            return Ok(false);
+        }
+        let cancelled_at = now
+            .format(&Rfc3339)
+            .map_err(|error| sqlx::Error::Encode(Box::new(error)))?;
+        let changed = sqlx::query(
+            "UPDATE competitions SET cancelled_at = ?
+             WHERE id = ? AND kind != 'queued'
+               AND cancelled_at IS NULL AND failed_at IS NULL AND completed_at IS NULL
+               AND escrow_funds_confirmed_at IS NULL AND event_created_at IS NULL
+               AND entries_submitted_at IS NULL AND contract_parameters IS NULL
+               AND keymeld_keygen_completed_at IS NULL AND signed_at IS NULL
+               AND funding_broadcasted_at IS NULL AND funding_confirmed_at IS NULL
+               AND funding_settled_at IS NULL AND awaiting_attestation_at IS NULL
+               AND attestation IS NULL AND expiry_broadcasted_at IS NULL
+               AND outcome_broadcasted_at IS NULL AND delta_broadcasted_at IS NULL
+               AND (SELECT count(*) FROM entries WHERE event_id = competitions.id) < ?
+               AND EXISTS (SELECT 1 FROM leases WHERE resource = ? AND holder = ? AND token = ?)",
+        )
+        .bind(cancelled_at)
+        .bind(id)
+        .bind(capacity)
+        .bind(lease.resource)
+        .bind(lease.holder)
+        .bind(lease.token)
+        .execute(&mut *conn)
+        .await?
+        .rows_affected();
+        Ok(changed == 1)
     }
 }

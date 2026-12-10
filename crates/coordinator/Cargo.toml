@@ -58,6 +58,7 @@ toml.workspace = true
 
 # Database
 sqlx.workspace = true
+sole-writer.workspace = true
 # Not used directly: sets the bundled SQLite version (see the workspace manifest).
 libsqlite3-sys.workspace = true
 

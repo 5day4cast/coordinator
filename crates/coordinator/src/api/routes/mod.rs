@@ -14,7 +14,7 @@ use std::borrow::Borrow;
 use crate::{
     api::extractors::AuthError,
     domain::{Error, PowRejection},
-    infra::db::DatabaseWriteError,
+    infra::db::{is_sqlite_busy, DatabaseWriteError},
 };
 
 pub use coordinator::*;
@@ -86,21 +86,32 @@ impl IntoResponse for Error {
             Error::DatabaseWrite(error) => {
                 log::error!("Database write failed: {error}");
                 match error {
-                    DatabaseWriteError::QueueFull | DatabaseWriteError::ChannelClosed => (
+                    DatabaseWriteError::Unavailable => (
                         StatusCode::SERVICE_UNAVAILABLE,
                         String::from("database write was not accepted"),
                     ),
-                    DatabaseWriteError::ResultChannelClosed => (
+                    DatabaseWriteError::Database(sqlx_error) if is_sqlite_busy(sqlx_error) => (
+                        StatusCode::SERVICE_UNAVAILABLE,
+                        String::from("database is busy; please retry shortly"),
+                    ),
+                    DatabaseWriteError::OutcomeUnknown => (
                         StatusCode::INTERNAL_SERVER_ERROR,
                         String::from(
                             "database write outcome is unknown; do not retry automatically",
                         ),
                     ),
-                    DatabaseWriteError::Sqlx(_) => (
+                    DatabaseWriteError::Database(_) | DatabaseWriteError::Invariant(_) => (
                         StatusCode::INTERNAL_SERVER_ERROR,
                         String::from("internal server error"),
                     ),
                 }
+            }
+            Error::DbError(sqlx_error) if is_sqlite_busy(sqlx_error) => {
+                log::warn!("Database read busy: {sqlx_error}");
+                (
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    String::from("database is busy; please retry shortly"),
+                )
             }
             _ => (
                 StatusCode::INTERNAL_SERVER_ERROR,
@@ -213,31 +224,82 @@ mod tests {
         );
     }
 
+    #[derive(Debug)]
+    struct FakeBusyDbError;
+
+    impl std::fmt::Display for FakeBusyDbError {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("database is locked (private path detail)")
+        }
+    }
+
+    impl std::error::Error for FakeBusyDbError {}
+
+    impl sqlx::error::DatabaseError for FakeBusyDbError {
+        fn message(&self) -> &str {
+            "database is locked"
+        }
+
+        fn code(&self) -> Option<std::borrow::Cow<'_, str>> {
+            Some(std::borrow::Cow::Borrowed("5"))
+        }
+
+        fn as_error(&self) -> &(dyn std::error::Error + Send + Sync + 'static) {
+            self
+        }
+
+        fn as_error_mut(&mut self) -> &mut (dyn std::error::Error + Send + Sync + 'static) {
+            self
+        }
+
+        fn into_error(self: Box<Self>) -> Box<dyn std::error::Error + Send + Sync + 'static> {
+            self
+        }
+
+        fn kind(&self) -> sqlx::error::ErrorKind {
+            sqlx::error::ErrorKind::Other
+        }
+    }
+
     #[tokio::test]
     async fn write_failures_distinguish_rejection_from_unknown_outcome() {
         for (error, status, message) in [
             (
-                DatabaseWriteError::QueueFull,
+                Error::DatabaseWrite(DatabaseWriteError::Unavailable),
                 StatusCode::SERVICE_UNAVAILABLE,
                 "database write was not accepted",
             ),
             (
-                DatabaseWriteError::ChannelClosed,
+                Error::DatabaseWrite(DatabaseWriteError::Database(sqlx::Error::Database(
+                    Box::new(FakeBusyDbError),
+                ))),
                 StatusCode::SERVICE_UNAVAILABLE,
-                "database write was not accepted",
+                "database is busy; please retry shortly",
             ),
             (
-                DatabaseWriteError::ResultChannelClosed,
+                Error::DbError(sqlx::Error::Database(Box::new(FakeBusyDbError))),
+                StatusCode::SERVICE_UNAVAILABLE,
+                "database is busy; please retry shortly",
+            ),
+            (
+                Error::DatabaseWrite(DatabaseWriteError::OutcomeUnknown),
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "database write outcome is unknown; do not retry automatically",
             ),
             (
-                DatabaseWriteError::Sqlx(sqlx::Error::Protocol("private database detail".into())),
+                Error::DatabaseWrite(DatabaseWriteError::Database(sqlx::Error::Protocol(
+                    "private database detail".into(),
+                ))),
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "internal server error",
+            ),
+            (
+                Error::DatabaseWrite(DatabaseWriteError::Invariant("internal invariant")),
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "internal server error",
             ),
         ] {
-            let response = Error::DatabaseWrite(error).into_response();
+            let response = error.into_response();
             assert_eq!(response.status(), status);
             let body = to_bytes(response.into_body(), 1024).await.unwrap();
             let body: serde_json::Value = serde_json::from_slice(&body).unwrap();

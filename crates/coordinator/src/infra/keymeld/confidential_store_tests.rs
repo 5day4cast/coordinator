@@ -254,16 +254,18 @@ async fn row(db: &DBConnection, session: &SessionId) -> (i64, String) {
 }
 async fn replace(db: &DBConnection, session: &SessionId, version: i64, ciphertext: String) {
     let id = session.to_string();
-    db.execute_write(move |pool| async move {
-        sqlx::query(
-            "UPDATE keymeld_protocol_state SET version=?,encrypted_state=? WHERE session_id=?",
-        )
-        .bind(version)
-        .bind(ciphertext)
-        .bind(id)
-        .execute(&pool)
-        .await
-        .map(|_| ())
+    db.execute_write(move |conn| {
+        Box::pin(async move {
+            sqlx::query(
+                "UPDATE keymeld_protocol_state SET version=?,encrypted_state=? WHERE session_id=?",
+            )
+            .bind(version)
+            .bind(ciphertext)
+            .bind(id)
+            .execute(&mut *conn)
+            .await
+            .map(|_| ())
+        })
     })
     .await
     .unwrap();
@@ -304,13 +306,15 @@ async fn checkpoint_rejects_wrong_key_session_version_schema_and_ciphertext() {
     let foreign = SessionId::new_v7();
     let source = session.to_string();
     let target = foreign.to_string();
-    db.execute_write(move |pool| async move {
-        sqlx::query("UPDATE keymeld_protocol_state SET session_id=? WHERE session_id=?")
-            .bind(target)
-            .bind(source)
-            .execute(&pool)
-            .await
-            .map(|_| ())
+    db.execute_write(move |conn| {
+        Box::pin(async move {
+            sqlx::query("UPDATE keymeld_protocol_state SET session_id=? WHERE session_id=?")
+                .bind(target)
+                .bind(source)
+                .execute(&mut *conn)
+                .await
+                .map(|_| ())
+        })
     })
     .await
     .unwrap();
@@ -622,13 +626,15 @@ async fn partitioned_checkpoints_reuse_ciphertext_and_fail_closed_on_missing_par
         .is_err());
     let id = session.to_string();
     let digest = after[0].0.clone();
-    db.execute_write(move |pool| async move {
-        sqlx::query("DELETE FROM keymeld_protocol_parts WHERE session_id=? AND digest=?")
-            .bind(id)
-            .bind(digest)
-            .execute(&pool)
-            .await
-            .map(|_| ())
+    db.execute_write(move |conn| {
+        Box::pin(async move {
+            sqlx::query("DELETE FROM keymeld_protocol_parts WHERE session_id=? AND digest=?")
+                .bind(id)
+                .bind(digest)
+                .execute(&mut *conn)
+                .await
+                .map(|_| ())
+        })
     })
     .await
     .unwrap();
@@ -906,9 +912,9 @@ async fn failed_part_insert_leaves_the_writer_for_the_retry(format: CheckpointFo
     .await;
     writer.save(&original.journal).await.unwrap();
     let before = row(&db, &session).await;
-    db.execute_write(|pool| async move {
-        sqlx::query("CREATE TRIGGER fail_checkpoint_insert BEFORE INSERT ON keymeld_protocol_parts BEGIN SELECT RAISE(ABORT, 'injected checkpoint write failure'); END").execute(&pool).await.map(|_| ())
-    }).await.unwrap();
+    db.execute_write(|conn| Box::pin(async move {
+        sqlx::query("CREATE TRIGGER fail_checkpoint_insert BEFORE INSERT ON keymeld_protocol_parts BEGIN SELECT RAISE(ABORT, 'injected checkpoint write failure'); END").execute(&mut *conn).await.map(|_| ())
+    })).await.unwrap();
     let changed = large_journal(5, 64 * 1024);
     assert!(writer.save(&changed).await.is_err());
     assert_eq!(writer.current.lock().await.0, 1);
@@ -922,11 +928,13 @@ async fn failed_part_insert_leaves_the_writer_for_the_retry(format: CheckpointFo
         serde_json::to_value(restored.journal).unwrap(),
         serde_json::to_value(&original.journal).unwrap()
     );
-    db.execute_write(|pool| async move {
-        sqlx::query("DROP TRIGGER fail_checkpoint_insert")
-            .execute(&pool)
-            .await
-            .map(|_| ())
+    db.execute_write(|conn| {
+        Box::pin(async move {
+            sqlx::query("DROP TRIGGER fail_checkpoint_insert")
+                .execute(&mut *conn)
+                .await
+                .map(|_| ())
+        })
     })
     .await
     .unwrap();
@@ -1044,9 +1052,9 @@ async fn part_rows(db: &DBConnection, session: &SessionId) -> Vec<(Vec<u8>, Vec<
 }
 
 async fn run(db: &DBConnection, statement: &'static str) {
-    db.execute_write(
-        move |pool| async move { sqlx::query(statement).execute(&pool).await.map(|_| ()) },
-    )
+    db.execute_write(move |conn| {
+        Box::pin(async move { sqlx::query(statement).execute(&mut *conn).await.map(|_| ()) })
+    })
     .await
     .unwrap();
 }
@@ -1406,13 +1414,15 @@ async fn metadata_reads_match_legacy_and_parts_without_loading_the_journal() {
     selected.digests(&mut needed);
     let excluded = *all.difference(&needed).next().expect("journal-only part");
     let id = session.to_string();
-    db.execute_write(move |pool| async move {
-        sqlx::query("DELETE FROM keymeld_protocol_parts WHERE session_id=? AND digest=?")
-            .bind(id)
-            .bind(excluded.to_vec())
-            .execute(&pool)
-            .await
-            .map(|_| ())
+    db.execute_write(move |conn| {
+        Box::pin(async move {
+            sqlx::query("DELETE FROM keymeld_protocol_parts WHERE session_id=? AND digest=?")
+                .bind(id)
+                .bind(excluded.to_vec())
+                .execute(&mut *conn)
+                .await
+                .map(|_| ())
+        })
     })
     .await
     .unwrap();
@@ -1422,13 +1432,17 @@ async fn metadata_reads_match_legacy_and_parts_without_loading_the_journal() {
     assert!(load(&db, &key, &session).await.is_err());
     let required = *needed.first().unwrap();
     let id = session.to_string();
-    db.execute_write(move |pool| async move {
-        sqlx::query("UPDATE keymeld_protocol_parts SET body=x'00' WHERE session_id=? AND digest=?")
+    db.execute_write(move |conn| {
+        Box::pin(async move {
+            sqlx::query(
+                "UPDATE keymeld_protocol_parts SET body=x'00' WHERE session_id=? AND digest=?",
+            )
             .bind(id)
             .bind(required.to_vec())
-            .execute(&pool)
+            .execute(&mut *conn)
             .await
             .map(|_| ())
+        })
     })
     .await
     .unwrap();
@@ -1732,7 +1746,7 @@ async fn tree_loads_fail_closed_on_a_missing_altered_or_misread_node() {
     let set_body = |digest: [u8; 32], body: Option<Vec<u8>>| {
         let (db, id) = (db.clone(), session.to_string());
         async move {
-            db.execute_write(move |pool| async move {
+            db.execute_write(move |conn| Box::pin(async move {
                 match body {
                     Some(body) => sqlx::query(
                         "INSERT INTO keymeld_protocol_parts(session_id, digest, body) VALUES (?, ?, ?) \
@@ -1741,7 +1755,7 @@ async fn tree_loads_fail_closed_on_a_missing_altered_or_misread_node() {
                     .bind(id)
                     .bind(digest.to_vec())
                     .bind(body)
-                    .execute(&pool)
+                    .execute(&mut *conn)
                     .await
                     .map(|_| ()),
                     None => sqlx::query(
@@ -1749,11 +1763,11 @@ async fn tree_loads_fail_closed_on_a_missing_altered_or_misread_node() {
                     )
                     .bind(id)
                     .bind(digest.to_vec())
-                    .execute(&pool)
+                    .execute(&mut *conn)
                     .await
                     .map(|_| ()),
                 }
-            })
+            }))
             .await
             .unwrap()
         }
@@ -1781,13 +1795,15 @@ async fn tree_loads_fail_closed_on_a_missing_altered_or_misread_node() {
     let set_format = |format: i64| {
         let (db, id) = (db.clone(), session.to_string());
         async move {
-            db.execute_write(move |pool| async move {
-                sqlx::query("UPDATE keymeld_protocol_state SET format = ? WHERE session_id = ?")
-                    .bind(format)
-                    .bind(id)
-                    .execute(&pool)
-                    .await
-                    .map(|_| ())
+            db.execute_write(move |conn| {
+                Box::pin(async move {
+                    sqlx::query("UPDATE keymeld_protocol_state SET format = ? WHERE session_id = ?")
+                        .bind(format)
+                        .bind(id)
+                        .execute(&mut *conn)
+                        .await
+                        .map(|_| ())
+                })
             })
             .await
             .unwrap()
@@ -1899,16 +1915,19 @@ async fn tree_writers_resumed_from_one_version_cannot_both_commit() {
     db.close().await.unwrap();
 }
 
-/// `PRAGMA wal_checkpoint` on the write connection: (busy, frames in the log, frames copied).
+/// `PRAGMA wal_checkpoint` outside a write transaction: (busy, frames in the log, frames copied).
 async fn wal_checkpoint(db: &DBConnection, mode: &'static str) -> (i64, i64, i64) {
-    db.execute_write(move |pool| async move {
-        let statement = format!("PRAGMA wal_checkpoint({mode})");
-        sqlx::query_as::<_, (i64, i64, i64)>(sqlx::AssertSqlSafe(statement))
-            .fetch_one(&pool)
-            .await
-    })
-    .await
-    .unwrap()
+    use sqlx::{Connection as _, SqliteConnection};
+    let mut conn = SqliteConnection::connect(&format!("sqlite:{}", db.database_path))
+        .await
+        .unwrap();
+    let statement = format!("PRAGMA wal_checkpoint({mode})");
+    let row = sqlx::query_as::<_, (i64, i64, i64)>(sqlx::AssertSqlSafe(statement))
+        .fetch_one(&mut conn)
+        .await
+        .unwrap();
+    conn.close().await.unwrap();
+    row
 }
 
 /// Empty the write-ahead log, so the next write's pages are all it holds.
@@ -2076,17 +2095,19 @@ async fn kickoff_session(
 /// A refund invoice authorization stored for `session`, as a refund stores one per player.
 async fn authorize_refund(db: &DBConnection, session: &SessionId, user: &str) {
     let (session, user) = (session.to_string(), user.to_owned());
-    db.execute_write(move |pool| async move {
-        sqlx::query(
-            "INSERT INTO refund_invoice_authorizations
+    db.execute_write(move |conn| {
+        Box::pin(async move {
+            sqlx::query(
+                "INSERT INTO refund_invoice_authorizations
                  (keygen_session_id, user_id, invoice, authorization)
              VALUES (?, ?, 'lnbcrt1refund', 'authenticated receipt')",
-        )
-        .bind(session)
-        .bind(user)
-        .execute(&pool)
-        .await
-        .map(|_| ())
+            )
+            .bind(session)
+            .bind(user)
+            .execute(&mut *conn)
+            .await
+            .map(|_| ())
+        })
     })
     .await
     .unwrap();
@@ -2209,16 +2230,18 @@ async fn a_deletion_stopped_part_way_fails_closed_until_the_next_one_finishes_it
         let session = kickoff_session(&db, &key, Layout::from(format), 50).await;
         let stored = part_rows(&db, &session).await.len() as u64;
         let id = session.to_string();
-        db.execute_write(move |pool| async move {
-            sqlx::query(
-                "DELETE FROM keymeld_protocol_parts WHERE session_id = ? AND digest IN (
+        db.execute_write(move |conn| {
+            Box::pin(async move {
+                sqlx::query(
+                    "DELETE FROM keymeld_protocol_parts WHERE session_id = ? AND digest IN (
                      SELECT digest FROM keymeld_protocol_parts WHERE session_id = ? LIMIT 16)",
-            )
-            .bind(&id)
-            .bind(&id)
-            .execute(&pool)
-            .await
-            .map(|_| ())
+                )
+                .bind(&id)
+                .bind(&id)
+                .execute(&mut *conn)
+                .await
+                .map(|_| ())
+            })
         })
         .await
         .unwrap();

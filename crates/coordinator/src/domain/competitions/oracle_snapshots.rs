@@ -241,178 +241,178 @@ impl CompetitionStore {
         let is_final = event.is_final();
 
         self.db_connection
-            .execute_write(move |pool| async move {
-                let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
-                let id_str = event_id.to_string();
+            .execute_write(move |conn| {
+                Box::pin(async move {
+                    let id_str = event_id.to_string();
 
-                let existing_row = sqlx::query(
-                    "SELECT event_id, signing_date, readings_json, lines_json, scores_json,
-                            entry_count, attested, finalized_at, first_blocked_at, last_blocked_at,
-                            last_block_code, last_block_message, last_block_checked_at,
-                            block_count, incomplete_pairs_json, readings_revised_count,
-                            revisions_json, updated_at
-                     FROM competition_oracle_snapshots
-                     WHERE event_id = ?",
-                )
-                .bind(&id_str)
-                .fetch_optional(&mut *tx)
-                .await?;
+                    let existing_row = sqlx::query(
+                        "SELECT event_id, signing_date, readings_json, lines_json, scores_json,
+                                entry_count, attested, finalized_at, first_blocked_at, last_blocked_at,
+                                last_block_code, last_block_message, last_block_checked_at,
+                                block_count, incomplete_pairs_json, readings_revised_count,
+                                revisions_json, updated_at
+                         FROM competition_oracle_snapshots
+                         WHERE event_id = ?",
+                    )
+                    .bind(&id_str)
+                    .fetch_optional(&mut *conn)
+                    .await?;
 
-                let existing = existing_row
-                    .as_ref()
-                    .map(parse_snapshot_row)
-                    .transpose()?;
+                    let existing = existing_row
+                        .as_ref()
+                        .map(parse_snapshot_row)
+                        .transpose()?;
 
-                if existing.as_ref().is_some_and(|s| s.finalized_at.is_some()) {
-                    tx.commit().await?;
-                    return Ok(false);
-                }
+                    if existing.as_ref().is_some_and(|s| s.finalized_at.is_some()) {
+                        return Ok(false);
+                    }
 
-                // Skip writing if competition row doesn't exist (e.g. deleted unpaid test game).
-                let exists: bool =
-                    sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM competitions WHERE id = ?)")
-                        .bind(&id_str)
-                        .fetch_one(&mut *tx)
-                        .await?;
-                if !exists {
-                    tx.commit().await?;
-                    return Ok(false);
-                }
+                    // Skip writing if competition row doesn't exist (e.g. deleted unpaid test game).
+                    let exists: bool =
+                        sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM competitions WHERE id = ?)")
+                            .bind(&id_str)
+                            .fetch_one(&mut *conn)
+                            .await?;
+                    if !exists {
+                        return Ok(false);
+                    }
 
-                let mut first_blocked_at = existing
-                    .as_ref()
-                    .and_then(|s| s.first_blocked_at.map(OffsetDateTime::unix_timestamp));
-                let mut last_blocked_at = existing
-                    .as_ref()
-                    .and_then(|s| s.last_blocked_at.map(OffsetDateTime::unix_timestamp));
-                let mut last_block_code = existing
-                    .as_ref()
-                    .and_then(|s| s.last_block_code.clone());
-                let mut last_block_message = existing
-                    .as_ref()
-                    .and_then(|s| s.last_block_message.clone());
-                let mut last_block_checked_at = existing
-                    .as_ref()
-                    .and_then(|s| s.last_block_checked_at.clone());
-                let mut block_count = existing.as_ref().map_or(0, |s| s.block_count);
-                let mut incomplete_pairs = existing
-                    .as_ref()
-                    .map(|s| s.incomplete_pairs.clone())
-                    .unwrap_or_default();
-                let mut readings_revised_count =
-                    existing.as_ref().map_or(0, |s| s.readings_revised_count);
-                let mut revisions = existing
-                    .as_ref()
-                    .map(|s| s.revisions.clone())
-                    .unwrap_or_default();
+                    let mut first_blocked_at = existing
+                        .as_ref()
+                        .and_then(|s| s.first_blocked_at.map(OffsetDateTime::unix_timestamp));
+                    let mut last_blocked_at = existing
+                        .as_ref()
+                        .and_then(|s| s.last_blocked_at.map(OffsetDateTime::unix_timestamp));
+                    let mut last_block_code = existing
+                        .as_ref()
+                        .and_then(|s| s.last_block_code.clone());
+                    let mut last_block_message = existing
+                        .as_ref()
+                        .and_then(|s| s.last_block_message.clone());
+                    let mut last_block_checked_at = existing
+                        .as_ref()
+                        .and_then(|s| s.last_block_checked_at.clone());
+                    let mut block_count = existing.as_ref().map_or(0, |s| s.block_count);
+                    let mut incomplete_pairs = existing
+                        .as_ref()
+                        .map(|s| s.incomplete_pairs.clone())
+                        .unwrap_or_default();
+                    let mut readings_revised_count =
+                        existing.as_ref().map_or(0, |s| s.readings_revised_count);
+                    let mut revisions = existing
+                        .as_ref()
+                        .map(|s| s.revisions.clone())
+                        .unwrap_or_default();
 
-                // Detect post-window reading revisions only when comparing against a previous
-                // snapshot that was also recorded after the observation window closed.
-                if let Some(prev) = &existing {
-                    if now_ts >= end_ts && prev.updated_at.unix_timestamp() >= end_ts {
-                        let new_diffs = diff_readings(&prev.readings, &event.readings, now_ts);
-                        if !new_diffs.is_empty() {
-                            readings_revised_count =
-                                readings_revised_count.saturating_add(new_diffs.len() as u64);
-                            for diff in new_diffs {
-                                if revisions.len() < MAX_REVISIONS_PER_EVENT {
-                                    revisions.push(diff);
+                    // Detect post-window reading revisions only when comparing against a previous
+                    // snapshot that was also recorded after the observation window closed.
+                    if let Some(prev) = &existing {
+                        if now_ts >= end_ts && prev.updated_at.unix_timestamp() >= end_ts {
+                            let new_diffs = diff_readings(&prev.readings, &event.readings, now_ts);
+                            if !new_diffs.is_empty() {
+                                readings_revised_count =
+                                    readings_revised_count.saturating_add(new_diffs.len() as u64);
+                                for diff in new_diffs {
+                                    if revisions.len() < MAX_REVISIONS_PER_EVENT {
+                                        revisions.push(diff);
+                                    }
                                 }
                             }
                         }
                     }
-                }
 
-                if let Some(block) = &event.settlement_block {
-                    let code = block.code().to_owned();
-                    let is_new_check = block_count == 0
-                        || last_block_code.as_deref() != Some(code.as_str())
-                        || last_block_checked_at != block.checked_at;
-                    if first_blocked_at.is_none() {
-                        first_blocked_at = Some(now_ts);
+                    if let Some(block) = &event.settlement_block {
+                        let code = block.code().to_owned();
+                        let is_new_check = block_count == 0
+                            || last_block_code.as_deref() != Some(code.as_str())
+                            || last_block_checked_at != block.checked_at;
+                        if first_blocked_at.is_none() {
+                            first_blocked_at = Some(now_ts);
+                        }
+                        last_blocked_at = Some(now_ts);
+                        if is_new_check {
+                            block_count = block_count.saturating_add(1);
+                        }
+                        last_block_code = Some(code);
+                        last_block_message = (!block.message.is_empty()).then(|| block.message.clone());
+                        last_block_checked_at = block.checked_at.clone();
+                        merge_incomplete_pairs(
+                            &mut incomplete_pairs,
+                            collect_incomplete_pairs(&locations, &metrics, &event),
+                        );
+                    } else if !is_final && now_ts >= signing_ts && !event.readings.is_empty() {
+                        merge_incomplete_pairs(
+                            &mut incomplete_pairs,
+                            collect_incomplete_pairs(&locations, &metrics, &event),
+                        );
                     }
-                    last_blocked_at = Some(now_ts);
-                    if is_new_check {
-                        block_count = block_count.saturating_add(1);
-                    }
-                    last_block_code = Some(code);
-                    last_block_message = (!block.message.is_empty()).then(|| block.message.clone());
-                    last_block_checked_at = block.checked_at.clone();
-                    merge_incomplete_pairs(
-                        &mut incomplete_pairs,
-                        collect_incomplete_pairs(&locations, &metrics, &event),
-                    );
-                } else if !is_final && now_ts >= signing_ts && !event.readings.is_empty() {
-                    merge_incomplete_pairs(
-                        &mut incomplete_pairs,
-                        collect_incomplete_pairs(&locations, &metrics, &event),
-                    );
-                }
 
-                let readings_json = serde_json::to_string(&event.readings).unwrap_or_else(|_| "[]".into());
-                let lines_json = serde_json::to_string(&event.lines).unwrap_or_else(|_| "[]".into());
-                let scores_string_map: BTreeMap<String, u64> = event
-                    .scores
-                    .iter()
-                    .map(|(k, v)| (k.to_string(), *v))
-                    .collect();
-                let scores_json =
-                    serde_json::to_string(&scores_string_map).unwrap_or_else(|_| "{}".into());
-                let incomplete_json =
-                    serde_json::to_string(&incomplete_pairs).unwrap_or_else(|_| "[]".into());
-                let revisions_json =
-                    serde_json::to_string(&revisions).unwrap_or_else(|_| "[]".into());
-                let finalized_at = is_final.then_some(now_ts);
+                    let readings_json =
+                        serde_json::to_string(&event.readings).unwrap_or_else(|_| "[]".into());
+                    let lines_json =
+                        serde_json::to_string(&event.lines).unwrap_or_else(|_| "[]".into());
+                    let scores_string_map: BTreeMap<String, u64> = event
+                        .scores
+                        .iter()
+                        .map(|(k, v)| (k.to_string(), *v))
+                        .collect();
+                    let scores_json =
+                        serde_json::to_string(&scores_string_map).unwrap_or_else(|_| "{}".into());
+                    let incomplete_json =
+                        serde_json::to_string(&incomplete_pairs).unwrap_or_else(|_| "[]".into());
+                    let revisions_json =
+                        serde_json::to_string(&revisions).unwrap_or_else(|_| "[]".into());
+                    let finalized_at = is_final.then_some(now_ts);
 
-                sqlx::query(
-                    "INSERT INTO competition_oracle_snapshots (
-                         event_id, signing_date, readings_json, lines_json, scores_json,
-                         entry_count, attested, finalized_at, first_blocked_at, last_blocked_at,
-                         last_block_code, last_block_message, last_block_checked_at,
-                         block_count, incomplete_pairs_json, readings_revised_count,
-                         revisions_json, updated_at
-                     ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18)
-                     ON CONFLICT(event_id) DO UPDATE SET
-                         readings_json = excluded.readings_json,
-                         lines_json = excluded.lines_json,
-                         scores_json = excluded.scores_json,
-                         entry_count = excluded.entry_count,
-                         attested = excluded.attested,
-                         finalized_at = COALESCE(competition_oracle_snapshots.finalized_at, excluded.finalized_at),
-                         first_blocked_at = COALESCE(competition_oracle_snapshots.first_blocked_at, excluded.first_blocked_at),
-                         last_blocked_at = excluded.last_blocked_at,
-                         last_block_code = excluded.last_block_code,
-                         last_block_message = excluded.last_block_message,
-                         last_block_checked_at = excluded.last_block_checked_at,
-                         block_count = excluded.block_count,
-                         incomplete_pairs_json = excluded.incomplete_pairs_json,
-                         readings_revised_count = excluded.readings_revised_count,
-                         revisions_json = excluded.revisions_json,
-                         updated_at = excluded.updated_at",
-                )
-                .bind(&id_str)
-                .bind(signing_ts)
-                .bind(&readings_json)
-                .bind(&lines_json)
-                .bind(&scores_json)
-                .bind(event.entry_count as i64)
-                .bind(i64::from(event.attested))
-                .bind(finalized_at)
-                .bind(first_blocked_at)
-                .bind(last_blocked_at)
-                .bind(&last_block_code)
-                .bind(&last_block_message)
-                .bind(&last_block_checked_at)
-                .bind(block_count as i64)
-                .bind(&incomplete_json)
-                .bind(readings_revised_count as i64)
-                .bind(&revisions_json)
-                .bind(now_ts)
-                .execute(&mut *tx)
-                .await?;
+                    sqlx::query(
+                        "INSERT INTO competition_oracle_snapshots (
+                             event_id, signing_date, readings_json, lines_json, scores_json,
+                             entry_count, attested, finalized_at, first_blocked_at, last_blocked_at,
+                             last_block_code, last_block_message, last_block_checked_at,
+                             block_count, incomplete_pairs_json, readings_revised_count,
+                             revisions_json, updated_at
+                         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18)
+                         ON CONFLICT(event_id) DO UPDATE SET
+                             readings_json = excluded.readings_json,
+                             lines_json = excluded.lines_json,
+                             scores_json = excluded.scores_json,
+                             entry_count = excluded.entry_count,
+                             attested = excluded.attested,
+                             finalized_at = COALESCE(competition_oracle_snapshots.finalized_at, excluded.finalized_at),
+                             first_blocked_at = COALESCE(competition_oracle_snapshots.first_blocked_at, excluded.first_blocked_at),
+                             last_blocked_at = excluded.last_blocked_at,
+                             last_block_code = excluded.last_block_code,
+                             last_block_message = excluded.last_block_message,
+                             last_block_checked_at = excluded.last_block_checked_at,
+                             block_count = excluded.block_count,
+                             incomplete_pairs_json = excluded.incomplete_pairs_json,
+                             readings_revised_count = excluded.readings_revised_count,
+                             revisions_json = excluded.revisions_json,
+                             updated_at = excluded.updated_at",
+                    )
+                    .bind(&id_str)
+                    .bind(signing_ts)
+                    .bind(&readings_json)
+                    .bind(&lines_json)
+                    .bind(&scores_json)
+                    .bind(event.entry_count as i64)
+                    .bind(i64::from(event.attested))
+                    .bind(finalized_at)
+                    .bind(first_blocked_at)
+                    .bind(last_blocked_at)
+                    .bind(&last_block_code)
+                    .bind(&last_block_message)
+                    .bind(&last_block_checked_at)
+                    .bind(block_count as i64)
+                    .bind(&incomplete_json)
+                    .bind(readings_revised_count as i64)
+                    .bind(&revisions_json)
+                    .bind(now_ts)
+                    .execute(&mut *conn)
+                    .await?;
 
-                tx.commit().await?;
-                Ok(true)
+                    Ok(true)
+                })
             })
             .await
     }

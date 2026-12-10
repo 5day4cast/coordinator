@@ -476,10 +476,10 @@ mod tests {
         };
         let txid = tx.compute_txid();
         let funding: bitcoin::OutPoint = format!("{}:3", "a".repeat(64)).parse().unwrap();
-        db.execute_write(move|pool|async move {
+        db.execute_write(move |conn| Box::pin(async move {
             sqlx::query("INSERT INTO competitions(id,created_at,event_submission,funding_outpoint,outcome_transaction) VALUES (?,datetime('now'),'{}',?,?)")
-                .bind(id.to_string()).bind(serde_json::to_vec(&funding).unwrap()).bind(serde_json::to_vec(&tx).unwrap()).execute(&pool).await?;Ok(())
-        }).await.unwrap();
+                .bind(id.to_string()).bind(serde_json::to_vec(&funding).unwrap()).bind(serde_json::to_vec(&tx).unwrap()).execute(&mut *conn).await?;Ok(())
+        })).await.unwrap();
         assert_eq!(
             store.find_funds(&funding.txid.to_string()).await.unwrap()[0].competition_id,
             id.to_string()
@@ -511,19 +511,19 @@ mod tests {
         let abandoned = Uuid::now_v7();
         let entry = Uuid::now_v7();
         let swap = Uuid::now_v7();
-        db.execute_write(move |pool|async move {
-            for id in [competition,child] {sqlx::query("INSERT INTO competitions(id,created_at,event_submission) VALUES (?,datetime('now'),'{}')").bind(id.to_string()).execute(&pool).await?;}
-            for id in [ticket,abandoned] { sqlx::query("INSERT INTO tickets(id,event_id,encrypted_preimage,hash,reserved_at,payment_request) VALUES (?,?,'SECRET-PREIMAGE','current-hash',datetime('now'),'invoice')").bind(id.to_string()).bind(competition.to_string()).execute(&pool).await?; }
-            sqlx::query("INSERT INTO entries(id,event_id,ticket_id,pubkey,ephemeral_pubkey,payout_hash,entry_submission) VALUES (?,?,?,'owner','entry-key','payout-hash','{}')").bind(entry.to_string()).bind(competition.to_string()).bind(ticket.to_string()).execute(&pool).await?;
-            sqlx::query("INSERT INTO ticket_ark_escrows(ticket_id,ticket_hash,escrow_tap_tree,escrow_address,swap_id,vtxo_outpoint,vtxo_sats) VALUES (?,'old-hash','PRIVATE-TREE','old-address',?,'old-outpoint',900)").bind(ticket.to_string()).bind(swap.to_string()).execute(&pool).await?;
+        db.execute_write(move |conn| Box::pin(async move {
+            for id in [competition,child] {sqlx::query("INSERT INTO competitions(id,created_at,event_submission) VALUES (?,datetime('now'),'{}')").bind(id.to_string()).execute(&mut *conn).await?;}
+            for id in [ticket,abandoned] { sqlx::query("INSERT INTO tickets(id,event_id,encrypted_preimage,hash,reserved_at,payment_request) VALUES (?,?,'SECRET-PREIMAGE','current-hash',datetime('now'),'invoice')").bind(id.to_string()).bind(competition.to_string()).execute(&mut *conn).await?; }
+            sqlx::query("INSERT INTO entries(id,event_id,ticket_id,pubkey,ephemeral_pubkey,payout_hash,entry_submission) VALUES (?,?,?,'owner','entry-key','payout-hash','{}')").bind(entry.to_string()).bind(competition.to_string()).bind(ticket.to_string()).execute(&mut *conn).await?;
+            sqlx::query("INSERT INTO ticket_ark_escrows(ticket_id,ticket_hash,escrow_tap_tree,escrow_address,swap_id,vtxo_outpoint,vtxo_sats) VALUES (?,'old-hash','PRIVATE-TREE','old-address',?,'old-outpoint',900)").bind(ticket.to_string()).bind(swap.to_string()).execute(&mut *conn).await?;
             for (i,succeeded) in [(0,false),(1,true)] {
                 let id=Uuid::now_v7();
                 sqlx::query("INSERT INTO payouts(id,entry_id,payout_payment_request,payout_amount_sats,initiated_at,succeed_at,failed_at,payment_preimage) VALUES (?,?,'invoice',5000,datetime('now'),?,?, 'SECRET-PAYOUT-PREIMAGE')")
-                    .bind(id.to_string()).bind(entry.to_string()).bind(succeeded.then_some("2026-10-02 01:00:00")).bind((!succeeded).then_some("2026-10-02 00:00:00")).execute(&pool).await?;
-                sqlx::query("INSERT INTO payout_payment_hashes(payment_hash,payout_id) VALUES (?,?)").bind(format!("outgoing-{i}")).bind(id.to_string()).execute(&pool).await?;
+                    .bind(id.to_string()).bind(entry.to_string()).bind(succeeded.then_some("2026-10-02 01:00:00")).bind((!succeeded).then_some("2026-10-02 00:00:00")).execute(&mut *conn).await?;
+                sqlx::query("INSERT INTO payout_payment_hashes(payment_hash,payout_id) VALUES (?,?)").bind(format!("outgoing-{i}")).bind(id.to_string()).execute(&mut *conn).await?;
             }
             Ok(())
-        }).await.unwrap();
+        })).await.unwrap();
         let page = store.funds_page(competition, None, 0).await.unwrap();
         assert_eq!(page.total, 2);
         let flow = page
@@ -547,18 +547,20 @@ mod tests {
             Some(entry.to_string())
         );
         assert!(store.find_funds("' OR 1=1 --").await.unwrap().is_empty());
-        db.execute_write(move |pool| async move {
-            sqlx::query("UPDATE tickets SET event_id=? WHERE id=?")
-                .bind(child.to_string())
-                .bind(ticket.to_string())
-                .execute(&pool)
-                .await?;
-            sqlx::query("UPDATE entries SET event_id=? WHERE id=?")
-                .bind(child.to_string())
-                .bind(entry.to_string())
-                .execute(&pool)
-                .await?;
-            Ok(())
+        db.execute_write(move |conn| {
+            Box::pin(async move {
+                sqlx::query("UPDATE tickets SET event_id=? WHERE id=?")
+                    .bind(child.to_string())
+                    .bind(ticket.to_string())
+                    .execute(&mut *conn)
+                    .await?;
+                sqlx::query("UPDATE entries SET event_id=? WHERE id=?")
+                    .bind(child.to_string())
+                    .bind(entry.to_string())
+                    .execute(&mut *conn)
+                    .await?;
+                Ok(())
+            })
         })
         .await
         .unwrap();
@@ -577,13 +579,13 @@ mod tests {
             .unwrap()
             .tickets
             .is_empty());
-        db.execute_write(move |pool|async move {
+        db.execute_write(move |conn| Box::pin(async move {
             sqlx::query("UPDATE ticket_ark_escrows SET ticket_hash='current-hash',funded_at=100 WHERE ticket_id=?")
-                .bind(ticket.to_string()).execute(&pool).await?;
+                .bind(ticket.to_string()).execute(&mut *conn).await?;
             sqlx::query("INSERT INTO ticket_ark_refunds(ticket_id,refund_id,invoice,payment_hash,fee_sats,state,created_at,updated_at,error) VALUES (?,'refund','refund-invoice','refund-hash',50,'submitted',110,120,'awaiting payment')")
-                .bind(ticket.to_string()).execute(&pool).await?;
+                .bind(ticket.to_string()).execute(&mut *conn).await?;
             Ok(())
-        }).await.unwrap();
+        })).await.unwrap();
         let refund = store.funds_ticket(ticket).await.unwrap().unwrap();
         assert_eq!(refund.ticket.refund_created_at, Some(110));
         assert_eq!(refund.ticket.refund_updated_at, Some(120));

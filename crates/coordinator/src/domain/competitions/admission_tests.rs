@@ -73,13 +73,13 @@ async fn fixture(
     let created_at = OffsetDateTime::now_utc()
         .format(&time::format_description::well_known::Rfc3339)
         .unwrap();
-    bounded(db.execute_write(move |pool| async move {
+    bounded(db.execute_write(move |conn| Box::pin(async move {
         sqlx::query("INSERT INTO competitions(id, created_at, event_submission) VALUES (?, ?, ?)")
-            .bind(id.to_string()).bind(created_at).bind(event).execute(&pool).await?;
+            .bind(id.to_string()).bind(created_at).bind(event).execute(&mut *conn).await?;
         sqlx::query("INSERT INTO tickets(id, event_id, encrypted_preimage, hash) VALUES (?, ?, 'preimage', 'hash')")
-            .bind(ticket_id.to_string()).bind(id.to_string()).execute(&pool).await?;
+            .bind(ticket_id.to_string()).bind(id.to_string()).execute(&mut *conn).await?;
         Ok(())
-    })).await.unwrap();
+    }))).await.unwrap();
     let store = CompetitionStore::new(db.clone());
     (directory, db, store, competition, ticket_id)
 }
@@ -138,11 +138,11 @@ async fn a_players_side_by_side_reservations_share_one_ticket() {
         fixture(OffsetDateTime::now_utc() + Duration::hours(1), 3).await;
     let other = Uuid::now_v7();
     let event_id = competition.id;
-    bounded(db.execute_write(move |pool| async move {
+    bounded(db.execute_write(move |conn| Box::pin(async move {
         sqlx::query("INSERT INTO tickets(id, event_id, encrypted_preimage, hash) VALUES (?, ?, 'other', 'other')")
-            .bind(other.to_string()).bind(event_id.to_string()).execute(&pool).await?;
+            .bind(other.to_string()).bind(event_id.to_string()).execute(&mut *conn).await?;
         Ok(())
-    }))
+    })))
     .await
     .unwrap();
     // A retry sent while the first request is still reserving: one ticket, with nothing rotated.
@@ -204,10 +204,12 @@ async fn queued_reservation_registration_and_entry_cannot_cross_the_deadline() {
         .ticket;
     let (started, start) = oneshot::channel();
     let (release, released) = oneshot::channel();
-    let mut blocker = Box::pin(db.execute_write(move |_pool| async move {
-        started.send(()).unwrap();
-        released.await.unwrap();
-        Ok(())
+    let mut blocker = Box::pin(db.execute_write(move |_conn| {
+        Box::pin(async move {
+            started.send(()).unwrap();
+            released.await.unwrap();
+            Ok(())
+        })
     }));
     assert!(poll!(blocker.as_mut()).is_pending());
     bounded(start).await.unwrap();
@@ -314,7 +316,7 @@ async fn admission_before_close_preserves_registration_policy_and_one_entry_per_
     assert!(first.unwrap().added().is_some());
     let duplicate_error = second.unwrap_err();
     assert!(matches!(&duplicate_error,
-        crate::infra::db::DatabaseWriteError::Sqlx(sqlx::Error::Database(error)) if error.is_unique_violation()));
+        crate::infra::db::DatabaseWriteError::Database(sqlx::Error::Database(error)) if error.is_unique_violation()));
     let ticket_has_entry = bounded(store.get_ticket(ticket_id))
         .await
         .unwrap()
@@ -374,13 +376,15 @@ async fn stale_unfilled_snapshot_cannot_cancel_the_last_entry_committed_before_c
     snapshot.event_submission.start_observation_date = deadline;
     let event = serde_json::to_vec(&snapshot.event_submission).unwrap();
     let id = snapshot.id.to_string();
-    bounded(db.execute_write(move |pool| async move {
-        sqlx::query("UPDATE competitions SET event_submission = ? WHERE id = ?")
-            .bind(event)
-            .bind(id)
-            .execute(&pool)
-            .await?;
-        Ok(())
+    bounded(db.execute_write(move |conn| {
+        Box::pin(async move {
+            sqlx::query("UPDATE competitions SET event_submission = ? WHERE id = ?")
+                .bind(event)
+                .bind(id)
+                .execute(&mut *conn)
+                .await?;
+            Ok(())
+        })
     }))
     .await
     .unwrap();
@@ -400,10 +404,12 @@ async fn stale_unfilled_snapshot_cannot_cancel_the_last_entry_committed_before_c
     .is_some());
     let (started, start) = oneshot::channel();
     let (release, released) = oneshot::channel();
-    let mut blocker = Box::pin(db.execute_write(move |_pool| async move {
-        started.send(()).unwrap();
-        released.await.unwrap();
-        Ok(())
+    let mut blocker = Box::pin(db.execute_write(move |_conn| {
+        Box::pin(async move {
+            started.send(()).unwrap();
+            released.await.unwrap();
+            Ok(())
+        })
     }));
     assert!(poll!(blocker.as_mut()).is_pending());
     bounded(start).await.unwrap();
@@ -452,12 +458,16 @@ async fn unfilled_cancellation_is_due_lease_fenced_and_does_not_touch_advanced_s
             .unwrap()
     );
     let id = competition.id.to_string();
-    bounded(db.execute_write(move |pool| async move {
-        sqlx::query("UPDATE competitions SET entries_submitted_at = datetime('now') WHERE id = ?")
+    bounded(db.execute_write(move |conn| {
+        Box::pin(async move {
+            sqlx::query(
+                "UPDATE competitions SET entries_submitted_at = datetime('now') WHERE id = ?",
+            )
             .bind(id)
-            .execute(&pool)
+            .execute(&mut *conn)
             .await?;
-        Ok(())
+            Ok(())
+        })
     }))
     .await
     .unwrap();
@@ -467,12 +477,14 @@ async fn unfilled_cancellation_is_due_lease_fenced_and_does_not_touch_advanced_s
             .unwrap()
     );
     let id = competition.id.to_string();
-    bounded(db.execute_write(move |pool| async move {
-        sqlx::query("UPDATE competitions SET entries_submitted_at = NULL WHERE id = ?")
-            .bind(id)
-            .execute(&pool)
-            .await?;
-        Ok(())
+    bounded(db.execute_write(move |conn| {
+        Box::pin(async move {
+            sqlx::query("UPDATE competitions SET entries_submitted_at = NULL WHERE id = ?")
+                .bind(id)
+                .execute(&mut *conn)
+                .await?;
+            Ok(())
+        })
     }))
     .await
     .unwrap();
@@ -498,7 +510,7 @@ async fn unfilled_cancellation_is_due_lease_fenced_and_does_not_touch_advanced_s
 fn unrelated_entry_write_failures_remain_server_errors() {
     use crate::infra::db::DatabaseWriteError;
     let error =
-        admission::entry_write_error(DatabaseWriteError::Sqlx(sqlx::Error::PoolClosed), true);
+        admission::entry_write_error(DatabaseWriteError::Database(sqlx::Error::PoolClosed), true);
     assert!(matches!(error, Error::DatabaseWrite(_)));
     assert_eq!(
         error.into_response().status(),
@@ -515,11 +527,11 @@ async fn a_player_enters_only_as_often_as_the_competition_allows() {
         fixture(OffsetDateTime::now_utc() + Duration::hours(1), 3).await;
     let id = competition.id;
     let second_ticket = Uuid::now_v7();
-    bounded(db.execute_write(move |pool| async move {
+    bounded(db.execute_write(move |conn| Box::pin(async move {
         sqlx::query("INSERT INTO tickets(id, event_id, encrypted_preimage, hash) VALUES (?, ?, 'preimage', 'hash2')")
-            .bind(second_ticket.to_string()).bind(id.to_string()).execute(&pool).await?;
+            .bind(second_ticket.to_string()).bind(id.to_string()).execute(&mut *conn).await?;
         Ok(())
-    }))
+    })))
     .await
     .unwrap();
     let tickets = competition.ticket_deadline();
@@ -562,7 +574,7 @@ async fn a_player_enters_only_as_often_as_the_competition_allows() {
     // Sending the first entry again still reads as a retry of that ticket, not as the limit.
     let retry = enter(first.id, 1).await.unwrap_err();
     assert!(matches!(&retry,
-        crate::infra::db::DatabaseWriteError::Sqlx(sqlx::Error::Database(error)) if error.is_unique_violation()));
+        crate::infra::db::DatabaseWriteError::Database(sqlx::Error::Database(error)) if error.is_unique_violation()));
 
     // Entered once: no second ticket, unless the competition allows two.
     assert!(matches!(reserve(1).await, TicketReservation::EntryLimit));
@@ -642,13 +654,13 @@ async fn a_lapsed_paid_ticket_still_counts_as_its_players_entry_in_a_single_comp
         fixture(OffsetDateTime::now_utc() + Duration::hours(1), 3).await;
     let id = competition.id;
     let more = [(Uuid::now_v7(), "hash2"), (Uuid::now_v7(), "hash3")];
-    bounded(db.execute_write(move |pool| async move {
+    bounded(db.execute_write(move |conn| Box::pin(async move {
         for (ticket, hash) in more {
             sqlx::query("INSERT INTO tickets(id, event_id, encrypted_preimage, hash) VALUES (?, ?, 'preimage', ?)")
-                .bind(ticket.to_string()).bind(id.to_string()).bind(hash).execute(&pool).await?;
+                .bind(ticket.to_string()).bind(id.to_string()).bind(hash).execute(&mut *conn).await?;
         }
         Ok(())
-    }))
+    })))
     .await
     .unwrap();
     let deadline = competition.ticket_deadline();
@@ -680,7 +692,7 @@ async fn a_lapsed_paid_ticket_still_counts_as_its_players_entry_in_a_single_comp
         .unwrap();
         let (ticket, hash, db) = (paid.id.to_string(), paid.hash.clone(), db.clone());
         async move {
-            bounded(db.execute_write(move |pool| async move {
+            bounded(db.execute_write(move |conn| Box::pin(async move {
                 sqlx::query(
                     "INSERT INTO ticket_payout_policies(ticket_id, ticket_hash, entry_pubkey, policy_json)
                      VALUES (?, ?, 'key', ?)
@@ -689,10 +701,10 @@ async fn a_lapsed_paid_ticket_still_counts_as_its_players_entry_in_a_single_comp
                 .bind(ticket)
                 .bind(hash)
                 .bind(policy)
-                .execute(&pool)
+                .execute(&mut *conn)
                 .await?;
                 Ok(())
-            }))
+            })))
             .await
             .unwrap();
         }
@@ -736,7 +748,7 @@ async fn a_lapsed_paid_ticket_still_counts_as_its_players_entry_in_a_single_comp
     assert!(reserve("bob", 1).await.unwrap().reserved().is_some());
     assert!(matches!(
         reserve("carol", 1).await,
-        Err(crate::infra::db::DatabaseWriteError::Sqlx(
+        Err(crate::infra::db::DatabaseWriteError::Database(
             sqlx::Error::RowNotFound
         ))
     ));
@@ -773,10 +785,12 @@ async fn an_entry_that_reaches_the_writer_after_its_hour_is_refused() {
     let deadline = competition.event_submission.start_observation_date;
     let (started, start) = oneshot::channel();
     let (release, released) = oneshot::channel();
-    let mut blocker = Box::pin(db.execute_write(move |_pool| async move {
-        started.send(()).unwrap();
-        released.await.unwrap();
-        Ok(())
+    let mut blocker = Box::pin(db.execute_write(move |_conn| {
+        Box::pin(async move {
+            started.send(()).unwrap();
+            released.await.unwrap();
+            Ok(())
+        })
     }));
     assert!(poll!(blocker.as_mut()).is_pending());
     bounded(start).await.unwrap();

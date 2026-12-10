@@ -10,7 +10,7 @@ use crate::{
     api::routes::FinalSignatures,
     domain::{EntryPayout, PayoutError, PayoutStatus},
     infra::{
-        db::{DBConnection, DatabaseWriteError},
+        db::{DBConnection, DatabaseWriteError, WriteDecision},
         keymeld::StoredDlcKeygenSession,
     },
 };
@@ -142,23 +142,19 @@ impl CompetitionStore {
         Ok(converted_key)
     }
 
+    #[sole_writer::write(db = self.db_connection, conn)]
     pub async fn add_coordinator_metadata(
         &self,
         name: String,
         pubkey: XOnlyPublicKey,
     ) -> Result<(), DatabaseWriteError> {
         let pubkey_raw = pubkey.serialize().to_vec();
-
-        self.db_connection
-            .execute_write(move |pool| async move {
-                sqlx::query("INSERT INTO coordinator_metadata (pubkey, name) VALUES (?, ?)")
-                    .bind(&pubkey_raw[..])
-                    .bind(&name)
-                    .execute(&pool)
-                    .await?;
-                Ok(())
-            })
-            .await
+        sqlx::query("INSERT INTO coordinator_metadata (pubkey, name) VALUES (?, ?)")
+            .bind(&pubkey_raw[..])
+            .bind(&name)
+            .execute(&mut *conn)
+            .await?;
+        Ok(())
     }
 
     pub async fn add_entry(
@@ -248,81 +244,76 @@ impl CompetitionStore {
         // The refusal, if the write refused the entry.
         let refused = self
             .db_connection
-            .execute_write(move |pool| async move {
-                let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
-                if !before_deadline(deadline) {
-                    tx.rollback().await?;
-                    return Ok(Some(EntryAdmission::Closed));
-                }
-                // Once its hour has passed the ticket has lapsed: it no longer counts against
-                // the competition's places or its player's entries, so another may have taken
-                // its place. Checked here, where writes are serialized, as well as before.
-                if !within_entry_window(finish_by) {
-                    tx.rollback().await?;
-                    return Ok(Some(EntryAdmission::Lapsed));
-                }
-                // Tickets bound the entries a player gets; this catches tickets paid at once.
-                // Another entry for this same ticket is left to the unique index, which the
-                // caller reads as a retry.
-                let entered: i64 = sqlx::query_scalar(
-                    "SELECT COUNT(*) FROM entries WHERE event_id = ? AND pubkey = ? AND ticket_id != ?",
-                )
-                .bind(&event_id)
-                .bind(&pubkey)
-                .bind(&ticket_id_str)
-                .fetch_one(&mut *tx)
-                .await?;
-                if entered >= i64::from(max_per_player) {
-                    tx.rollback().await?;
-                    return Ok(Some(EntryAdmission::EntryLimit));
-                }
-                sqlx::query(
-                    "INSERT INTO entries (
-                        id,
-                        ticket_id,
-                        event_id,
-                        pubkey,
-                        ephemeral_pubkey,
-                        payout_hash,
-                        entry_submission,
-                        encrypted_keymeld_private_key,
-                        keymeld_auth_pubkey,
-                        keymeld_registration_context,
-                        keymeld_escrow_policy
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                )
-                .bind(&entry_id)
-                .bind(&ticket_id_str)
-                .bind(&event_id)
-                .bind(&pubkey)
-                .bind(ephemeral_pubkey)
-                .bind(payout_hash)
-                .bind(entry_submission)
-                .bind(encrypted_keymeld_private_key)
-                .bind(keymeld_auth_pubkey)
-                .bind(keymeld_registration_context)
-                .bind(keymeld_escrow_policy)
-                .execute(&mut *tx)
-                .await?;
-                if let Some(policy) = payout_policy {
-                    sqlx::query(
-                        "INSERT INTO entry_payout_policies(entry_id, policy_json) VALUES (?, ?)",
+            .write_or_rollback(move |conn, _| {
+                Box::pin(async move {
+                    if !before_deadline(deadline) {
+                        return Ok(WriteDecision::Rollback(Some(EntryAdmission::Closed)));
+                    }
+                    // Once its hour has passed the ticket has lapsed: it no longer counts against
+                    // the competition's places or its player's entries, so another may have taken
+                    // its place. Checked here, where writes are serialized, as well as before.
+                    if !within_entry_window(finish_by) {
+                        return Ok(WriteDecision::Rollback(Some(EntryAdmission::Lapsed)));
+                    }
+                    // Tickets bound the entries a player gets; this catches tickets paid at once.
+                    // Another entry for this same ticket is left to the unique index, which the
+                    // caller reads as a retry.
+                    let entered: i64 = sqlx::query_scalar(
+                        "SELECT COUNT(*) FROM entries WHERE event_id = ? AND pubkey = ? AND ticket_id != ?",
                     )
-                    .bind(entry_id)
-                    .bind(policy)
-                    .execute(&mut *tx)
+                    .bind(&event_id)
+                    .bind(&pubkey)
+                    .bind(&ticket_id_str)
+                    .fetch_one(&mut *conn)
                     .await?;
-                }
-                if !before_deadline(deadline) {
-                    tx.rollback().await?;
-                    return Ok(Some(EntryAdmission::Closed));
-                }
-                if !within_entry_window(finish_by) {
-                    tx.rollback().await?;
-                    return Ok(Some(EntryAdmission::Lapsed));
-                }
-                tx.commit().await?;
-                Ok(None)
+                    if entered >= i64::from(max_per_player) {
+                        return Ok(WriteDecision::Rollback(Some(EntryAdmission::EntryLimit)));
+                    }
+                    sqlx::query(
+                        "INSERT INTO entries (
+                            id,
+                            ticket_id,
+                            event_id,
+                            pubkey,
+                            ephemeral_pubkey,
+                            payout_hash,
+                            entry_submission,
+                            encrypted_keymeld_private_key,
+                            keymeld_auth_pubkey,
+                            keymeld_registration_context,
+                            keymeld_escrow_policy
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    )
+                    .bind(&entry_id)
+                    .bind(&ticket_id_str)
+                    .bind(&event_id)
+                    .bind(&pubkey)
+                    .bind(ephemeral_pubkey)
+                    .bind(payout_hash)
+                    .bind(entry_submission)
+                    .bind(encrypted_keymeld_private_key)
+                    .bind(keymeld_auth_pubkey)
+                    .bind(keymeld_registration_context)
+                    .bind(keymeld_escrow_policy)
+                    .execute(&mut *conn)
+                    .await?;
+                    if let Some(policy) = payout_policy {
+                        sqlx::query(
+                            "INSERT INTO entry_payout_policies(entry_id, policy_json) VALUES (?, ?)",
+                        )
+                        .bind(entry_id)
+                        .bind(policy)
+                        .execute(&mut *conn)
+                        .await?;
+                    }
+                    if !before_deadline(deadline) {
+                        return Ok(WriteDecision::Rollback(Some(EntryAdmission::Closed)));
+                    }
+                    if !within_entry_window(finish_by) {
+                        return Ok(WriteDecision::Rollback(Some(EntryAdmission::Lapsed)));
+                    }
+                    Ok(WriteDecision::Commit(None))
+                })
             })
             .await?;
 
@@ -344,21 +335,23 @@ impl CompetitionStore {
         let funding_psbt = final_signatures.funding_psbt_base64.clone();
 
         self.db_connection
-            .execute_write(move |pool| async move {
-                let result = sqlx::query(
-                    "UPDATE entries
-                    SET partial_signatures = ?,
-                        funding_psbt_base64 = ?,
-                        signed_at = datetime('now')
-                    WHERE id = ?
-                      AND partial_signatures IS NULL",
-                )
-                .bind(sigs_json)
-                .bind(funding_psbt)
-                .bind(entry_id_str)
-                .execute(&pool)
-                .await?;
-                Ok(result.rows_affected() > 0)
+            .execute_write(move |conn| {
+                Box::pin(async move {
+                    let result = sqlx::query(
+                        "UPDATE entries
+                        SET partial_signatures = ?,
+                            funding_psbt_base64 = ?,
+                            signed_at = datetime('now')
+                        WHERE id = ?
+                          AND partial_signatures IS NULL",
+                    )
+                    .bind(sigs_json)
+                    .bind(funding_psbt)
+                    .bind(entry_id_str)
+                    .execute(&mut *conn)
+                    .await?;
+                    Ok(result.rows_affected() > 0)
+                })
             })
             .await
     }
@@ -374,22 +367,25 @@ impl CompetitionStore {
         let entry_id_str = entry_id.to_string();
 
         self.db_connection
-            .execute_write(move |pool| async move {
-                let result = sqlx::query(
-                    "UPDATE entries
-                    SET public_nonces = ?
-                    WHERE id = ?
-                      AND public_nonces IS NULL",
-                )
-                .bind(nonces_json)
-                .bind(entry_id_str)
-                .execute(&pool)
-                .await?;
-                Ok(result.rows_affected() > 0)
+            .execute_write(move |conn| {
+                Box::pin(async move {
+                    let result = sqlx::query(
+                        "UPDATE entries
+                        SET public_nonces = ?
+                        WHERE id = ?
+                          AND public_nonces IS NULL",
+                    )
+                    .bind(nonces_json)
+                    .bind(entry_id_str)
+                    .execute(&mut *conn)
+                    .await?;
+                    Ok(result.rows_affected() > 0)
+                })
             })
             .await
     }
 
+    #[sole_writer::write(db = self.db_connection, conn)]
     pub async fn mark_entry_sellback_broadcast(
         &self,
         entry_id: Uuid,
@@ -398,25 +394,19 @@ impl CompetitionStore {
         let broadcast_time_str = broadcast_time
             .format(&Rfc3339)
             .map_err(|e| sqlx::Error::Encode(Box::new(e)))?;
-
-        let entry_id_str = entry_id.to_string();
-
-        self.db_connection
-            .execute_write(move |pool| async move {
-                let result = sqlx::query(
-                    "UPDATE entries
-                    SET sellback_broadcasted_at = ?
-                    WHERE id = ?",
-                )
-                .bind(broadcast_time_str)
-                .bind(entry_id_str)
-                .execute(&pool)
-                .await?;
-                Ok(result.rows_affected() > 0)
-            })
-            .await
+        let result = sqlx::query(
+            "UPDATE entries
+            SET sellback_broadcasted_at = ?
+            WHERE id = ?",
+        )
+        .bind(broadcast_time_str)
+        .bind(entry_id.to_string())
+        .execute(&mut *conn)
+        .await?;
+        Ok(result.rows_affected() > 0)
     }
 
+    #[sole_writer::write(db = self.db_connection, conn)]
     pub async fn mark_entry_reclaim_broadcast(
         &self,
         entry_id: Uuid,
@@ -425,27 +415,21 @@ impl CompetitionStore {
         let broadcast_time_str = broadcast_time
             .format(&Rfc3339)
             .map_err(|e| sqlx::Error::Encode(Box::new(e)))?;
-
-        let entry_id_str = entry_id.to_string();
-
-        self.db_connection
-            .execute_write(move |pool| async move {
-                let result = sqlx::query(
-                    "UPDATE entries
-                    SET reclaimed_broadcasted_at = ?
-                    WHERE id = ?",
-                )
-                .bind(broadcast_time_str)
-                .bind(entry_id_str)
-                .execute(&pool)
-                .await?;
-                Ok(result.rows_affected() > 0)
-            })
-            .await
+        let result = sqlx::query(
+            "UPDATE entries
+            SET reclaimed_broadcasted_at = ?
+            WHERE id = ?",
+        )
+        .bind(broadcast_time_str)
+        .bind(entry_id.to_string())
+        .execute(&mut *conn)
+        .await?;
+        Ok(result.rows_affected() > 0)
     }
 
     /// Record that the entry's split output was left on chain because sweeping it would leave
     /// less than the dust limit. The first time is kept.
+    #[sole_writer::write(db = self.db_connection, conn)]
     pub async fn mark_entry_sweep_uneconomic(
         &self,
         entry_id: Uuid,
@@ -454,50 +438,39 @@ impl CompetitionStore {
         let skipped_at_str = skipped_at
             .format(&Rfc3339)
             .map_err(|e| sqlx::Error::Encode(Box::new(e)))?;
-
-        let entry_id_str = entry_id.to_string();
-
-        self.db_connection
-            .execute_write(move |pool| async move {
-                let result = sqlx::query(
-                    "UPDATE entries
-                    SET sweep_uneconomic_at = ?
-                    WHERE id = ? AND sweep_uneconomic_at IS NULL",
-                )
-                .bind(skipped_at_str)
-                .bind(entry_id_str)
-                .execute(&pool)
-                .await?;
-                Ok(result.rows_affected() > 0)
-            })
-            .await
+        let result = sqlx::query(
+            "UPDATE entries
+            SET sweep_uneconomic_at = ?
+            WHERE id = ? AND sweep_uneconomic_at IS NULL",
+        )
+        .bind(skipped_at_str)
+        .bind(entry_id.to_string())
+        .execute(&mut *conn)
+        .await?;
+        Ok(result.rows_affected() > 0)
     }
 
     /// Update the keymeld_auth_pubkey for an entry.
     /// This is called after the keygen session is created and the user has derived their auth pubkey.
+    #[sole_writer::write(db = self.db_connection, conn)]
     pub async fn update_keymeld_auth_pubkey(
         &self,
         entry_id: Uuid,
         keymeld_auth_pubkey: String,
     ) -> Result<bool, DatabaseWriteError> {
-        let entry_id_str = entry_id.to_string();
-
-        self.db_connection
-            .execute_write(move |pool| async move {
-                let result = sqlx::query(
-                    "UPDATE entries
-                    SET keymeld_auth_pubkey = ?
-                    WHERE id = ?",
-                )
-                .bind(keymeld_auth_pubkey)
-                .bind(entry_id_str)
-                .execute(&pool)
-                .await?;
-                Ok(result.rows_affected() > 0)
-            })
-            .await
+        let result = sqlx::query(
+            "UPDATE entries
+            SET keymeld_auth_pubkey = ?
+            WHERE id = ?",
+        )
+        .bind(keymeld_auth_pubkey)
+        .bind(entry_id.to_string())
+        .execute(&mut *conn)
+        .await?;
+        Ok(result.rows_affected() > 0)
     }
 
+    #[sole_writer::write(db = self.db_connection, conn, now)]
     pub async fn store_payout_info_pending(
         &self,
         entry_id: Uuid,
@@ -507,67 +480,55 @@ impl CompetitionStore {
         payout_amount_sats: u64,
     ) -> Result<Uuid, DatabaseWriteError> {
         let payout_id = Uuid::now_v7();
-        let initiated_at = OffsetDateTime::now_utc();
         let entry_id_str = entry_id.to_string();
         let payout_id_str = payout_id.to_string();
-        let initiated_at_str = initiated_at
+        let initiated_at_str = now
             .format(&time::format_description::well_known::Rfc3339)
             .unwrap();
 
-        self.db_connection
-            .execute_write(move |pool| async move {
-                let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
+        sqlx::query(
+            "INSERT INTO payouts (
+                id,
+                entry_id,
+                payout_payment_request,
+                payout_amount_sats,
+                initiated_at,
+                succeed_at,
+                failed_at,
+                error
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+        )
+        .bind(&payout_id_str)
+        .bind(&entry_id_str)
+        .bind(&ln_invoice)
+        .bind(payout_amount_sats as i64)
+        .bind(&initiated_at_str)
+        .bind(None::<String>) // succeed_at
+        .bind(None::<String>) // failed_at
+        .bind(None::<String>)
+        .execute(&mut *conn)
+        .await?;
 
-                sqlx::query(
-                    "INSERT INTO payouts (
-                        id,
-                        entry_id,
-                        payout_payment_request,
-                        payout_amount_sats,
-                        initiated_at,
-                        succeed_at,
-                        failed_at,
-                        error
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-                )
+        if let Ok(hash) = crate::infra::lightning::extract_payment_hash_from_invoice(&ln_invoice) {
+            sqlx::query("INSERT INTO payout_payment_hashes(payment_hash, payout_id) VALUES (?, ?)")
+                .bind(hash)
                 .bind(&payout_id_str)
-                .bind(&entry_id_str)
-                .bind(&ln_invoice)
-                .bind(payout_amount_sats as i64)
-                .bind(&initiated_at_str)
-                .bind(None::<String>) // succeed_at
-                .bind(None::<String>) // failed_at
-                .bind(None::<String>)
-                .execute(&mut *tx)
+                .execute(&mut *conn)
                 .await?;
+        }
+        sqlx::query(
+            "UPDATE entries
+            SET payout_preimage = ?,
+                ephemeral_privatekey = ?
+            WHERE id = ?",
+        )
+        .bind(&payout_preimage)
+        .bind(&ephemeral_private_key)
+        .bind(&entry_id_str)
+        .execute(&mut *conn)
+        .await?;
 
-                if let Ok(hash) =
-                    crate::infra::lightning::extract_payment_hash_from_invoice(&ln_invoice)
-                {
-                    sqlx::query(
-                        "INSERT INTO payout_payment_hashes(payment_hash, payout_id) VALUES (?, ?)",
-                    )
-                    .bind(hash)
-                    .bind(&payout_id_str)
-                    .execute(&mut *tx)
-                    .await?;
-                }
-                sqlx::query(
-                    "UPDATE entries
-                    SET payout_preimage = ?,
-                        ephemeral_privatekey = ?
-                    WHERE id = ?",
-                )
-                .bind(&payout_preimage)
-                .bind(&ephemeral_private_key)
-                .bind(&entry_id_str)
-                .execute(&mut *tx)
-                .await?;
-
-                tx.commit().await?;
-                Ok(payout_id)
-            })
-            .await
+        Ok(payout_id)
     }
 
     /// `payment_preimage` is the proof of payment LND reports on settlement;
@@ -585,39 +546,40 @@ impl CompetitionStore {
 
         let newly_succeeded = self
             .db_connection
-            .execute_write(move |pool| async move {
-                let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
-                let was_open: Option<bool> = sqlx::query_scalar(
-                    "SELECT succeed_at IS NULL AND failed_at IS NULL FROM payouts WHERE id = ?",
-                )
-                .bind(&payout_id_str)
-                .fetch_optional(&mut *tx)
-                .await?;
-                if let Some(proof) = payment_preimage.as_ref() {
-                    let invoice: String = sqlx::query_scalar(
-                        "SELECT payout_payment_request FROM payouts WHERE id = ?",
+            .execute_write(move |conn| {
+                Box::pin(async move {
+                    let was_open: Option<bool> = sqlx::query_scalar(
+                        "SELECT succeed_at IS NULL AND failed_at IS NULL FROM payouts WHERE id = ?",
                     )
                     .bind(&payout_id_str)
-                    .fetch_one(&mut *tx)
+                    .fetch_optional(&mut *conn)
                     .await?;
-                    let hash = crate::infra::lightning::extract_payment_hash_from_invoice(&invoice)
-                        .map_err(|e| sqlx::Error::Protocol(e.to_string()))?;
-                    super::verify_payout_preimage(proof, &hash)
-                        .map_err(|e| sqlx::Error::Protocol(e.to_string()))?;
-                }
-                sqlx::query(
-                    "UPDATE payouts
-                    SET succeed_at = COALESCE(succeed_at, ?),
-                        payment_preimage = COALESCE(payment_preimage, ?)
-                    WHERE id = ? AND failed_at IS NULL",
-                )
-                .bind(succeed_at_str)
-                .bind(payment_preimage)
-                .bind(payout_id_str)
-                .execute(&mut *tx)
-                .await?;
-                tx.commit().await?;
-                Ok(was_open.unwrap_or(false))
+                    if let Some(proof) = payment_preimage.as_ref() {
+                        let invoice: String = sqlx::query_scalar(
+                            "SELECT payout_payment_request FROM payouts WHERE id = ?",
+                        )
+                        .bind(&payout_id_str)
+                        .fetch_one(&mut *conn)
+                        .await?;
+                        let hash =
+                            crate::infra::lightning::extract_payment_hash_from_invoice(&invoice)
+                                .map_err(|e| sqlx::Error::Protocol(e.to_string()))?;
+                        super::verify_payout_preimage(proof, &hash)
+                            .map_err(|e| sqlx::Error::Protocol(e.to_string()))?;
+                    }
+                    sqlx::query(
+                        "UPDATE payouts
+                        SET succeed_at = COALESCE(succeed_at, ?),
+                            payment_preimage = COALESCE(payment_preimage, ?)
+                        WHERE id = ? AND failed_at IS NULL",
+                    )
+                    .bind(succeed_at_str)
+                    .bind(payment_preimage)
+                    .bind(payout_id_str)
+                    .execute(&mut *conn)
+                    .await?;
+                    Ok(was_open.unwrap_or(false))
+                })
             })
             .await?;
         if newly_succeeded {
@@ -642,18 +604,20 @@ impl CompetitionStore {
 
         let newly_failed = self
             .db_connection
-            .execute_write(move |pool| async move {
-                let result = sqlx::query(
-                    "UPDATE payouts
-                    SET failed_at = ?, error = ?
-                    WHERE id = ? AND succeed_at IS NULL AND failed_at IS NULL",
-                )
-                .bind(failed_at_str)
-                .bind(error_blob)
-                .bind(payout_id_str)
-                .execute(&pool)
-                .await?;
-                Ok(result.rows_affected() > 0)
+            .execute_write(move |conn| {
+                Box::pin(async move {
+                    let result = sqlx::query(
+                        "UPDATE payouts
+                        SET failed_at = ?, error = ?
+                        WHERE id = ? AND succeed_at IS NULL AND failed_at IS NULL",
+                    )
+                    .bind(failed_at_str)
+                    .bind(error_blob)
+                    .bind(payout_id_str)
+                    .execute(&mut *conn)
+                    .await?;
+                    Ok(result.rows_affected() > 0)
+                })
             })
             .await?;
         if newly_failed {
@@ -1046,56 +1010,57 @@ impl CompetitionStore {
         }
 
         self.db_connection
-            .execute_write(move |pool| async move {
-                let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
-
-                sqlx::query(
-                    "INSERT INTO competitions (
-                        id,
-                        created_at,
-                        event_submission,
-                        event_announcement
-                    ) VALUES (?, ?, ?, ?)",
-                )
-                .bind(&competition_id_str)
-                .bind(&created_at)
-                .bind(&event_submission)
-                .bind(event_announcement)
-                .execute(&mut *tx)
-                .await?;
-
-                if automatic {
-                    sqlx::query("INSERT INTO automatic_payout_competitions(event_id) VALUES (?)")
-                        .bind(&competition_id_str)
-                        .execute(&mut *tx)
-                        .await?;
-                }
-
-                for (id, event_id, legacy_preimage_hex, ciphertext, hash, payment_request) in
-                    &ticket_data
-                {
+            .execute_write(move |conn| {
+                Box::pin(async move {
                     sqlx::query(
-                        "INSERT INTO tickets (
+                        "INSERT INTO competitions (
                             id,
-                            event_id,
-                            encrypted_preimage,
-                            preimage_ciphertext,
-                            hash,
-                            payment_request
-                        ) VALUES (?, ?, ?, ?, ?, ?)",
+                            created_at,
+                            event_submission,
+                            event_announcement
+                        ) VALUES (?, ?, ?, ?)",
                     )
-                    .bind(id)
-                    .bind(event_id)
-                    .bind(legacy_preimage_hex)
-                    .bind(ciphertext)
-                    .bind(hash)
-                    .bind(payment_request)
-                    .execute(&mut *tx)
+                    .bind(&competition_id_str)
+                    .bind(&created_at)
+                    .bind(&event_submission)
+                    .bind(event_announcement)
+                    .execute(&mut *conn)
                     .await?;
-                }
 
-                tx.commit().await?;
-                Ok(())
+                    if automatic {
+                        sqlx::query(
+                            "INSERT INTO automatic_payout_competitions(event_id) VALUES (?)",
+                        )
+                        .bind(&competition_id_str)
+                        .execute(&mut *conn)
+                        .await?;
+                    }
+
+                    for (id, event_id, legacy_preimage_hex, ciphertext, hash, payment_request) in
+                        &ticket_data
+                    {
+                        sqlx::query(
+                            "INSERT INTO tickets (
+                                id,
+                                event_id,
+                                encrypted_preimage,
+                                preimage_ciphertext,
+                                hash,
+                                payment_request
+                            ) VALUES (?, ?, ?, ?, ?, ?)",
+                        )
+                        .bind(id)
+                        .bind(event_id)
+                        .bind(legacy_preimage_hex)
+                        .bind(ciphertext)
+                        .bind(hash)
+                        .bind(payment_request)
+                        .execute(&mut *conn)
+                        .await?;
+                    }
+
+                    Ok(())
+                })
             })
             .await?;
 
@@ -1334,63 +1299,65 @@ impl CompetitionStore {
             .collect::<Result<Vec<_>, sqlx::Error>>()?;
 
         self.db_connection
-            .execute_write(move |pool| async move {
-                let query = "UPDATE competitions SET
-                    event_announcement = ?,
-                    outcome_transaction = ?,
-                    funding_psbt_base64 = ?,
-                    funding_transaction = ?,
-                    funding_outpoint = ?,
-                    contract_parameters = ?,
-                    public_nonces = ?,
-                    aggregated_nonces = ?,
-                    partial_signatures = ?,
-                    signed_contract = ?,
-                    attestation = ?,
-                    cancelled_at = ?,
-                    contracted_at = ?,
-                    signed_at = ?,
-                    escrow_funds_confirmed_at = ?,
-                    event_created_at = ?,
-                    entries_submitted_at = ?,
-                    funding_broadcasted_at = ?,
-                    funding_confirmed_at = ?,
-                    funding_settled_at = ?,
-                    awaiting_attestation_at = ?,
-                    expiry_broadcasted_at = ?,
-                    outcome_broadcasted_at = ?,
-                    delta_broadcasted_at = ?,
-                    completed_at = ?,
-                    failed_at = ?,
-                    keymeld_keygen_completed_at = ?,
-                    invoices_settled_at = ?,
-                    errors = ?
-                    WHERE id = ?";
-                let fenced_query = format!(
-                    "{query} AND EXISTS (SELECT 1 FROM leases
-                        WHERE resource = ? AND holder = ? AND token = ?)"
-                );
-                let mut written = 0;
+            .execute_write(move |conn| {
+                Box::pin(async move {
+                    let query = "UPDATE competitions SET
+                        event_announcement = ?,
+                        outcome_transaction = ?,
+                        funding_psbt_base64 = ?,
+                        funding_transaction = ?,
+                        funding_outpoint = ?,
+                        contract_parameters = ?,
+                        public_nonces = ?,
+                        aggregated_nonces = ?,
+                        partial_signatures = ?,
+                        signed_contract = ?,
+                        attestation = ?,
+                        cancelled_at = ?,
+                        contracted_at = ?,
+                        signed_at = ?,
+                        escrow_funds_confirmed_at = ?,
+                        event_created_at = ?,
+                        entries_submitted_at = ?,
+                        funding_broadcasted_at = ?,
+                        funding_confirmed_at = ?,
+                        funding_settled_at = ?,
+                        awaiting_attestation_at = ?,
+                        expiry_broadcasted_at = ?,
+                        outcome_broadcasted_at = ?,
+                        delta_broadcasted_at = ?,
+                        completed_at = ?,
+                        failed_at = ?,
+                        keymeld_keygen_completed_at = ?,
+                        invoices_settled_at = ?,
+                        errors = ?
+                        WHERE id = ?";
+                    let fenced_query = format!(
+                        "{query} AND EXISTS (SELECT 1 FROM leases
+                            WHERE resource = ? AND holder = ? AND token = ?)"
+                    );
+                    let mut written = 0;
 
-                for (columns, competition_id) in prepared_updates {
-                    let mut update = sqlx::query(sqlx::AssertSqlSafe(if fence.is_some() {
-                        fenced_query.as_str()
-                    } else {
-                        query
-                    }));
-                    for column in columns {
-                        update = update.bind(column);
+                    for (columns, competition_id) in prepared_updates {
+                        let mut update = sqlx::query(sqlx::AssertSqlSafe(if fence.is_some() {
+                            fenced_query.as_str()
+                        } else {
+                            query
+                        }));
+                        for column in columns {
+                            update = update.bind(column);
+                        }
+                        update = update.bind(competition_id);
+                        if let Some(lease) = &fence {
+                            update = update
+                                .bind(&lease.resource)
+                                .bind(&lease.holder)
+                                .bind(lease.token);
+                        }
+                        written += update.execute(&mut *conn).await?.rows_affected();
                     }
-                    update = update.bind(competition_id);
-                    if let Some(lease) = &fence {
-                        update = update
-                            .bind(&lease.resource)
-                            .bind(&lease.holder)
-                            .bind(lease.token);
-                    }
-                    written += update.execute(&pool).await?.rows_affected();
-                }
-                Ok(written)
+                    Ok(written)
+                })
             })
             .await
     }
@@ -1692,21 +1659,18 @@ impl CompetitionStore {
         Ok(competitions)
     }
 
+    #[sole_writer::write(db = self.db_connection, conn)]
     pub async fn set_competition_name(
         &self,
         competition_id: Uuid,
         name: String,
     ) -> Result<(), DatabaseWriteError> {
-        self.db_connection
-            .execute_write(move |pool| async move {
-                sqlx::query("UPDATE competitions SET name = ? WHERE id = ?")
-                    .bind(name)
-                    .bind(competition_id.to_string())
-                    .execute(&pool)
-                    .await?;
-                Ok(())
-            })
-            .await
+        sqlx::query("UPDATE competitions SET name = ? WHERE id = ?")
+            .bind(name)
+            .bind(competition_id.to_string())
+            .execute(&mut *conn)
+            .await?;
+        Ok(())
     }
 
     pub async fn get_competition(&self, competition_id: Uuid) -> Result<Competition, sqlx::Error> {
@@ -1855,226 +1819,223 @@ impl CompetitionStore {
         let cipher = self.ticket_cipher.clone();
 
         self.db_connection
-            .execute_write(move |pool| async move {
-                let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
-                if !before_deadline(deadline) {
-                    tx.rollback().await?;
-                    return Ok(TicketReservation::Closed);
-                }
-                // A paid ticket that lapsed, its entry no longer possible, is not handed back: it
-                // is refunded. It keeps its seat, as the competition's payout terms and Keymeld
-                // session name every seat's ticket, so it still counts as the player's entry.
-                let lapsed = lapsed_ticket_ids(
-                    &mut *tx,
-                    &competition_id_str,
-                    Some(pubkey_owned.as_str()),
-                    OffsetDateTime::now_utc(),
-                )
-                .await?;
-
-                // First, check if this user already has a reserved ticket for this competition
-                // (that hasn't been used for an entry yet)
-                let existing_ticket: Option<Ticket> = sqlx::query_as::<_, Ticket>(
-                    r#"SELECT tickets.id as id,
-                              tickets.event_id as competition_id,
-                              entries.id as entry_id,
-                              tickets.ephemeral_pubkey as ephemeral_pubkey,
-                              encrypted_preimage,
-                              preimage_ciphertext,
-                              hash,
-                              payment_request,
-                              invoice_expires_at,
-                              datetime('now', '+10 minutes') as expiry,
-                              reserved_by,
-                              reserved_at,
-                              paid_at,
-                              settled_at,
-                              escrow_transaction
-                       FROM tickets
-                       LEFT JOIN entries ON tickets.id = entries.ticket_id
-                       WHERE tickets.event_id = ?
-                         AND tickets.reserved_by = ?
-                         AND (paid_at IS NOT NULL OR payment_request IS NULL
-                              OR invoice_expires_at > datetime('now'))
-                         AND entries.id IS NULL"#,
-                )
-                .bind(&competition_id_str)
-                .bind(&pubkey_owned)
-                .fetch_all(&mut *tx)
-                .await?
-                .into_iter()
-                .find(|ticket| !lapsed.contains(&ticket.id));
-
-                if let Some(ticket) = existing_ticket {
-                    debug!("Found existing reserved ticket {} for user", ticket.id);
+            .write_or_rollback(move |conn, now| {
+                Box::pin(async move {
                     if !before_deadline(deadline) {
-                        tx.rollback().await?;
-                        return Ok(TicketReservation::Closed);
+                        return Ok(WriteDecision::Rollback(TicketReservation::Closed));
                     }
-                    tx.commit().await?;
-                    return Ok(TicketReservation::Reserved(Box::new(ReservedTicket {
-                        ticket,
-                        superseded_payment_hash: None,
-                    })));
-                }
+                    // A paid ticket that lapsed, its entry no longer possible, is not handed back: it
+                    // is refunded. It keeps its seat, as the competition's payout terms and Keymeld
+                    // session name every seat's ticket, so it still counts as the player's entry.
+                    let lapsed = lapsed_ticket_ids(
+                        &mut *conn,
+                        &competition_id_str,
+                        Some(pubkey_owned.as_str()),
+                        now,
+                    )
+                    .await?;
 
-                // Every ticket it paid for has an entry or lapsed: a new one only while under the
-                // limit.
-                let paid: i64 = sqlx::query_scalar(PAID_TICKETS_OF_PLAYER)
+                    // First, check if this user already has a reserved ticket for this competition
+                    // (that hasn't been used for an entry yet)
+                    let existing_ticket: Option<Ticket> = sqlx::query_as::<_, Ticket>(
+                        r#"SELECT tickets.id as id,
+                                  tickets.event_id as competition_id,
+                                  entries.id as entry_id,
+                                  tickets.ephemeral_pubkey as ephemeral_pubkey,
+                                  encrypted_preimage,
+                                  preimage_ciphertext,
+                                  hash,
+                                  payment_request,
+                                  invoice_expires_at,
+                                  datetime('now', '+10 minutes') as expiry,
+                                  reserved_by,
+                                  reserved_at,
+                                  paid_at,
+                                  settled_at,
+                                  escrow_transaction
+                           FROM tickets
+                           LEFT JOIN entries ON tickets.id = entries.ticket_id
+                           WHERE tickets.event_id = ?
+                             AND tickets.reserved_by = ?
+                             AND (paid_at IS NOT NULL OR payment_request IS NULL
+                                  OR invoice_expires_at > datetime('now'))
+                             AND entries.id IS NULL"#,
+                    )
                     .bind(&competition_id_str)
                     .bind(&pubkey_owned)
-                    .fetch_one(&mut *tx)
-                    .await?;
-                if paid >= i64::from(max_per_player) {
-                    tx.rollback().await?;
-                    return Ok(if lapsed.is_empty() {
-                        TicketReservation::EntryLimit
-                    } else {
-                        TicketReservation::Lapsed
-                    });
-                }
+                    .fetch_all(&mut *conn)
+                    .await?
+                    .into_iter()
+                    .find(|ticket| !lapsed.contains(&ticket.id));
 
-                // No existing ticket, find an available one
-                let ticket_id: Option<String> = sqlx::query_scalar(
-                    r#"SELECT tickets.id
-                       FROM tickets
-                       LEFT JOIN entries ON tickets.id = entries.ticket_id
-                       WHERE tickets.event_id = ?
-                         AND entries.id IS NULL
-                         AND (
-                             reserved_at IS NULL
-                             OR (
-                                 reserved_at < datetime('now', '-10 minutes')
-                                 AND paid_at IS NULL
-                             )
-                             OR (reserved_by = ? AND paid_at IS NULL AND payment_request IS NOT NULL
-                                 AND (invoice_expires_at IS NULL OR invoice_expires_at <= datetime('now')))
-                         )
-                       ORDER BY
-                           reserved_at IS NULL DESC,
-                           reserved_at,
-                           tickets.id
-                       LIMIT 1"#,
-                )
-                .bind(&competition_id_str)
-                .bind(&pubkey_owned)
-                .fetch_optional(&mut *tx)
-                .await?;
-
-                let ticket_id = match ticket_id {
-                    Some(id) => {
-                        debug!("Found available ticket: {}", id);
-                        id
+                    if let Some(ticket) = existing_ticket {
+                        debug!("Found existing reserved ticket {} for user", ticket.id);
+                        if !before_deadline(deadline) {
+                            return Ok(WriteDecision::Rollback(TicketReservation::Closed));
+                        }
+                        return Ok(WriteDecision::Commit(TicketReservation::Reserved(
+                            Box::new(ReservedTicket {
+                                ticket,
+                                superseded_payment_hash: None,
+                            }),
+                        )));
                     }
-                    None => {
-                        debug!("No available tickets found");
-                        tx.rollback().await?;
+
+                    // Every ticket it paid for has an entry or lapsed: a new one only while under the
+                    // limit.
+                    let paid: i64 = sqlx::query_scalar(PAID_TICKETS_OF_PLAYER)
+                        .bind(&competition_id_str)
+                        .bind(&pubkey_owned)
+                        .fetch_one(&mut *conn)
+                        .await?;
+                    if paid >= i64::from(max_per_player) {
+                        return Ok(WriteDecision::Rollback(if lapsed.is_empty() {
+                            TicketReservation::EntryLimit
+                        } else {
+                            TicketReservation::Lapsed
+                        }));
+                    }
+
+                    // No existing ticket, find an available one
+                    let ticket_id: Option<String> = sqlx::query_scalar(
+                        r#"SELECT tickets.id
+                           FROM tickets
+                           LEFT JOIN entries ON tickets.id = entries.ticket_id
+                           WHERE tickets.event_id = ?
+                             AND entries.id IS NULL
+                             AND (
+                                 reserved_at IS NULL
+                                 OR (
+                                     reserved_at < datetime('now', '-10 minutes')
+                                     AND paid_at IS NULL
+                                 )
+                                 OR (reserved_by = ? AND paid_at IS NULL AND payment_request IS NOT NULL
+                                     AND (invoice_expires_at IS NULL OR invoice_expires_at <= datetime('now')))
+                             )
+                           ORDER BY
+                               reserved_at IS NULL DESC,
+                               reserved_at,
+                               tickets.id
+                           LIMIT 1"#,
+                    )
+                    .bind(&competition_id_str)
+                    .bind(&pubkey_owned)
+                    .fetch_optional(&mut *conn)
+                    .await?;
+
+                    let ticket_id = match ticket_id {
+                        Some(id) => {
+                            debug!("Found available ticket: {}", id);
+                            id
+                        }
+                        None => {
+                            debug!("No available tickets found");
+                            return Err(sqlx::Error::RowNotFound);
+                        }
+                    };
+
+                    // A stale reservation being taken over may still have a live
+                    // invoice that the previous holder can pay.
+                    let superseded: Option<(Option<String>, String)> = sqlx::query_as(
+                        "SELECT payment_request, hash FROM tickets WHERE id = ? AND reserved_by IS NOT NULL",
+                    )
+                    .bind(&ticket_id)
+                    .fetch_optional(&mut *conn)
+                    .await?;
+                    let superseded_payment_hash =
+                        superseded.and_then(|(payment_request, hash)| payment_request.map(|_| hash));
+
+                    let rotated_ciphertext = match &cipher {
+                        Some(cipher) => Some(
+                            Uuid::parse_str(&ticket_id)
+                                .map_err(|e| sqlx::Error::Decode(Box::new(e)))
+                                .and_then(|id| {
+                                    cipher
+                                        .seal(id, &rotated_hash_hex, &rotated_preimage)
+                                        .map_err(|e| sqlx::Error::Encode(Box::new(e)))
+                                })?,
+                        ),
+                        None => None,
+                    };
+
+                    // Reserve the ticket. A takeover (the row still names a
+                    // previous holder) also rotates its preimage and hash and
+                    // drops the invoice, escrow and pubkey that belonged to them.
+                    let rows_affected = sqlx::query(
+                        r#"UPDATE tickets
+                           SET reserved_at = datetime('now'),
+                               reserved_by = ?,
+                               encrypted_preimage = CASE WHEN reserved_by IS NULL THEN encrypted_preimage ELSE ? END,
+                               preimage_ciphertext = CASE WHEN reserved_by IS NULL THEN preimage_ciphertext ELSE ? END,
+                               hash = CASE WHEN reserved_by IS NULL THEN hash ELSE ? END,
+                               payment_request = CASE WHEN reserved_by IS NULL THEN payment_request ELSE NULL END,
+                               invoice_expires_at = CASE WHEN reserved_by IS NULL THEN invoice_expires_at ELSE NULL END,
+                               escrow_transaction = CASE WHEN reserved_by IS NULL THEN escrow_transaction ELSE NULL END,
+                               ephemeral_pubkey = CASE WHEN reserved_by IS NULL THEN ephemeral_pubkey ELSE NULL END
+                           WHERE id = ?
+                             AND event_id = ?"#,
+                    )
+                    .bind(&pubkey_owned)
+                    .bind(&rotated_preimage_hex)
+                    .bind(rotated_ciphertext)
+                    .bind(&rotated_hash_hex)
+                    .bind(&ticket_id)
+                    .bind(&competition_id_str)
+                    .execute(&mut *conn)
+                    .await?
+                    .rows_affected();
+
+                    if rows_affected == 0 {
+                        debug!("Failed to reserve ticket {}", ticket_id);
                         return Err(sqlx::Error::RowNotFound);
                     }
-                };
+                    // A registration sent for a released reservation is never used.
+                    sqlx::query(
+                        "DELETE FROM ticket_keymeld_registrations
+                         WHERE ticket_id = ? AND ticket_hash != (SELECT hash FROM tickets WHERE id = ?)",
+                    )
+                    .bind(&ticket_id)
+                    .bind(&ticket_id)
+                    .execute(&mut *conn)
+                    .await?;
 
-                // A stale reservation being taken over may still have a live
-                // invoice that the previous holder can pay.
-                let superseded: Option<(Option<String>, String)> = sqlx::query_as(
-                    "SELECT payment_request, hash FROM tickets WHERE id = ? AND reserved_by IS NOT NULL",
-                )
-                .bind(&ticket_id)
-                .fetch_optional(&mut *tx)
-                .await?;
-                let superseded_payment_hash =
-                    superseded.and_then(|(payment_request, hash)| payment_request.map(|_| hash));
+                    // Get the updated ticket
+                    let ticket = sqlx::query_as::<_, Ticket>(
+                        r#"SELECT tickets.id as id,
+                                  tickets.event_id as competition_id,
+                                  entries.id as entry_id,
+                                  tickets.ephemeral_pubkey as ephemeral_pubkey,
+                                  encrypted_preimage,
+                                  preimage_ciphertext,
+                                  hash,
+                                  payment_request,
+                                  invoice_expires_at,
+                                  datetime('now', '+10 minutes') as expiry,
+                                  reserved_by,
+                                  reserved_at,
+                                  paid_at,
+                                  settled_at,
+                                  escrow_transaction
+                           FROM tickets
+                           LEFT JOIN entries ON tickets.id = entries.ticket_id
+                           WHERE tickets.id = ?"#,
+                    )
+                    .bind(&ticket_id)
+                    .fetch_one(&mut *conn)
+                    .await?;
+                    if !before_deadline(deadline) {
+                        return Ok(WriteDecision::Rollback(TicketReservation::Closed));
+                    }
 
-                let rotated_ciphertext = match &cipher {
-                    Some(cipher) => Some(
-                        Uuid::parse_str(&ticket_id)
-                            .map_err(|e| sqlx::Error::Decode(Box::new(e)))
-                            .and_then(|id| {
-                                cipher
-                                    .seal(id, &rotated_hash_hex, &rotated_preimage)
-                                    .map_err(|e| sqlx::Error::Encode(Box::new(e)))
-                            })?,
-                    ),
-                    None => None,
-                };
+                    debug!("Successfully reserved ticket {}", ticket_id);
 
-                // Reserve the ticket. A takeover (the row still names a
-                // previous holder) also rotates its preimage and hash and
-                // drops the invoice, escrow and pubkey that belonged to them.
-                let rows_affected = sqlx::query(
-                    r#"UPDATE tickets
-                       SET reserved_at = datetime('now'),
-                           reserved_by = ?,
-                           encrypted_preimage = CASE WHEN reserved_by IS NULL THEN encrypted_preimage ELSE ? END,
-                           preimage_ciphertext = CASE WHEN reserved_by IS NULL THEN preimage_ciphertext ELSE ? END,
-                           hash = CASE WHEN reserved_by IS NULL THEN hash ELSE ? END,
-                           payment_request = CASE WHEN reserved_by IS NULL THEN payment_request ELSE NULL END,
-                           invoice_expires_at = CASE WHEN reserved_by IS NULL THEN invoice_expires_at ELSE NULL END,
-                           escrow_transaction = CASE WHEN reserved_by IS NULL THEN escrow_transaction ELSE NULL END,
-                           ephemeral_pubkey = CASE WHEN reserved_by IS NULL THEN ephemeral_pubkey ELSE NULL END
-                       WHERE id = ?
-                         AND event_id = ?"#,
-                )
-                .bind(&pubkey_owned)
-                .bind(&rotated_preimage_hex)
-                .bind(rotated_ciphertext)
-                .bind(&rotated_hash_hex)
-                .bind(&ticket_id)
-                .bind(&competition_id_str)
-                .execute(&mut *tx)
-                .await?
-                .rows_affected();
-
-                if rows_affected == 0 {
-                    debug!("Failed to reserve ticket {}", ticket_id);
-                    tx.rollback().await?;
-                    return Err(sqlx::Error::RowNotFound);
-                }
-                // A registration sent for a released reservation is never used.
-                sqlx::query(
-                    "DELETE FROM ticket_keymeld_registrations
-                     WHERE ticket_id = ? AND ticket_hash != (SELECT hash FROM tickets WHERE id = ?)",
-                )
-                .bind(&ticket_id)
-                .bind(&ticket_id)
-                .execute(&mut *tx)
-                .await?;
-
-                // Get the updated ticket
-                let ticket = sqlx::query_as::<_, Ticket>(
-                    r#"SELECT tickets.id as id,
-                              tickets.event_id as competition_id,
-                              entries.id as entry_id,
-                              tickets.ephemeral_pubkey as ephemeral_pubkey,
-                              encrypted_preimage,
-                              preimage_ciphertext,
-                              hash,
-                              payment_request,
-                              invoice_expires_at,
-                              datetime('now', '+10 minutes') as expiry,
-                              reserved_by,
-                              reserved_at,
-                              paid_at,
-                              settled_at,
-                              escrow_transaction
-                       FROM tickets
-                       LEFT JOIN entries ON tickets.id = entries.ticket_id
-                       WHERE tickets.id = ?"#,
-                )
-                .bind(&ticket_id)
-                .fetch_one(&mut *tx)
-                .await?;
-                if !before_deadline(deadline) {
-                    tx.rollback().await?;
-                    return Ok(TicketReservation::Closed);
-                }
-                tx.commit().await?;
-
-                debug!("Successfully reserved ticket {}", ticket_id);
-
-                Ok(TicketReservation::Reserved(Box::new(ReservedTicket {
-                    ticket,
-                    superseded_payment_hash,
-                })))
+                    Ok(WriteDecision::Commit(TicketReservation::Reserved(
+                        Box::new(ReservedTicket {
+                            ticket,
+                            superseded_payment_hash,
+                        }),
+                    )))
+                })
             })
             .await
     }
@@ -2209,23 +2170,19 @@ impl CompetitionStore {
         .await
     }
 
+    #[sole_writer::write(db = self.db_connection, conn)]
     pub async fn mark_ticket_invoice_cancelled(
         &self,
         ticket_id: Uuid,
     ) -> Result<bool, DatabaseWriteError> {
-        let ticket_id = ticket_id.to_string();
-        self.db_connection
-            .execute_write(move |pool| async move {
-                let result = sqlx::query(
-                    "UPDATE tickets SET invoice_cancelled_at = datetime('now')
-                    WHERE id = ? AND invoice_cancelled_at IS NULL AND settled_at IS NULL",
-                )
-                .bind(ticket_id)
-                .execute(&pool)
-                .await?;
-                Ok(result.rows_affected() > 0)
-            })
-            .await
+        let result = sqlx::query(
+            "UPDATE tickets SET invoice_cancelled_at = datetime('now')
+            WHERE id = ? AND invoice_cancelled_at IS NULL AND settled_at IS NULL",
+        )
+        .bind(ticket_id.to_string())
+        .execute(&mut *conn)
+        .await?;
+        Ok(result.rows_affected() > 0)
     }
 
     pub async fn get_ticket(&self, ticket_id: Uuid) -> Result<Ticket, sqlx::Error> {
@@ -2334,67 +2291,56 @@ impl CompetitionStore {
         let competition_id_str = competition_id.to_string();
 
         self.db_connection
-            .execute_write(move |pool| async move {
-                let result = sqlx::query(
-                    "UPDATE tickets
-                    SET paid_at = datetime('now')
-                    WHERE hash = ?
-                    AND event_id = ?
-                    AND paid_at IS NULL
-                    AND settled_at IS NULL
-                    AND reserved_at IS NOT NULL",
-                )
-                .bind(ticket_hash_owned)
-                .bind(competition_id_str)
-                .execute(&pool)
-                .await?;
-                Ok(result.rows_affected() > 0)
+            .execute_write(move |conn| {
+                Box::pin(async move {
+                    let result = sqlx::query(
+                        "UPDATE tickets
+                        SET paid_at = datetime('now')
+                        WHERE hash = ?
+                        AND event_id = ?
+                        AND paid_at IS NULL
+                        AND settled_at IS NULL
+                        AND reserved_at IS NOT NULL",
+                    )
+                    .bind(ticket_hash_owned)
+                    .bind(competition_id_str)
+                    .execute(&mut *conn)
+                    .await?;
+                    Ok(result.rows_affected() > 0)
+                })
             })
             .await
     }
 
+    #[sole_writer::write(db = self.db_connection, conn)]
     pub async fn mark_ticket_settled(&self, ticket_id: Uuid) -> Result<bool, DatabaseWriteError> {
-        let ticket_id_str = ticket_id.to_string();
-
-        self.db_connection
-            .execute_write(move |pool| async move {
-                let result = sqlx::query(
-                    "UPDATE tickets SET settled_at = datetime('now') WHERE id = ?
-                    AND settled_at IS NULL
-                    AND paid_at IS NOT NULL
-                    AND reserved_at IS NOT NULL",
-                )
-                .bind(ticket_id_str)
-                .execute(&pool)
-                .await?;
-                Ok(result.rows_affected() > 0)
-            })
-            .await
+        let result = sqlx::query(
+            "UPDATE tickets SET settled_at = datetime('now') WHERE id = ?
+            AND settled_at IS NULL
+            AND paid_at IS NOT NULL
+            AND reserved_at IS NOT NULL",
+        )
+        .bind(ticket_id.to_string())
+        .execute(&mut *conn)
+        .await?;
+        Ok(result.rows_affected() > 0)
     }
 
     /// Test-only: Mark a ticket as both paid and settled, bypassing Lightning.
     /// Used by the synthetic testing tool to simulate invoice payment.
+    #[sole_writer::write(db = self.db_connection, conn)]
     pub async fn test_settle_ticket(&self, ticket_id: Uuid) -> Result<bool, DatabaseWriteError> {
-        let ticket_id_str = ticket_id.to_string();
-
-        let result = self
-            .db_connection
-            .execute_write(move |pool| async move {
-                let result = sqlx::query(
-                    "UPDATE tickets
-                    SET paid_at = COALESCE(paid_at, datetime('now')),
-                        settled_at = COALESCE(settled_at, datetime('now'))
-                    WHERE id = ?
-                    AND reserved_at IS NOT NULL",
-                )
-                .bind(ticket_id_str)
-                .execute(&pool)
-                .await?;
-                Ok(result.rows_affected() > 0)
-            })
-            .await?;
-
-        Ok(result)
+        let result = sqlx::query(
+            "UPDATE tickets
+            SET paid_at = COALESCE(paid_at, datetime('now')),
+                settled_at = COALESCE(settled_at, datetime('now'))
+            WHERE id = ?
+            AND reserved_at IS NOT NULL",
+        )
+        .bind(ticket_id.to_string())
+        .execute(&mut *conn)
+        .await?;
+        Ok(result.rows_affected() > 0)
     }
 
     pub async fn update_ticket_escrow(
@@ -2407,19 +2353,21 @@ impl CompetitionStore {
         let expected_hash = ticket.hash.clone();
 
         self.db_connection
-            .execute_write(move |pool| async move {
-                let result = sqlx::query(
-                    "UPDATE tickets
-                    SET escrow_transaction = ?, ephemeral_pubkey = ?
-                    WHERE id = ? AND hash = ? AND reserved_by IS NOT NULL",
-                )
-                .bind(escrow_tx)
-                .bind(ephemeral_pubkey)
-                .bind(ticket_id_str)
-                .bind(expected_hash)
-                .execute(&pool)
-                .await?;
-                Ok(result.rows_affected() > 0)
+            .execute_write(move |conn| {
+                Box::pin(async move {
+                    let result = sqlx::query(
+                        "UPDATE tickets
+                        SET escrow_transaction = ?, ephemeral_pubkey = ?
+                        WHERE id = ? AND hash = ? AND reserved_by IS NOT NULL",
+                    )
+                    .bind(escrow_tx)
+                    .bind(ephemeral_pubkey)
+                    .bind(ticket_id_str)
+                    .bind(expected_hash)
+                    .execute(&mut *conn)
+                    .await?;
+                    Ok(result.rows_affected() > 0)
+                })
             })
             .await
     }
@@ -2434,17 +2382,19 @@ impl CompetitionStore {
         let ticket_id = ticket.id.to_string();
         let expected_hash = ticket.hash.clone();
         self.db_connection
-            .execute_write(move |pool| async move {
-                let result = sqlx::query(
-                    "UPDATE tickets SET ephemeral_pubkey = ?
-                     WHERE id = ? AND hash = ? AND reserved_by IS NOT NULL",
-                )
-                .bind(ephemeral_pubkey)
-                .bind(ticket_id)
-                .bind(expected_hash)
-                .execute(&pool)
-                .await?;
-                Ok(result.rows_affected() > 0)
+            .execute_write(move |conn| {
+                Box::pin(async move {
+                    let result = sqlx::query(
+                        "UPDATE tickets SET ephemeral_pubkey = ?
+                         WHERE id = ? AND hash = ? AND reserved_by IS NOT NULL",
+                    )
+                    .bind(ephemeral_pubkey)
+                    .bind(ticket_id)
+                    .bind(expected_hash)
+                    .execute(&mut *conn)
+                    .await?;
+                    Ok(result.rows_affected() > 0)
+                })
             })
             .await
     }
@@ -2482,23 +2432,19 @@ impl CompetitionStore {
         .await
     }
 
+    #[sole_writer::write(db = self.db_connection, conn)]
     pub async fn mark_ticket_escrow_reclaimed(
         &self,
         ticket_id: Uuid,
     ) -> Result<bool, DatabaseWriteError> {
-        let ticket_id = ticket_id.to_string();
-        self.db_connection
-            .execute_write(move |pool| async move {
-                let result = sqlx::query(
-                    "UPDATE tickets SET escrow_reclaimed_at = datetime('now')
-                    WHERE id = ? AND escrow_reclaimed_at IS NULL",
-                )
-                .bind(ticket_id)
-                .execute(&pool)
-                .await?;
-                Ok(result.rows_affected() > 0)
-            })
-            .await
+        let result = sqlx::query(
+            "UPDATE tickets SET escrow_reclaimed_at = datetime('now')
+            WHERE id = ? AND escrow_reclaimed_at IS NULL",
+        )
+        .bind(ticket_id.to_string())
+        .execute(&mut *conn)
+        .await?;
+        Ok(result.rows_affected() > 0)
     }
 
     pub async fn update_ticket_payment_request(
@@ -2518,17 +2464,19 @@ impl CompetitionStore {
         let expires_at_str = invoice_expires_at.format(&format).unwrap_or_default();
 
         self.db_connection
-            .execute_write(move |pool| async move {
-                let result = sqlx::query(
-                    "UPDATE tickets SET payment_request = ?, invoice_expires_at = ? WHERE id = ? AND hash = ? AND reserved_by IS NOT NULL",
-                )
-                .bind(payment_request_owned)
-                .bind(expires_at_str)
-                .bind(ticket_id_str)
-                .bind(expected_hash)
-                .execute(&pool)
-                .await?;
-                Ok(result.rows_affected() > 0)
+            .execute_write(move |conn| {
+                Box::pin(async move {
+                    let result = sqlx::query(
+                        "UPDATE tickets SET payment_request = ?, invoice_expires_at = ? WHERE id = ? AND hash = ? AND reserved_by IS NOT NULL",
+                    )
+                    .bind(payment_request_owned)
+                    .bind(expires_at_str)
+                    .bind(ticket_id_str)
+                    .bind(expected_hash)
+                    .execute(&mut *conn)
+                    .await?;
+                    Ok(result.rows_affected() > 0)
+                })
             })
             .await
     }
@@ -2561,33 +2509,33 @@ impl CompetitionStore {
         let ticket_id = ticket.id.to_string();
         let hash = ticket.hash.clone();
         let fee = i64::try_from(network_fee_sats)
-            .map_err(|e| DatabaseWriteError::Sqlx(sqlx::Error::Encode(Box::new(e))))?;
+            .map_err(|e| DatabaseWriteError::Database(sqlx::Error::Encode(Box::new(e))))?;
         self.db_connection
-            .execute_write(move |pool| async move {
-                let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
-                sqlx::query(
-                    "UPDATE tickets SET network_fee_sats = ?, network_fee_hash = hash
-                     WHERE id = ? AND hash = ? AND network_fee_hash IS NOT hash
-                       AND payment_request IS NULL AND paid_at IS NULL
-                       AND reserved_by IS NOT NULL",
-                )
-                .bind(fee)
-                .bind(&ticket_id)
-                .bind(&hash)
-                .execute(&mut *tx)
-                .await?;
-                let fixed: Option<i64> = sqlx::query_scalar(
-                    "SELECT network_fee_sats FROM tickets
-                     WHERE id = ? AND hash = ? AND network_fee_hash = hash",
-                )
-                .bind(&ticket_id)
-                .bind(&hash)
-                .fetch_optional(&mut *tx)
-                .await?;
-                tx.commit().await?;
-                fixed
-                    .map(|fee| u64::try_from(fee).map_err(|e| sqlx::Error::Decode(Box::new(e))))
-                    .transpose()
+            .execute_write(move |conn| {
+                Box::pin(async move {
+                    sqlx::query(
+                        "UPDATE tickets SET network_fee_sats = ?, network_fee_hash = hash
+                         WHERE id = ? AND hash = ? AND network_fee_hash IS NOT hash
+                           AND payment_request IS NULL AND paid_at IS NULL
+                           AND reserved_by IS NOT NULL",
+                    )
+                    .bind(fee)
+                    .bind(&ticket_id)
+                    .bind(&hash)
+                    .execute(&mut *conn)
+                    .await?;
+                    let fixed: Option<i64> = sqlx::query_scalar(
+                        "SELECT network_fee_sats FROM tickets
+                         WHERE id = ? AND hash = ? AND network_fee_hash = hash",
+                    )
+                    .bind(&ticket_id)
+                    .bind(&hash)
+                    .fetch_optional(&mut *conn)
+                    .await?;
+                    fixed
+                        .map(|fee| u64::try_from(fee).map_err(|e| sqlx::Error::Decode(Box::new(e))))
+                        .transpose()
+                })
             })
             .await
     }
@@ -2600,25 +2548,27 @@ impl CompetitionStore {
     ) -> Result<(), DatabaseWriteError> {
         let competition_id = competition_id.to_string();
         let check_json = serde_json::to_string(check)
-            .map_err(|e| DatabaseWriteError::Sqlx(sqlx::Error::Encode(Box::new(e))))?;
+            .map_err(|e| DatabaseWriteError::Database(sqlx::Error::Encode(Box::new(e))))?;
         let checked_at = check
             .checked_at
             .format(&Rfc3339)
-            .map_err(|e| DatabaseWriteError::Sqlx(sqlx::Error::Encode(Box::new(e))))?;
+            .map_err(|e| DatabaseWriteError::Database(sqlx::Error::Encode(Box::new(e))))?;
         self.db_connection
-            .execute_write(move |pool| async move {
-                sqlx::query(
-                    "INSERT INTO competition_kickoff_checks(competition_id, check_json, checked_at)
-                     VALUES (?, ?, ?)
-                     ON CONFLICT(competition_id) DO UPDATE
-                     SET check_json = excluded.check_json, checked_at = excluded.checked_at",
-                )
-                .bind(&competition_id)
-                .bind(&check_json)
-                .bind(&checked_at)
-                .execute(&pool)
-                .await?;
-                Ok(())
+            .execute_write(move |conn| {
+                Box::pin(async move {
+                    sqlx::query(
+                        "INSERT INTO competition_kickoff_checks(competition_id, check_json, checked_at)
+                         VALUES (?, ?, ?)
+                         ON CONFLICT(competition_id) DO UPDATE
+                         SET check_json = excluded.check_json, checked_at = excluded.checked_at",
+                    )
+                    .bind(&competition_id)
+                    .bind(&check_json)
+                    .bind(&checked_at)
+                    .execute(&mut *conn)
+                    .await?;
+                    Ok(())
+                })
             })
             .await
     }
@@ -2670,41 +2620,41 @@ impl CompetitionStore {
             .map_err(|e| sqlx::Error::Encode(Box::new(e)))?;
 
         self.db_connection
-            .execute_write(move |pool| async move {
-                let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
-                let result = sqlx::query(
-                    "UPDATE tickets
-                    SET encrypted_preimage = ?,
-                        preimage_ciphertext = ?,
-                        hash = ?,
-                        ephemeral_pubkey = NULL,
-                        reserved_at = NULL,
-                        reserved_by = NULL,
-                        escrow_transaction = NULL,
-                        payment_request = NULL,
-                        invoice_expires_at = NULL
-                    WHERE id = ? AND hash = ? AND payment_request IS ?
-                    AND paid_at IS NULL
-                    AND settled_at IS NULL",
-                )
-                .bind(new_preimage)
-                .bind(new_ciphertext)
-                .bind(new_hash)
-                .bind(&ticket_id_str)
-                .bind(expected_hash)
-                .bind(expected_invoice)
-                .execute(&mut *tx)
-                .await?;
-                let released = result.rows_affected() > 0;
-                if released {
-                    // The released reservation's Keymeld registration goes with it.
-                    sqlx::query("DELETE FROM ticket_keymeld_registrations WHERE ticket_id = ?")
-                        .bind(&ticket_id_str)
-                        .execute(&mut *tx)
-                        .await?;
-                }
-                tx.commit().await?;
-                Ok(released)
+            .execute_write(move |conn| {
+                Box::pin(async move {
+                    let result = sqlx::query(
+                        "UPDATE tickets
+                        SET encrypted_preimage = ?,
+                            preimage_ciphertext = ?,
+                            hash = ?,
+                            ephemeral_pubkey = NULL,
+                            reserved_at = NULL,
+                            reserved_by = NULL,
+                            escrow_transaction = NULL,
+                            payment_request = NULL,
+                            invoice_expires_at = NULL
+                        WHERE id = ? AND hash = ? AND payment_request IS ?
+                        AND paid_at IS NULL
+                        AND settled_at IS NULL",
+                    )
+                    .bind(new_preimage)
+                    .bind(new_ciphertext)
+                    .bind(new_hash)
+                    .bind(&ticket_id_str)
+                    .bind(expected_hash)
+                    .bind(expected_invoice)
+                    .execute(&mut *conn)
+                    .await?;
+                    let released = result.rows_affected() > 0;
+                    if released {
+                        // The released reservation's Keymeld registration goes with it.
+                        sqlx::query("DELETE FROM ticket_keymeld_registrations WHERE ticket_id = ?")
+                            .bind(&ticket_id_str)
+                            .execute(&mut *conn)
+                            .await?;
+                    }
+                    Ok(released)
+                })
             })
             .await
     }
@@ -2719,15 +2669,17 @@ impl CompetitionStore {
         let escrow_transaction_owned = escrow_transaction.to_string();
 
         self.db_connection
-            .execute_write(move |pool| async move {
-                // Once bytes can be published, a retry must not replace them.
-                let result = sqlx::query("UPDATE tickets SET escrow_transaction = ? WHERE id = ? AND hash = ? AND reserved_at IS NOT NULL AND paid_at IS NOT NULL AND settled_at IS NULL AND escrow_transaction IS NULL")
-                    .bind(escrow_transaction_owned)
-                    .bind(ticket_id_str)
-                    .bind(expected_hash)
-                    .execute(&pool)
-                    .await?;
-                Ok(result.rows_affected() > 0)
+            .execute_write(move |conn| {
+                Box::pin(async move {
+                    // Once bytes can be published, a retry must not replace them.
+                    let result = sqlx::query("UPDATE tickets SET escrow_transaction = ? WHERE id = ? AND hash = ? AND reserved_at IS NOT NULL AND paid_at IS NOT NULL AND settled_at IS NULL AND escrow_transaction IS NULL")
+                        .bind(escrow_transaction_owned)
+                        .bind(ticket_id_str)
+                        .bind(expected_hash)
+                        .execute(&mut *conn)
+                        .await?;
+                    Ok(result.rows_affected() > 0)
+                })
             })
             .await
     }
@@ -2752,36 +2704,36 @@ impl CompetitionStore {
         };
 
         self.db_connection
-            .execute_write(move |pool| async move {
-                let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
-                let result = sqlx::query(
-                    "UPDATE tickets
-                    SET
-                        encrypted_preimage = ?,
-                        preimage_ciphertext = ?,
-                        hash = ?,
-                        payment_request = NULL,
-                        paid_at = NULL,
-                        settled_at = NULL,
-                        escrow_transaction = NULL,
-                        ephemeral_pubkey = NULL,
-                        reserved_by = NULL,
-                        reserved_at = NULL
-                        WHERE id = ?",
-                )
-                .bind(new_preimage_hex_owned)
-                .bind(new_ciphertext)
-                .bind(new_hash_owned)
-                .bind(&ticket_id_str)
-                .execute(&mut *tx)
-                .await?;
-                // The released reservation's Keymeld registration goes with it.
-                sqlx::query("DELETE FROM ticket_keymeld_registrations WHERE ticket_id = ?")
+            .execute_write(move |conn| {
+                Box::pin(async move {
+                    let result = sqlx::query(
+                        "UPDATE tickets
+                        SET
+                            encrypted_preimage = ?,
+                            preimage_ciphertext = ?,
+                            hash = ?,
+                            payment_request = NULL,
+                            paid_at = NULL,
+                            settled_at = NULL,
+                            escrow_transaction = NULL,
+                            ephemeral_pubkey = NULL,
+                            reserved_by = NULL,
+                            reserved_at = NULL
+                            WHERE id = ?",
+                    )
+                    .bind(new_preimage_hex_owned)
+                    .bind(new_ciphertext)
+                    .bind(new_hash_owned)
                     .bind(&ticket_id_str)
-                    .execute(&mut *tx)
+                    .execute(&mut *conn)
                     .await?;
-                tx.commit().await?;
-                Ok(result.rows_affected() > 0)
+                    // The released reservation's Keymeld registration goes with it.
+                    sqlx::query("DELETE FROM ticket_keymeld_registrations WHERE ticket_id = ?")
+                        .bind(&ticket_id_str)
+                        .execute(&mut *conn)
+                        .await?;
+                    Ok(result.rows_affected() > 0)
+                })
             })
             .await
     }
@@ -2797,17 +2749,19 @@ impl CompetitionStore {
         let competition_id_str = competition_id.to_string();
 
         self.db_connection
-            .execute_write(move |pool| async move {
-                let result = sqlx::query(
-                    "UPDATE competitions
-                    SET keymeld_session = ?
-                    WHERE id = ?",
-                )
-                .bind(session_json)
-                .bind(competition_id_str)
-                .execute(&pool)
-                .await?;
-                Ok(result.rows_affected() > 0)
+            .execute_write(move |conn| {
+                Box::pin(async move {
+                    let result = sqlx::query(
+                        "UPDATE competitions
+                        SET keymeld_session = ?
+                        WHERE id = ?",
+                    )
+                    .bind(session_json)
+                    .bind(competition_id_str)
+                    .execute(&mut *conn)
+                    .await?;
+                    Ok(result.rows_affected() > 0)
+                })
             })
             .await
     }
@@ -2834,25 +2788,20 @@ impl CompetitionStore {
     }
 
     /// Clear a Keymeld session for a competition (e.g., on failure or completion)
+    #[sole_writer::write(db = self.db_connection, conn)]
     pub async fn clear_keymeld_session(
         &self,
         competition_id: Uuid,
     ) -> Result<bool, DatabaseWriteError> {
-        let competition_id_str = competition_id.to_string();
-
-        self.db_connection
-            .execute_write(move |pool| async move {
-                let result = sqlx::query(
-                    "UPDATE competitions
-                    SET keymeld_session = NULL
-                    WHERE id = ?",
-                )
-                .bind(competition_id_str)
-                .execute(&pool)
-                .await?;
-                Ok(result.rows_affected() > 0)
-            })
-            .await
+        let result = sqlx::query(
+            "UPDATE competitions
+            SET keymeld_session = NULL
+            WHERE id = ?",
+        )
+        .bind(competition_id.to_string())
+        .execute(&mut *conn)
+        .await?;
+        Ok(result.rows_affected() > 0)
     }
 
     /// Get a single entry by its ID
@@ -2907,40 +2856,35 @@ impl CompetitionStore {
 
     /// Delete a competition and all related data (tickets, entries, payouts)
     /// This should only be used for competitions that have not started (no paid entries)
+    #[sole_writer::write(db = self.db_connection, conn)]
     pub async fn delete_competition(&self, competition_id: Uuid) -> Result<(), DatabaseWriteError> {
         let id_str = competition_id.to_string();
-        self.db_connection
-            .execute_write(move |pool| async move {
-                let mut transaction = pool.begin_with("BEGIN IMMEDIATE").await?;
-                // Delete payouts for entries in this competition
-                sqlx::query(
-                    "DELETE FROM payouts WHERE entry_id IN (SELECT id FROM entries WHERE event_id = ?)"
-                )
-                .bind(&id_str)
-                .execute(&mut *transaction)
-                .await?;
+        // Delete payouts for entries in this competition
+        sqlx::query(
+            "DELETE FROM payouts WHERE entry_id IN (SELECT id FROM entries WHERE event_id = ?)",
+        )
+        .bind(&id_str)
+        .execute(&mut *conn)
+        .await?;
 
-                // Delete entries for this competition
-                sqlx::query("DELETE FROM entries WHERE event_id = ?")
-                    .bind(&id_str)
-                    .execute(&mut *transaction)
-                    .await?;
+        // Delete entries for this competition
+        sqlx::query("DELETE FROM entries WHERE event_id = ?")
+            .bind(&id_str)
+            .execute(&mut *conn)
+            .await?;
 
-                // Delete tickets for this competition
-                sqlx::query("DELETE FROM tickets WHERE event_id = ?")
-                    .bind(&id_str)
-                    .execute(&mut *transaction)
-                    .await?;
+        // Delete tickets for this competition
+        sqlx::query("DELETE FROM tickets WHERE event_id = ?")
+            .bind(&id_str)
+            .execute(&mut *conn)
+            .await?;
 
-                // Delete the competition itself
-                sqlx::query("DELETE FROM competitions WHERE id = ?")
-                    .bind(&id_str)
-                    .execute(&mut *transaction)
-                    .await?;
+        // Delete the competition itself
+        sqlx::query("DELETE FROM competitions WHERE id = ?")
+            .bind(&id_str)
+            .execute(&mut *conn)
+            .await?;
 
-                transaction.commit().await?;
-                Ok(())
-            })
-            .await
+        Ok(())
     }
 }

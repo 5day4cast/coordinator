@@ -101,13 +101,15 @@ impl Fixture {
     async fn sql(&self, sql: impl Into<String>, binds: Vec<String>) {
         let sql = sql.into();
         self.db
-            .execute_write(move |pool| async move {
-                let mut query = sqlx::query(sqlx::AssertSqlSafe(sql));
-                for bind in binds {
-                    query = query.bind(bind);
-                }
-                query.execute(&pool).await?;
-                Ok(())
+            .execute_write(move |conn| {
+                Box::pin(async move {
+                    let mut query = sqlx::query(sqlx::AssertSqlSafe(sql));
+                    for bind in binds {
+                        query = query.bind(bind);
+                    }
+                    query.execute(&mut *conn).await?;
+                    Ok(())
+                })
             })
             .await
             .unwrap();
@@ -135,43 +137,45 @@ impl Fixture {
         let (competition, session_id) = (id.to_string(), session.to_owned());
         let created = self.at(-10 * DAY);
         self.db
-            .execute_write(move |pool| async move {
-                sqlx::query(sqlx::AssertSqlSafe(format!(
-                    "INSERT INTO competitions (id, created_at, event_submission, keymeld_session)
-                     VALUES (?, {created}, '{{}}', ?)"
-                )))
-                .bind(&competition)
-                .bind(stored)
-                .execute(&pool)
-                .await?;
-                sqlx::query(
-                    "INSERT INTO keymeld_protocol_state (session_id, version, encrypted_state, format)
-                     VALUES (?, 12, 'sealed manifest or root', ?)
-                     ON CONFLICT(session_id) DO NOTHING",
-                )
-                .bind(&session_id)
-                .bind(format)
-                .execute(&pool)
-                .await?;
-                sqlx::query(
-                    "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < ?1)
-                     INSERT INTO keymeld_protocol_parts (session_id, digest, body)
-                     SELECT ?2, randomblob(32), zeroblob(1500) FROM n WHERE i <= ?1",
-                )
-                .bind(parts)
-                .bind(&session_id)
-                .execute(&pool)
-                .await?;
-                sqlx::query(
-                    "INSERT INTO refund_invoice_authorizations
-                         (keygen_session_id, user_id, invoice, authorization)
-                     VALUES (?, ?, 'lnbcrt1refund', 'authenticated receipt')",
-                )
-                .bind(&session_id)
-                .bind(Uuid::now_v7().to_string())
-                .execute(&pool)
-                .await?;
-                Ok(())
+            .execute_write(move |conn| {
+                Box::pin(async move {
+                    sqlx::query(sqlx::AssertSqlSafe(format!(
+                        "INSERT INTO competitions (id, created_at, event_submission, keymeld_session)
+                         VALUES (?, {created}, '{{}}', ?)"
+                    )))
+                    .bind(&competition)
+                    .bind(stored)
+                    .execute(&mut *conn)
+                    .await?;
+                    sqlx::query(
+                        "INSERT INTO keymeld_protocol_state (session_id, version, encrypted_state, format)
+                         VALUES (?, 12, 'sealed manifest or root', ?)
+                         ON CONFLICT(session_id) DO NOTHING",
+                    )
+                    .bind(&session_id)
+                    .bind(format)
+                    .execute(&mut *conn)
+                    .await?;
+                    sqlx::query(
+                        "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < ?1)
+                         INSERT INTO keymeld_protocol_parts (session_id, digest, body)
+                         SELECT ?2, randomblob(32), zeroblob(1500) FROM n WHERE i <= ?1",
+                    )
+                    .bind(parts)
+                    .bind(&session_id)
+                    .execute(&mut *conn)
+                    .await?;
+                    sqlx::query(
+                        "INSERT INTO refund_invoice_authorizations
+                             (keygen_session_id, user_id, invoice, authorization)
+                         VALUES (?, ?, 'lnbcrt1refund', 'authenticated receipt')",
+                    )
+                    .bind(&session_id)
+                    .bind(Uuid::now_v7().to_string())
+                    .execute(&mut *conn)
+                    .await?;
+                    Ok(())
+                })
             })
             .await
             .unwrap();

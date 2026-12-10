@@ -76,12 +76,16 @@ pub struct SignupRow {
 
 impl MainnetSignupStore {
     /// The unique key makes retries and concurrent submissions idempotent.
+    #[sole_writer::write(conn)]
     pub async fn insert(&self, email: String, at: OffsetDateTime) -> Result<(), Error> {
         let created_at = at.format(&Rfc3339).expect("UTC timestamp formats");
-        self.db.execute_write(move |pool| async move {
-            sqlx::query("INSERT INTO mainnet_signups (email, created_at) VALUES (?, ?) ON CONFLICT(email) DO NOTHING")
-                .bind(email).bind(created_at).execute(&pool).await.map(|_| ())
-        }).await?;
+        sqlx::query(
+            "INSERT INTO mainnet_signups (email, created_at) VALUES (?, ?) ON CONFLICT(email) DO NOTHING",
+        )
+        .bind(email)
+        .bind(created_at)
+        .execute(&mut *conn)
+        .await?;
         Ok(())
     }
 

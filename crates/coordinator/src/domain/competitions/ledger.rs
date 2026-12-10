@@ -572,31 +572,33 @@ mod tests {
         let (event, pubkey) = (event.to_string(), pubkey.to_owned());
         let ids = (entry.clone(), ticket.clone());
         database
-            .execute_write(move |pool| async move {
-                sqlx::query(
-                    "INSERT INTO tickets (id, event_id, encrypted_preimage, hash, reserved_at,
-                         paid_at, network_fee_sats)
-                     VALUES (?, ?, 'encrypted', ?, datetime('now'), '2026-09-01 10:00:00', 50)",
-                )
-                .bind(&ticket)
-                .bind(&event)
-                .bind(format!("hash-{ticket}"))
-                .execute(&pool)
-                .await?;
-                sqlx::query(
-                    "INSERT INTO entries (id, event_id, ticket_id, pubkey, ephemeral_pubkey,
-                         payout_hash, entry_submission)
-                     VALUES (?, ?, ?, ?, ?, ?, '{}')",
-                )
-                .bind(&entry)
-                .bind(&event)
-                .bind(&ticket)
-                .bind(&pubkey)
-                .bind(format!("pubkey-{entry}"))
-                .bind(format!("hash-{entry}"))
-                .execute(&pool)
-                .await?;
-                Ok(())
+            .execute_write(move |conn| {
+                Box::pin(async move {
+                    sqlx::query(
+                        "INSERT INTO tickets (id, event_id, encrypted_preimage, hash, reserved_at,
+                             paid_at, network_fee_sats)
+                         VALUES (?, ?, 'encrypted', ?, datetime('now'), '2026-09-01 10:00:00', 50)",
+                    )
+                    .bind(&ticket)
+                    .bind(&event)
+                    .bind(format!("hash-{ticket}"))
+                    .execute(&mut *conn)
+                    .await?;
+                    sqlx::query(
+                        "INSERT INTO entries (id, event_id, ticket_id, pubkey, ephemeral_pubkey,
+                             payout_hash, entry_submission)
+                         VALUES (?, ?, ?, ?, ?, ?, '{}')",
+                    )
+                    .bind(&entry)
+                    .bind(&event)
+                    .bind(&ticket)
+                    .bind(&pubkey)
+                    .bind(format!("pubkey-{entry}"))
+                    .bind(format!("hash-{entry}"))
+                    .execute(&mut *conn)
+                    .await?;
+                    Ok(())
+                })
             })
             .await
             .unwrap();
@@ -605,13 +607,15 @@ mod tests {
 
     async fn run(database: &DBConnection, sql: &'static str, binds: Vec<String>) {
         database
-            .execute_write(move |pool| async move {
-                let mut query = sqlx::query(sql);
-                for bind in binds {
-                    query = query.bind(bind);
-                }
-                query.execute(&pool).await?;
-                Ok(())
+            .execute_write(move |conn| {
+                Box::pin(async move {
+                    let mut query = sqlx::query(sql);
+                    for bind in binds {
+                        query = query.bind(bind);
+                    }
+                    query.execute(&mut *conn).await?;
+                    Ok(())
+                })
             })
             .await
             .unwrap();
@@ -622,20 +626,22 @@ mod tests {
         let failed = (state == "failed").then(|| "2026-09-03T11:00:00Z".to_owned());
         let (id, entry) = (Uuid::now_v7().to_string(), entry.to_owned());
         database
-            .execute_write(move |pool| async move {
-                sqlx::query(
-                    "INSERT INTO payouts (id, entry_id, payout_payment_request,
-                         payout_amount_sats, initiated_at, succeed_at, failed_at)
-                     VALUES (?, ?, 'lnbc1', ?, '2026-09-03T10:00:00.123456789Z', ?, ?)",
-                )
-                .bind(id)
-                .bind(entry)
-                .bind(sats)
-                .bind(settled)
-                .bind(failed)
-                .execute(&pool)
-                .await?;
-                Ok(())
+            .execute_write(move |conn| {
+                Box::pin(async move {
+                    sqlx::query(
+                        "INSERT INTO payouts (id, entry_id, payout_payment_request,
+                             payout_amount_sats, initiated_at, succeed_at, failed_at)
+                         VALUES (?, ?, 'lnbc1', ?, '2026-09-03T10:00:00.123456789Z', ?, ?)",
+                    )
+                    .bind(id)
+                    .bind(entry)
+                    .bind(sats)
+                    .bind(settled)
+                    .bind(failed)
+                    .execute(&mut *conn)
+                    .await?;
+                    Ok(())
+                })
             })
             .await
             .unwrap();

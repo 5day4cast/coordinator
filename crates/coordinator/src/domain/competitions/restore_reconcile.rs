@@ -324,36 +324,32 @@ impl CompetitionStore {
 
     /// Mark a failed payout paid with LND's proof, unless the entry has another live payout,
     /// which the one-live-payout rule forbids. Returns whether it was marked.
+    #[sole_writer::write(db = self.db_connection, conn, now)]
     async fn revive_paid_payout(
         &self,
         payout_id: Uuid,
         proof: String,
     ) -> Result<bool, DatabaseWriteError> {
-        let id = payout_id.to_string();
-        let now = OffsetDateTime::now_utc()
+        let now = now
             .format(&Rfc3339)
             .map_err(|e| sqlx::Error::Encode(Box::new(e)))?;
-        self.db_connection
-            .execute_write(move |pool| async move {
-                let changed = sqlx::query(
-                    "UPDATE payouts
-                     SET succeed_at = ?, failed_at = NULL, error = NULL,
-                         payment_preimage = COALESCE(payment_preimage, ?)
-                     WHERE id = ? AND failed_at IS NOT NULL AND succeed_at IS NULL
-                       AND NOT EXISTS (SELECT 1 FROM payouts other
-                                       WHERE other.entry_id = payouts.entry_id
-                                         AND other.id != payouts.id
-                                         AND other.failed_at IS NULL)",
-                )
-                .bind(now)
-                .bind(proof)
-                .bind(id)
-                .execute(&pool)
-                .await?
-                .rows_affected();
-                Ok(changed == 1)
-            })
-            .await
+        let changed = sqlx::query(
+            "UPDATE payouts
+             SET succeed_at = ?, failed_at = NULL, error = NULL,
+                 payment_preimage = COALESCE(payment_preimage, ?)
+             WHERE id = ? AND failed_at IS NOT NULL AND succeed_at IS NULL
+               AND NOT EXISTS (SELECT 1 FROM payouts other
+                               WHERE other.entry_id = payouts.entry_id
+                                 AND other.id != payouts.id
+                                 AND other.failed_at IS NULL)",
+        )
+        .bind(now)
+        .bind(proof)
+        .bind(payout_id.to_string())
+        .execute(&mut *conn)
+        .await?
+        .rows_affected();
+        Ok(changed == 1)
     }
 
     /// When the database was last written, by the competitions, entries, tickets and payouts it
@@ -385,33 +381,40 @@ impl CompetitionStore {
         amount_sats: u64,
         reason: &str,
     ) -> Result<bool, DatabaseWriteError> {
-        let (entry, hash, reason) = (
+        self.hold_payout_owned(
             entry_id.to_string(),
             payment_hash.to_owned(),
+            i64::try_from(amount_sats).unwrap_or(i64::MAX),
             reason.to_owned(),
-        );
-        let amount = i64::try_from(amount_sats).unwrap_or(i64::MAX);
-        let now = OffsetDateTime::now_utc()
+        )
+        .await
+    }
+
+    #[sole_writer::write(db = self.db_connection, conn, now)]
+    async fn hold_payout_owned(
+        &self,
+        entry: String,
+        hash: String,
+        amount: i64,
+        reason: String,
+    ) -> Result<bool, DatabaseWriteError> {
+        let now = now
             .format(&Rfc3339)
             .map_err(|e| sqlx::Error::Encode(Box::new(e)))?;
-        self.db_connection
-            .execute_write(move |pool| async move {
-                let inserted = sqlx::query(
-                    "INSERT OR IGNORE INTO payout_holds
-                         (entry_id, payment_hash, amount_sats, reason, held_at)
-                     VALUES (?, ?, ?, ?, ?)",
-                )
-                .bind(entry)
-                .bind(hash)
-                .bind(amount)
-                .bind(reason)
-                .bind(now)
-                .execute(&pool)
-                .await?
-                .rows_affected();
-                Ok(inserted == 1)
-            })
-            .await
+        let inserted = sqlx::query(
+            "INSERT OR IGNORE INTO payout_holds
+                 (entry_id, payment_hash, amount_sats, reason, held_at)
+             VALUES (?, ?, ?, ?, ?)",
+        )
+        .bind(entry)
+        .bind(hash)
+        .bind(amount)
+        .bind(reason)
+        .bind(now)
+        .execute(&mut *conn)
+        .await?
+        .rows_affected();
+        Ok(inserted == 1)
     }
 
     /// Whether the entry's Lightning payout is held.
@@ -450,23 +453,19 @@ impl CompetitionStore {
             .collect()
     }
 
+    #[sole_writer::write(db = self.db_connection, conn, now)]
     async fn release_payout_hold(&self, entry_id: Uuid) -> Result<u64, DatabaseWriteError> {
-        let entry = entry_id.to_string();
-        let now = OffsetDateTime::now_utc()
+        let now = now
             .format(&Rfc3339)
             .map_err(|e| sqlx::Error::Encode(Box::new(e)))?;
-        self.db_connection
-            .execute_write(move |pool| async move {
-                Ok(sqlx::query(
-                    "UPDATE payout_holds SET released_at = ?
-                     WHERE entry_id = ? AND released_at IS NULL",
-                )
-                .bind(now)
-                .bind(entry)
-                .execute(&pool)
-                .await?
-                .rows_affected())
-            })
-            .await
+        Ok(sqlx::query(
+            "UPDATE payout_holds SET released_at = ?
+             WHERE entry_id = ? AND released_at IS NULL",
+        )
+        .bind(now)
+        .bind(entry_id.to_string())
+        .execute(&mut *conn)
+        .await?
+        .rows_affected())
     }
 }

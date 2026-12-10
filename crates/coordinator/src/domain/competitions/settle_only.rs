@@ -120,35 +120,39 @@ impl CompetitionStore {
         competition_id: Uuid,
         lease: &Lease,
     ) -> Result<bool, DatabaseWriteError> {
-        let id = competition_id.to_string();
-        let lease = lease.clone();
-        let now = OffsetDateTime::now_utc()
+        self.cancel_unstarted_owned(competition_id.to_string(), lease.clone())
+            .await
+    }
+
+    #[sole_writer::write(db = self.db_connection, conn, now)]
+    async fn cancel_unstarted_owned(
+        &self,
+        id: String,
+        lease: Lease,
+    ) -> Result<bool, DatabaseWriteError> {
+        let now = now
             .format(&time::format_description::well_known::Rfc3339)
             .map_err(|error| sqlx::Error::Encode(Box::new(error)))?;
-        self.db_connection
-            .execute_write(move |pool| async move {
-                let changed = sqlx::query(
-                    "UPDATE competitions SET cancelled_at = ?
-                     WHERE id = ? AND kind != 'queued'
-                       AND cancelled_at IS NULL AND failed_at IS NULL AND completed_at IS NULL
-                       AND contract_parameters IS NULL AND contracted_at IS NULL
-                       AND signed_at IS NULL AND funding_outpoint IS NULL
-                       AND funding_broadcasted_at IS NULL AND funding_confirmed_at IS NULL
-                       AND NOT EXISTS (SELECT 1 FROM ark_funded_competitions a
-                                       WHERE a.event_id = competitions.id
-                                         AND a.commitment_tx IS NOT NULL)
-                       AND EXISTS (SELECT 1 FROM leases WHERE resource = ? AND holder = ? AND token = ?)",
-                )
-                .bind(now)
-                .bind(id)
-                .bind(lease.resource)
-                .bind(lease.holder)
-                .bind(lease.token)
-                .execute(&pool)
-                .await?
-                .rows_affected();
-                Ok(changed == 1)
-            })
-            .await
+        let changed = sqlx::query(
+            "UPDATE competitions SET cancelled_at = ?
+             WHERE id = ? AND kind != 'queued'
+               AND cancelled_at IS NULL AND failed_at IS NULL AND completed_at IS NULL
+               AND contract_parameters IS NULL AND contracted_at IS NULL
+               AND signed_at IS NULL AND funding_outpoint IS NULL
+               AND funding_broadcasted_at IS NULL AND funding_confirmed_at IS NULL
+               AND NOT EXISTS (SELECT 1 FROM ark_funded_competitions a
+                               WHERE a.event_id = competitions.id
+                                 AND a.commitment_tx IS NOT NULL)
+               AND EXISTS (SELECT 1 FROM leases WHERE resource = ? AND holder = ? AND token = ?)",
+        )
+        .bind(now)
+        .bind(id)
+        .bind(lease.resource)
+        .bind(lease.holder)
+        .bind(lease.token)
+        .execute(&mut *conn)
+        .await?
+        .rows_affected();
+        Ok(changed == 1)
     }
 }

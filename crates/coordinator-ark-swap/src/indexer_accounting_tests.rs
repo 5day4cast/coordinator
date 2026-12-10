@@ -83,7 +83,7 @@ async fn actual_rpc_traffic_is_counted_paced_and_blocked_after_failure() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("swaps.sqlite");
     let key = || crate::preimages::PreimageKey::from_wallet_secret(&[1; 32]);
-    let store = crate::store::Store::open(&path, key()).await.unwrap();
+    let store = crate::store::TestStore::open(&path, key()).await.unwrap();
     let id = uuid::Uuid::now_v7();
     let now = 1_800_000_000;
     assert!(store
@@ -98,7 +98,7 @@ async fn actual_rpc_traffic_is_counted_paced_and_blocked_after_failure() {
         .await
         .is_err());
     drop(store);
-    let reopened = crate::store::Store::open(&path, key()).await.unwrap();
+    let reopened = crate::store::TestStore::open(&path, key()).await.unwrap();
     for tick in now..now + 10 {
         if reopened
             .reserve_indexer_lookup("payment", id, tick)
@@ -157,13 +157,13 @@ async fn shared_quota_bounds_actual_requests() {
     let background = BACKGROUND_REQUESTS as usize;
     let total = REQUESTS as usize;
     let directory = tempfile::tempdir().unwrap();
-    let store = crate::store::Store::open(
+    let store = crate::store::TestStore::open(
         &directory.path().join("quota.sqlite"),
         crate::preimages::PreimageKey::from_wallet_secret(&[1; 32]),
     )
     .await
     .unwrap();
-    let shared = store.clone();
+    let shared = (*store).clone();
     let received = Arc::new(AtomicUsize::new(0));
     let counted = received.clone();
     let app = Router::new()
@@ -200,7 +200,7 @@ async fn shared_quota_bounds_actual_requests() {
             axum::serve(listener, app).await.unwrap()
         }));
     }
-    ark_grpc::set_vtxo_request_budget(&urls[0], Arc::new(store)).await;
+    ark_grpc::set_vtxo_request_budget(&urls[0], Arc::new((*store).clone())).await;
     let mut clients = Vec::new();
     for (index, url) in urls.iter().enumerate() {
         if index > 0 {

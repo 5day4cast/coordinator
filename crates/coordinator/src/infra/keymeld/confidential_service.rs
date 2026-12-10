@@ -1380,11 +1380,11 @@ impl Keymeld for KeymeldService {
         let saved_invoice = invoice.clone();
         let keygen_id = session.session_id.to_string();
         let user_id = user.to_string();
-        self.database()?.execute_write(move |pool| async move {
+        self.database()?.execute_write(move |conn| Box::pin(async move {
             sqlx::query("INSERT INTO refund_invoice_authorizations (keygen_session_id, user_id, invoice, authorization) VALUES (?, ?, ?, ?) ON CONFLICT(keygen_session_id, user_id, invoice) DO UPDATE SET authorization = excluded.authorization")
-                .bind(keygen_id).bind(user_id).bind(saved_invoice).bind(authorization).execute(&pool).await?;
+                .bind(keygen_id).bind(user_id).bind(saved_invoice).bind(authorization).execute(&mut *conn).await?;
             Ok(())
-        }).await.map_err(|e| invalid(format!("Cannot persist refund invoice authorization: {e}")))?;
+        })).await.map_err(|e| invalid(format!("Cannot persist refund invoice authorization: {e}")))?;
         Ok(invoice)
     }
 

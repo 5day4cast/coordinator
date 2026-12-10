@@ -35,11 +35,8 @@ use uuid::Uuid;
 use crate::{
     config::{APISettings, RateLimitSettings, Settings},
     domain::{leaderboard::Metric, Competition, CreateEvent, UserEntry},
-    infra::{
-        db::DBConnection,
-        oracle::{AddEventEntry, ValueOptions, WeatherChoices},
-    },
-    startup::{app, build_app, AppState},
+    infra::oracle::{AddEventEntry, ValueOptions, WeatherChoices},
+    startup::{app, build_app, AppState, DatabaseHandles},
 };
 
 /// What the stand-in oracle answers.
@@ -92,7 +89,7 @@ pub(super) struct Coordinator {
     pub(super) router: Router,
     tasks: TaskTracker,
     cancel: CancellationToken,
-    pub(super) databases: Vec<DBConnection>,
+    pub(super) databases: DatabaseHandles,
     _data: tempfile::TempDir,
 }
 
@@ -173,18 +170,20 @@ impl Coordinator {
         let (id, ticket_id) = (Uuid::now_v7(), Uuid::now_v7());
         let (event_id, ticket) = (competition.id.to_string(), ticket_id.to_string());
         self.databases[0]
-            .execute_write(move |pool| async move {
-                sqlx::query(
-                    "INSERT INTO tickets (id, event_id, encrypted_preimage, hash, reserved_at, \
-                     paid_at, settled_at) VALUES (?, ?, 'preimage', ?, datetime('now'), \
-                     datetime('now'), datetime('now'))",
-                )
-                .bind(&ticket)
-                .bind(event_id)
-                .bind(format!("hash-{ticket}"))
-                .execute(&pool)
-                .await?;
-                Ok(())
+            .execute_write(move |conn| {
+                Box::pin(async move {
+                    sqlx::query(
+                        "INSERT INTO tickets (id, event_id, encrypted_preimage, hash, reserved_at, \
+                         paid_at, settled_at) VALUES (?, ?, 'preimage', ?, datetime('now'), \
+                         datetime('now'), datetime('now'))",
+                    )
+                    .bind(&ticket)
+                    .bind(event_id)
+                    .bind(format!("hash-{ticket}"))
+                    .execute(&mut *conn)
+                    .await?;
+                    Ok(())
+                })
             })
             .await
             .unwrap();
@@ -265,9 +264,7 @@ impl Coordinator {
             handle.abort();
         }
         self.tasks.wait().await;
-        for database in self.databases {
-            database.close().await.unwrap();
-        }
+        self.databases.close().await.unwrap();
     }
 }
 
@@ -565,14 +562,16 @@ async fn set_columns(coordinator: &Coordinator, id: Uuid, columns: Vec<(&'static
             .join(", ")
     );
     coordinator.databases[0]
-        .execute_write(move |pool| async move {
-            // The column names are this file's literals; the values are bound.
-            let mut query = sqlx::query(sqlx::AssertSqlSafe(sql));
-            for (_, value) in columns {
-                query = query.bind(value);
-            }
-            query.bind(id.to_string()).execute(&pool).await?;
-            Ok(())
+        .execute_write(move |conn| {
+            Box::pin(async move {
+                // The column names are this file's literals; the values are bound.
+                let mut query = sqlx::query(sqlx::AssertSqlSafe(sql));
+                for (_, value) in columns {
+                    query = query.bind(value);
+                }
+                query.bind(id.to_string()).execute(&mut *conn).await?;
+                Ok(())
+            })
         })
         .await
         .unwrap();
