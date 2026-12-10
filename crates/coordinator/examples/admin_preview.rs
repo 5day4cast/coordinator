@@ -129,6 +129,7 @@ fn main() -> anyhow::Result<()> {
     payments_preview(&out)?;
     scorecard_preview(&out)?;
     stats_preview(&out)?;
+    visitors_ux_preview(&out)?;
     Ok(())
 }
 
@@ -1094,5 +1095,138 @@ fn stats_preview(out: &std::path::Path) -> anyhow::Result<()> {
     )
     .into_string();
     std::fs::write(out.join("stats-andon.html"), page)?;
+    Ok(())
+}
+
+fn visitors_ux_preview(out: &std::path::Path) -> anyhow::Result<()> {
+    use coordinator::{
+        config::LogsSettings,
+        domain::admin_ux::{UxBucket, UxReport, UxWindow},
+        infra::visitor_logs::{FrictionReport, FrictionSession, VisitorLogs, Window},
+        templates::admin::{
+            visitors::{visitors_page_with_ux, VisitorQuery},
+            visitors_ux::friction_sessions_fragment,
+        },
+    };
+    use std::collections::BTreeMap;
+    let now = time::OffsetDateTime::now_utc();
+    let report = UxReport {
+        window: UxWindow::Day,
+        generated_at: now,
+        telemetry_enabled: true,
+        page_views_total: 412,
+        game_page_views: 158,
+        top_pages: vec![],
+        marks: BTreeMap::from([
+            ("login_start".into(), 26),
+            ("login_ok".into(), 23),
+            ("login_fail".into(), 3),
+            ("session_restored".into(), 64),
+            ("signup_start".into(), 19),
+            ("signup_validation_fail".into(), 4),
+            ("signup_step1_ok".into(), 15),
+            ("signup_ok".into(), 13),
+            ("signup_fail".into(), 2),
+            ("picks_incomplete".into(), 14),
+            ("entry_auth_gate".into(), 11),
+            ("entry_start".into(), 52),
+            ("pay_shown".into(), 48),
+            ("pay_copy".into(), 19),
+            ("pay_closed_unpaid".into(), 7),
+            ("pay_reopen".into(), 4),
+            ("pay_ok".into(), 39),
+            ("pay_expired".into(), 3),
+            ("pay_fail".into(), 1),
+            ("entry_done".into(), 38),
+            ("entry_fail".into(), 1),
+            ("satchel_handoff".into(), 12),
+            ("satchel_popup_blocked".into(), 2),
+            ("payout_modal_open".into(), 5),
+            ("payout_submit".into(), 4),
+            ("payout_ok".into(), 4),
+            ("ln_address_ok".into(), 7),
+            ("ln_address_fail".into(), 1),
+        ]),
+        js_errors_total: 3,
+        js_error_pareto: vec![
+            UxBucket {
+                key: "entry_form.js:412 · TypeError: cannot read properties of null".into(),
+                count: 2,
+                share_pct: 66.7,
+            },
+            UxBucket {
+                key: "satchel.js:96 · Error: signer refused".into(),
+                count: 1,
+                share_pct: 33.3,
+            },
+        ],
+        htmx_errors_total: 4,
+        htmx_5xx_total: 1,
+        htmx_error_pareto: vec![
+            UxBucket {
+                key: "GET /competitions/:id/tickets/:id/status -> 503".into(),
+                count: 1,
+                share_pct: 25.0,
+            },
+            UxBucket {
+                key: "POST /api/v1/users/username/register -> 400".into(),
+                count: 3,
+                share_pct: 75.0,
+            },
+        ],
+        slow_htmx_total: 6,
+        slow_htmx_pareto: vec![UxBucket {
+            key: "GET /competitions/:id/leaderboard".into(),
+            count: 6,
+            share_pct: 100.0,
+        }],
+        slow_pages_total: 3,
+        slow_pages_pareto: vec![UxBucket {
+            key: "/competitions/:id".into(),
+            count: 3,
+            share_pct: 100.0,
+        }],
+    };
+    let logs = VisitorLogs::from_settings(&LogsSettings::default());
+    let friction = FrictionReport {
+        total_sessions_scanned: 42,
+        sessions: vec![FrictionSession {
+            sid: "Xq3vT9mPa1Lw0Zb8Yc7Rkd".into(),
+            first_ns: (now - time::Duration::minutes(25)).unix_timestamp_nanos() as i64,
+            last_ns: (now - time::Duration::minutes(20)).unix_timestamp_nanos() as i64,
+            js_errors: 1,
+            htmx_errors: 1,
+            marks: vec![
+                "picks_incomplete".into(),
+                "entry_start".into(),
+                "pay_shown".into(),
+                "pay_closed_unpaid".into(),
+            ],
+            reasons: vec![
+                "1 JS error(s)".into(),
+                "1 failed HTMX request(s)".into(),
+                "Opened payment modal without paying".into(),
+            ],
+        }],
+        truncated: false,
+        took: std::time::Duration::from_millis(85),
+    };
+    let page = admin_base(
+        &AdminPageConfig {
+            title: "Visitors & UX preview",
+            api_base: "",
+            oracle_base: "",
+            explorer_url: "",
+            network: "signet",
+            csrf_token: None,
+        },
+        maud::html! {
+            p.notice { "Synthetic layout preview · no real browser sessions" }
+            (visitors_page_with_ux(&logs, &VisitorQuery::default(), Some(&report)))
+            div.admin-workspace { (friction_sessions_fragment(Ok(&friction), Window::Day)) }
+        },
+    )
+    .into_string();
+    std::fs::write(out.join("visitors-ux-andon.html"), page)?;
     Ok(())
 }

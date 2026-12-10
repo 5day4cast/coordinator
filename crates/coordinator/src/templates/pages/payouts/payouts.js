@@ -300,6 +300,7 @@ function openPayoutModal(button) {
   // Open modal
   const modal = document.getElementById("payoutModal");
   openModal(modal, button);
+  window.fdcMark?.("payout_modal_open");
 }
 
 /**
@@ -334,6 +335,7 @@ async function submitPayoutInvoice() {
   }
 
   payoutSubmissionPending = true;
+  window.fdcMark?.("payout_submit");
   submitBtn.disabled = true;
   submitBtn.classList.add("is-loading");
   errorDiv.classList.add("hidden");
@@ -363,10 +365,12 @@ async function submitPayoutInvoice() {
       );
     }
 
+    window.fdcMark?.("payout_ok");
     // Success - close modal and refresh the page
     if (currentPayoutData === payout) closeModal(document.getElementById("payoutModal"));
     reloadPayouts();
   } catch (error) {
+    window.fdcMark?.("payout_fail");
     if (isActive()) {
       errorDiv.textContent = error.message || "Failed to submit payout";
       errorDiv.classList.remove("hidden");
@@ -484,8 +488,10 @@ async function saveLightningAddress() {
   button.classList.add("is-loading");
   try {
     await payoutsInstance.saveLightningAddress(address);
+    window.fdcMark?.("ln_address_ok");
     reloadPayouts();
   } catch (error) {
+    window.fdcMark?.("ln_address_fail");
     console.error("Saving Lightning Address failed:", error);
     if (errorElement)
       errorElement.textContent = await requestErrorMessage(
@@ -516,8 +522,10 @@ async function downloadRecoveryFile() {
     link.href = url;
     link.download = name;
     link.click();
+    window.fdcMark?.("recovery_kit_ok");
     setTimeout(() => URL.revokeObjectURL(url), 1000);
   } catch (error) {
+    window.fdcMark?.("recovery_kit_fail");
     console.error("Recovery file download failed:", error);
     showPayoutsError(await requestErrorMessage(error, "Could not download the recovery file"));
   }

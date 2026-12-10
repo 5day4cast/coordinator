@@ -561,3 +561,65 @@ fn fixture_raw() -> Vec<(BTreeMap<String, String>, i64, String)> {
         ),
     ]
 }
+
+#[test]
+fn build_friction_report_flags_stuck_and_errored_sessions_only() {
+    let app = app_labels("coordinator");
+    let clean_sid = "CleanSid00000000000001";
+    let stuck_sid = "StuckSid00000000000002";
+    let err_sid = "ErrorSid00000000000003";
+
+    let lines = vec![
+        // Clean session: opened pay, paid, entry done -> should not be flagged.
+        parse_line(
+            &app,
+            T0,
+            &format!("ui_event: ui_event site=5day4cast rid={RID} sid={clean_sid} ip={IP} ev=mark page=/competitions/1 name=pay_shown"),
+        ),
+        parse_line(
+            &app,
+            T0 + MS,
+            &format!("ui_event: ui_event site=5day4cast rid={RID} sid={clean_sid} ip={IP} ev=mark page=/competitions/1 name=pay_ok"),
+        ),
+        parse_line(
+            &app,
+            T0 + 2 * MS,
+            &format!("ui_event: ui_event site=5day4cast rid={RID} sid={clean_sid} ip={IP} ev=mark page=/competitions/1 name=entry_done"),
+        ),
+        // Stuck session: paid in UI, never reached entry_done.
+        parse_line(
+            &app,
+            T0 + 10 * MS,
+            &format!("ui_event: ui_event site=5day4cast rid={RID} sid={stuck_sid} ip={IP} ev=mark page=/competitions/1 name=pay_shown"),
+        ),
+        parse_line(
+            &app,
+            T0 + 11 * MS,
+            &format!("ui_event: ui_event site=5day4cast rid={RID} sid={stuck_sid} ip={IP} ev=mark page=/competitions/1 name=pay_ok"),
+        ),
+        // Errored session: JS error + HTMX 503.
+        parse_line(
+            &app,
+            T0 + 20 * MS,
+            &format!("ui_event: ui_event site=5day4cast rid={RID2} sid={err_sid} ip={IP} ev=js_error page=/ msg=\"TypeError\" src=entry.js line=12"),
+        ),
+        parse_line(
+            &app,
+            T0 + 21 * MS,
+            &format!("ui_event: ui_event site=5day4cast rid={RID2} sid={err_sid} ip={IP} ev=htmx page=/ verb=POST path=/api/v1/tickets status=503 ms=450"),
+        ),
+    ];
+
+    let report = build_friction_report(lines, false);
+    assert_eq!(report.total_sessions_scanned, 3);
+    assert_eq!(report.sessions.len(), 2);
+    // Errored session sorts ahead of error-free stuck session.
+    assert_eq!(report.sessions[0].sid, err_sid);
+    assert_eq!(report.sessions[0].js_errors, 1);
+    assert_eq!(report.sessions[0].htmx_errors, 1);
+    assert_eq!(report.sessions[1].sid, stuck_sid);
+    assert!(report.sessions[1]
+        .reasons
+        .iter()
+        .any(|r| r.contains("Paid in UI without entry_done")));
+}

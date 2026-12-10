@@ -79,7 +79,7 @@ The beacon records:
 | `submit` | `form` (the form's id) |
 | `htmx` | `verb`, `path` (no query), `status`, `ms`, and the response's `X-Request-Id` |
 | `js_error` | `msg`, `src` (file name only), `line` |
-| `mark` | `name`: `login_start`, `login_ok`, `login_fail`, `signup_ok`, `pay_shown`, `pay_ok`, `entry_done` |
+| `mark` | `name`: auth (`login_start`, `login_ok`, `login_fail`, `session_restored`, `signup_start`, `signup_validation_fail`, `signup_step1_ok`, `signup_ok`, `signup_fail`), entry & pay (`picks_incomplete`, `entry_auth_gate`, `entry_start`, `pay_shown`, `pay_copy`, `pay_closed_unpaid`, `pay_reopen`, `pay_ok`, `pay_expired`, `pay_fail`, `entry_done`, `entry_fail`), Satchel (`satchel_handoff`, `satchel_popup_blocked`, `satchel_fail`), payouts & account (`payout_modal_open`, `payout_submit`, `payout_ok`, `payout_fail`, `ln_address_ok`, `ln_address_fail`, `recovery_kit_ok`, `recovery_kit_fail`) |
 
 It never reads input, textarea or select values or editable text, and ignores everything inside `[data-telemetry="off"]`: the log-in, sign-up and password reset dialogs, the invoice field, the Lightning Address fields and the payouts address panel.
 The recovery page does not load the bundle.

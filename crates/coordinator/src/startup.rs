@@ -386,6 +386,8 @@ pub struct AppState {
     pub http_context: Arc<HttpContext>,
     /// Per-session and global caps on browser telemetry events.
     pub telemetry_caps: Arc<crate::api::telemetry::TelemetryCaps>,
+    /// Anonymous hourly rollup buffer for browser telemetry signals.
+    pub telemetry_rollups: Arc<crate::domain::admin_ux::TelemetryRollupBuffer>,
     /// The feedback form's messages, proof of work and limits.
     pub feedback: Arc<crate::domain::feedback::Feedback>,
     pub mainnet_signup: Arc<crate::domain::mainnet_signup::MainnetSignup>,
@@ -1057,6 +1059,7 @@ pub async fn build_app(
         signup_pow: Arc::new(SignupPow::new(config.pow_settings)),
         http_context: Arc::new(HttpContext::from_settings(&config.http_context)?),
         telemetry_caps: Arc::default(),
+        telemetry_rollups: Arc::default(),
         mainnet_signup: Arc::new(crate::domain::mainnet_signup::MainnetSignup::new(
             config.mainnet_signup_settings.enabled,
             users_db_clone.clone(),
@@ -1500,6 +1503,10 @@ pub fn admin_app(app_state: Arc<AppState>, access: Arc<AdminAccess>, network: Ne
             "/visitors/results",
             get(crate::api::routes::visitors_results_handler),
         )
+        .route(
+            "/visitors/friction",
+            get(crate::api::routes::visitors_friction_handler),
+        )
         .route("/funds", get(crate::api::routes::funds_page))
         .route("/funds/tickets/{id}", get(crate::api::routes::funds_ticket))
         .route("/funds/chain/{id}", get(crate::api::routes::funds_chain))
@@ -1887,6 +1894,7 @@ mod startup_tests {
         ("POST", FEEDBACK_PATH),
         ("GET", "/admin/visitors"),
         ("GET", "/admin/visitors/results"),
+        ("GET", "/admin/visitors/friction"),
         ("GET", "/admin/watch-videos"),
         ("POST", "/admin/watch-videos/highlights"),
         ("POST", "/admin/watch-videos/highlights/reset"),
@@ -3281,6 +3289,19 @@ mod startup_tests {
             "{st}"
         );
         assert!(st.contains("Repeat player skill"), "{st}");
+
+        let (status, _, vis) = send(&admin, request("GET", "/admin/visitors", &bearer, "")).await;
+        assert_eq!(status, StatusCode::OK, "{vis}");
+        assert!(vis.contains("Entry &amp; payment UI line"), "{vis}");
+        assert!(vis.contains("JS error Pareto"), "{vis}");
+
+        let (status, _, fric) = send(
+            &admin,
+            request("GET", "/admin/visitors/friction", &bearer, ""),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{fric}");
+        assert!(fric.contains("Visitor logs are not configured."), "{fric}");
         test.stop().await;
     }
 

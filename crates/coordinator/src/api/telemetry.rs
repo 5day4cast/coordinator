@@ -17,7 +17,10 @@ use std::{
 use axum::{
     body::Bytes,
     extract::State,
-    http::{header::CONTENT_TYPE, HeaderMap, StatusCode},
+    http::{
+        header::{CONTENT_TYPE, USER_AGENT},
+        HeaderMap, StatusCode,
+    },
 };
 use log::info;
 use serde::Deserialize;
@@ -25,6 +28,7 @@ use std::sync::Arc;
 
 use crate::{
     api::request_context::{log_value, valid_request_id, valid_session_id, RequestContext},
+    domain::admin_ux::normalize_path,
     metrics::TELEMETRY_EVENTS_DROPPED,
     startup::AppState,
 };
@@ -127,22 +131,131 @@ pub async fn post_telemetry(
         .filter(|rid| valid_request_id(rid))
         .unwrap_or("-");
 
+    let is_synthetic = headers
+        .get(USER_AGENT)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|ua| ua.to_ascii_lowercase().contains("synth"));
+    let now_ts = time::OffsetDateTime::now_utc().unix_timestamp();
+
     let total = batch.events.len();
     let wanted = total.min(MAX_EVENTS_PER_BATCH);
     let admitted = state
         .telemetry_caps
         .admit(&batch.sid, wanted, Instant::now());
     let mut dropped = total - admitted;
+    let mut should_flush = false;
     for event in batch.events.into_iter().take(admitted) {
         match ui_event_line(&batch.sid, page_rid, &context.ip.to_string(), &event) {
-            Some(line) => info!(target: "ui_event", "{line}"),
+            Some(line) => {
+                info!(target: "ui_event", "{line}");
+                if !is_synthetic {
+                    should_flush |= record_rollup(&state.telemetry_rollups, now_ts, &event);
+                }
+            }
             None => dropped += 1,
         }
+    }
+    if should_flush {
+        let coordinator = Arc::clone(&state.coordinator);
+        let rollups = Arc::clone(&state.telemetry_rollups);
+        tokio::spawn(async move {
+            if let Err(err) = coordinator.flush_telemetry_rollups(&rollups).await {
+                log::warn!("Background telemetry rollup flush failed: {err}");
+            }
+        });
     }
     if dropped > 0 {
         TELEMETRY_EVENTS_DROPPED.inc_by(dropped as u64);
     }
     StatusCode::NO_CONTENT
+}
+
+/// Record anonymous, scrubbed aggregate counters for `/admin/visitors` UX boards.
+/// Never stores IPs, session ids, request ids, or user identifiers.
+fn record_rollup(
+    buffer: &crate::domain::admin_ux::TelemetryRollupBuffer,
+    now_ts: i64,
+    event: &Event,
+) -> bool {
+    let mut flush = false;
+    match event.ev.as_str() {
+        "page_view" => {
+            let raw = path_only(event.page.as_deref().unwrap_or("/"));
+            let page = normalize_path(&raw);
+            flush |= buffer.record(now_ts, "page_view", &page);
+            if event.ttfb.is_some_and(|v| v.is_finite() && v > 400.0) {
+                flush |= buffer.record(now_ts, "page_slow", &page);
+            }
+        }
+        "vitals" => {
+            let raw = path_only(event.page.as_deref().unwrap_or("/"));
+            let page = normalize_path(&raw);
+            let slow_lcp = event.lcp.is_some_and(|v| v.is_finite() && v > 2500.0);
+            let slow_inp = event.inp.is_some_and(|v| v.is_finite() && v > 200.0);
+            if slow_lcp || slow_inp {
+                flush |= buffer.record(now_ts, "page_slow", &page);
+            }
+        }
+        "mark" => {
+            if let Some(name) = event.name.as_deref() {
+                if crate::domain::admin_ux::is_known_mark(name) {
+                    flush |= buffer.record(now_ts, "mark", name);
+                }
+            }
+        }
+        "js_error" => {
+            let src = event
+                .src
+                .as_deref()
+                .map(|s| {
+                    path_only(s)
+                        .rsplit('/')
+                        .next()
+                        .unwrap_or_default()
+                        .to_owned()
+                })
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| "script".into());
+            let line = event
+                .line
+                .filter(|v| v.is_finite())
+                .map(|v| format!(":{}", v.round() as i64))
+                .unwrap_or_default();
+            let msg = scrub(event.msg.as_deref().unwrap_or("error"));
+            let key = format!("{src}{line} · {msg}");
+            flush |= buffer.record(now_ts, "js_error", &key);
+        }
+        "htmx" => {
+            let verb = match event
+                .verb
+                .as_deref()
+                .unwrap_or("GET")
+                .to_ascii_uppercase()
+                .as_str()
+            {
+                "GET" => "GET",
+                "POST" => "POST",
+                "PUT" => "PUT",
+                "PATCH" => "PATCH",
+                "DELETE" => "DELETE",
+                "HEAD" => "HEAD",
+                _ => "OTHER",
+            };
+            let raw = path_only(event.path.as_deref().unwrap_or("/"));
+            let path = normalize_path(&raw);
+            if let Some(status) = event.status.filter(|v| v.is_finite()) {
+                let code = status.round() as i64;
+                if code == 0 || code >= 400 {
+                    flush |= buffer.record(now_ts, "htmx_err", &format!("{verb} {path} -> {code}"));
+                }
+            }
+            if event.ms.is_some_and(|v| v.is_finite() && v > 400.0) {
+                flush |= buffer.record(now_ts, "htmx_slow", &format!("{verb} {path}"));
+            }
+        }
+        _ => {}
+    }
+    flush
 }
 
 /// `ui_event site=5day4cast rid=… sid=… ip=… ev=… page=… k=v …`, or `None` for an event type
@@ -468,5 +581,52 @@ mod tests {
         )
         .unwrap();
         assert_eq!(batch.events[0].name.as_deref(), Some("login_ok"));
+    }
+
+    #[test]
+    fn record_rollup_normalizes_paths_filters_unknown_marks_and_scrubs_errors() {
+        let buf = crate::domain::admin_ux::TelemetryRollupBuffer::default();
+        let ts = 1_700_000_123;
+        record_rollup(
+            &buf,
+            ts,
+            &event(
+                r#"{"ev":"page_view","page":"https://5day4cast.com/competitions/0199c1a2-0000-7000-8000-000000000001?tab=picks","ttfb":550}"#,
+            ),
+        );
+        record_rollup(&buf, ts, &event(r#"{"ev":"mark","name":"pay_shown"}"#));
+        record_rollup(
+            &buf,
+            ts,
+            &event(r#"{"ev":"mark","name":"forged_random_mark"}"#),
+        );
+        record_rollup(
+            &buf,
+            ts,
+            &event(
+                r#"{"ev":"js_error","msg":"bad lnbc1xyz","src":"https://x/assets/app.js?v=2","line":10}"#,
+            ),
+        );
+        record_rollup(
+            &buf,
+            ts,
+            &event(
+                r#"{"ev":"htmx","verb":"WEIRD","path":"/api/v1/tickets/0199c1a2-0000-7000-8000-000000000001?x=1","status":503,"ms":800}"#,
+            ),
+        );
+
+        let items = buf.take_pending();
+        let has = |kind: &str, key: &str| {
+            items
+                .iter()
+                .any(|(_, k, v, c)| k == kind && v == key && *c == 1)
+        };
+        assert!(has("page_view", "/competitions/:id"));
+        assert!(has("page_slow", "/competitions/:id"));
+        assert!(has("mark", "pay_shown"));
+        assert!(!items.iter().any(|(_, _, v, _)| v == "forged_random_mark"));
+        assert!(has("js_error", "app.js:10 · [redacted]"));
+        assert!(has("htmx_err", "OTHER /api/v1/tickets/:id -> 503"));
+        assert!(has("htmx_slow", "OTHER /api/v1/tickets/:id"));
     }
 }

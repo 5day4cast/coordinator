@@ -16,11 +16,14 @@ use serde::Deserialize;
 use super::admin::render_admin_fragment;
 use crate::{
     api::admin_auth::AdminCsrf,
-    domain::Error,
+    domain::{admin_ux::UxWindow, Error},
     infra::visitor_logs::{Search, Window},
     startup::AppState,
-    templates::admin::visitors::{
-        visitors_error, visitors_invalid, visitors_page, visitors_results, VisitorQuery,
+    templates::admin::{
+        visitors::{
+            visitors_error, visitors_invalid, visitors_page_with_ux, visitors_results, VisitorQuery,
+        },
+        visitors_ux::friction_sessions_fragment,
     },
 };
 
@@ -37,19 +40,27 @@ pub struct VisitorParams {
     #[serde(default)]
     window: String,
     #[serde(default)]
+    ux_window: String,
+    #[serde(default)]
     synth: String,
 }
 
 impl VisitorParams {
-    fn query(self) -> VisitorQuery {
-        VisitorQuery {
-            window: Window::parse(&self.window).unwrap_or_default(),
-            synthetic: !self.synth.is_empty(),
-            ip: self.ip,
-            rid: self.rid,
-            sid: self.sid,
-            user: self.user,
-        }
+    fn query(self) -> (VisitorQuery, UxWindow) {
+        let ux_window = UxWindow::parse(&self.ux_window)
+            .or_else(|| UxWindow::parse(&self.window))
+            .unwrap_or_default();
+        (
+            VisitorQuery {
+                window: Window::parse(&self.window).unwrap_or_default(),
+                synthetic: !self.synth.is_empty(),
+                ip: self.ip,
+                rid: self.rid,
+                sid: self.sid,
+                user: self.user,
+            },
+            ux_window,
+        )
     }
 }
 
@@ -59,8 +70,36 @@ pub async fn visitors_page_handler(
     Query(params): Query<VisitorParams>,
     headers: HeaderMap,
 ) -> Html<String> {
-    let content = visitors_page(&state.visitor_logs, &params.query());
+    let (query, ux_window) = params.query();
+    let ux = if query.is_empty() {
+        state
+            .coordinator
+            .admin_ux_report(
+                &state.telemetry_rollups,
+                ux_window,
+                crate::api::telemetry::enabled(),
+            )
+            .await
+            .ok()
+    } else {
+        None
+    };
+    let content = visitors_page_with_ux(&state.visitor_logs, &query, ux.as_ref());
     render_admin_fragment(&headers, &state, &csrf, "Visitors", content)
+}
+
+/// Async fragment listing recent stuck or errored browser sessions from Loki.
+pub async fn visitors_friction_handler(
+    State(state): State<Arc<AppState>>,
+    Query(params): Query<VisitorParams>,
+) -> Html<String> {
+    let (query, _) = params.query();
+    let result = state
+        .visitor_logs
+        .recent_friction_sessions(query.window, query.synthetic)
+        .await;
+    let content = friction_sessions_fragment(result.as_ref(), query.window);
+    Html(content.into_string())
 }
 
 /// The results fragment the page loads.
@@ -68,7 +107,7 @@ pub async fn visitors_results_handler(
     State(state): State<Arc<AppState>>,
     Query(params): Query<VisitorParams>,
 ) -> Html<String> {
-    let query = params.query();
+    let (query, _) = params.query();
     let search = match search(&state, &query).await {
         Ok(search) => search,
         Err(reason) => return Html(visitors_invalid(&reason).into_string()),
