@@ -143,7 +143,7 @@ fn songs(state: &AppState) -> Vec<String> {
         .unwrap_or_default()
 }
 
-/// Live NOAA GOES loops ("22,000 Miles Up") and curated highlight clips ("Highlights") for the
+/// NOAA GOES loops ("Orbit Today") and curated highlight clips ("Satellite Classics") for the
 /// Watch party's satellite monitors.
 async fn watch_video_playlists(
     state: &AppState,

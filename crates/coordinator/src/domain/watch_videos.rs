@@ -1,9 +1,9 @@
-//! Watch party video channel curation: live auto-updating NOAA GOES loops ("22,000 Miles Up")
-//! and manually curated clips ("Highlights", from `ui_settings.loops`).
+//! Watch party video channel curation: auto-updating NOAA GOES loops ("Orbit Today") and
+//! manually curated clips ("Satellite Classics", from `ui_settings.loops`).
 //!
 //! By default each channel runs its built-in lineup (`ChannelSelection::Default`): 38 wide +
-//! regional live NOAA loops for "22,000 Miles Up", and all clips discovered in the configured
-//! media folder for "Highlights". Operators can switch either channel to a curated subset from
+//! regional NOAA loops for "Orbit Today", and all clips discovered in the configured
+//! media folder for "Satellite Classics". Operators can switch either channel to a curated subset from
 //! `/admin/watch-videos`, persisted in the users SQLite database.
 
 use std::collections::BTreeSet;
@@ -13,7 +13,7 @@ use sqlx::Row;
 use time::{format_description::well_known::Rfc3339, OffsetDateTime, UtcOffset};
 
 use crate::{
-    api::satellite::{live_loop_options, LiveLoopOption},
+    api::satellite::{live_loop_options, loop_hours, LiveLoopOption},
     domain::Error,
     infra::{db::DBConnection, satellite_manifest::SatelliteManifest},
 };
@@ -23,9 +23,9 @@ pub const HIGHLIGHT_CREDIT: &str = "CSU/CIRA & NOAA";
 /// The two Watch party satellite video channels.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum WatchVideoChannel {
-    /// Live auto-updating NOAA GOES loops ("22,000 Miles Up").
+    /// Auto-updating NOAA GOES loops ("Orbit Today").
     Live,
-    /// Manually curated clips from the media folder ("Highlights").
+    /// Manually curated clips from the media folder ("Satellite Classics").
     Highlights,
 }
 
@@ -189,9 +189,10 @@ pub fn resolve_live_option(
             None,
         ),
     };
+    let hours = loop_hours(option.sector, option.view);
     let about = match updated_at.as_deref().and_then(format_utc_hhmm) {
-        Some(hhmm) => format!("Live · {} · {hhmm} · NOAA", option.satellite),
-        None => format!("Live · {} · NOAA/NESDIS", option.satellite),
+        Some(hhmm) => format!("{} · {hhmm} · NOAA · Last {hours} hours", option.satellite),
+        None => format!("{} · NOAA/NESDIS · Last {hours} hours", option.satellite),
     };
     WatchLoopItem {
         url,
@@ -200,7 +201,7 @@ pub fn resolve_live_option(
     }
 }
 
-/// Resolve the active "22,000 Miles Up" live playlist for the Watch party.
+/// Resolve the active "Orbit Today" playlist for the Watch party.
 pub fn resolve_live_loops(
     manifest: Option<&SatelliteManifest>,
     selection: &ChannelSelection,
@@ -212,7 +213,7 @@ pub fn resolve_live_loops(
         .collect()
 }
 
-/// Resolve the active "Highlights" playlist from discovered media-folder URLs.
+/// Resolve the active "Satellite Classics" playlist from discovered media-folder URLs.
 pub fn resolve_highlight_loops(
     urls: &[String],
     selection: &ChannelSelection,
@@ -396,7 +397,10 @@ mod tests {
         assert_eq!(default_loops.len(), 38);
         assert_eq!(default_loops[0].url, "/satellite/conus/geocolor");
         assert_eq!(default_loops[0].title, "Continental US — GeoColor");
-        assert_eq!(default_loops[0].about, "Live · GOES-19 · NOAA/NESDIS");
+        assert_eq!(
+            default_loops[0].about,
+            "GOES-19 · NOAA/NESDIS · Last 4 hours"
+        );
 
         let curated = resolve_live_loops(
             None,
@@ -409,6 +413,7 @@ mod tests {
         assert_eq!(curated.len(), 2);
         assert_eq!(curated[0].url, "/satellite/eus/geocolor");
         assert_eq!(curated[1].url, "/satellite/ak/vapor");
+        assert_eq!(curated[1].about, "GOES-18 · NOAA/NESDIS · Last 8 hours");
     }
 
     #[test]

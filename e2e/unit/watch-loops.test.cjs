@@ -34,13 +34,13 @@ test("roomLoopItem normalizes structured live items and legacy URL strings", () 
       ...roomLoopItem({
         url: "https://satellite.5day4cast.com/v/conus-geocolor/abc.mp4",
         title: "Continental US — GeoColor",
-        about: "Live · GOES-19 · 15:54 UTC · NOAA",
+        about: "GOES-19 · 15:54 UTC · NOAA · Last 4 hours",
       }),
     },
     {
       url: "https://satellite.5day4cast.com/v/conus-geocolor/abc.mp4",
       title: "Continental US — GeoColor",
-      about: "Live · GOES-19 · 15:54 UTC · NOAA",
+      about: "GOES-19 · 15:54 UTC · NOAA · Last 4 hours",
     },
   );
   assert.deepEqual(
@@ -55,13 +55,13 @@ test("roomLoopItem normalizes structured live items and legacy URL strings", () 
   );
 });
 
-test("22,000 Miles Up and Highlights offer independently and refresh live URLs", async () => {
+test("Orbit Today and Satellite Classics offer independently and refresh live URLs", async () => {
   let fetched = 0;
   const freshLive = [
     {
       url: "https://satellite.5day4cast.com/v/conus-geocolor/v2.mp4",
       title: "Continental US — GeoColor",
-      about: "Live · GOES-19 · 16:24 UTC · NOAA",
+      about: "GOES-19 · 16:24 UTC · NOAA · Last 4 hours",
     },
   ];
   const freshHighlights = [
@@ -91,11 +91,11 @@ test("22,000 Miles Up and Highlights offer independently and refresh live URLs",
   assert.equal(bundle.roomOffered("highlights"), false);
 
   assert.deepEqual([...bundle.roomPlateText({ channel: "loops" })], [
-    "22,000 Miles Up",
-    "NOAA GOES · Live",
+    "Orbit Today",
+    "NOAA GOES",
   ]);
   assert.deepEqual([...bundle.roomPlateText({ channel: "highlights" })], [
-    "Highlights",
+    "Satellite Classics",
     "CSU/CIRA & NOAA",
   ]);
 

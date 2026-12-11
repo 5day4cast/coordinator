@@ -117,7 +117,7 @@ impl LoopSource {
     }
 }
 
-/// Wide continental and ocean-basin NOAA GOES loops for the Watch party's live "22,000 Miles Up"
+/// Wide continental and ocean-basin NOAA GOES loops for the Watch party's "Orbit Today"
 /// channel. Each entry is mirrored alongside the regional sector loops by `sync-satellite` and
 /// served on demand at `/satellite/{sector}/{view}` when CDN mirroring is unconfigured.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -245,7 +245,7 @@ pub const WIDE_LOOPS: &[WideLoop] = &[
     },
 ];
 
-/// One live NOAA GOES loop selectable for the Watch party's "22,000 Miles Up" channel.
+/// One live NOAA GOES loop selectable for the Watch party's "Orbit Today" channel.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LiveLoopOption {
     /// Manifest key (`"{sector}/{view}"`), e.g. `"conus/geocolor"` or `"ne/geocolor"`.
@@ -299,6 +299,22 @@ fn satellite_label(code: &str) -> &'static str {
         "GOES19" => "GOES-19",
         "GOES18" => "GOES-18",
         _ => "GOES",
+    }
+}
+
+/// How many hours a loop covers. NOAA makes Alaska's, Hawaii's, the Western US GeoColor and the
+/// ocean views from an image every 10 minutes, about 8 hours of them. The rest, and every
+/// lightning view, come from an image every 5 minutes, about 4 hours.
+pub fn loop_hours(sector: &str, view: &str) -> u8 {
+    let every_ten_minutes = view != "lightning"
+        && matches!(
+            sector,
+            "ak" | "hi" | "wus" | "taw" | "tpw" | "car" | "na" | "np"
+        );
+    if every_ten_minutes {
+        8
+    } else {
+        4
     }
 }
 

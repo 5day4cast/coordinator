@@ -1,5 +1,5 @@
-//! The operator's Watch videos page: curates which live NOAA GOES loops play on
-//! "22,000 Miles Up" and which uploaded clips play on "Highlights".
+//! The operator's Watch videos page: curates which NOAA GOES loops play on
+//! "Orbit Today" and which uploaded clips play on "Satellite Classics".
 
 use maud::{html, Markup};
 
@@ -29,7 +29,7 @@ pub struct HighlightsSection<'a> {
     pub error: Option<&'a str>,
 }
 
-/// View model for the live "22,000 Miles Up" curation section.
+/// View model for the "Orbit Today" curation section.
 pub struct LiveSection<'a> {
     pub cdn_url: Option<&'a str>,
     pub manifest_updated_at: Option<&'a str>,
@@ -46,9 +46,9 @@ pub fn watch_videos_page(highlights: &HighlightsSection<'_>, live: &LiveSection<
             h1 { "Watch videos" }
             p.note {
                 "The Watch party offers two satellite video channels: "
-                strong { "22,000 Miles Up" }
-                " streams live NOAA GOES weather loops that auto-update every 30 minutes, and "
-                strong { "Highlights" }
+                strong { "Orbit Today" }
+                " plays NOAA GOES loops of the last 4 to 8 hours that keep updating, and "
+                strong { "Satellite Classics" }
                 " plays curated clips from the media folder."
             }
 
@@ -68,8 +68,8 @@ pub fn live_summary_card(live: &LiveSection<'_>, oob: bool) -> Markup {
     let live_cdn = live.options.iter().filter(|opt| opt.cdn_synced).count();
     html! {
         article id="watch-live-summary" class="wallet-card" hx-swap-oob=[oob.then_some("true")] {
-            p.eyebrow { "Live weather" }
-            h2 { "22,000 Miles Up" }
+            p.eyebrow { "Recent weather" }
+            h2 { "Orbit Today" }
             dl.signal-values {
                 div {
                     dt { "Lineup" }
@@ -113,7 +113,7 @@ pub fn highlights_summary_card(highlights: &HighlightsSection<'_>, oob: bool) ->
     html! {
         article id="watch-highlights-summary" class="wallet-card" hx-swap-oob=[oob.then_some("true")] {
             p.eyebrow { "Curated clips" }
-            h2 { "Highlights" }
+            h2 { "Satellite Classics" }
             dl.signal-values {
                 div {
                     dt { "Lineup" }
@@ -173,22 +173,22 @@ pub fn highlights_form(section: &HighlightsSection<'_>) -> Markup {
              data-video-curation="highlights" {
             div.video-section-head {
                 div {
-                    h2 { "Highlights channel" }
+                    h2 { "Satellite Classics channel" }
                     p.note {
                         @if section.state.selection.is_curated() {
                             "Curated selection active: "
                             strong data-selected-count { (selected_count) }
-                            " of " (total) " clips play on the Highlights channel."
+                            " of " (total) " clips play on the Satellite Classics channel."
                         } @else {
                             "Automatic mode: all " (total) " clips in the folder play ("
                             strong data-selected-count { (selected_count) }
-                            " checked). Save a selection to curate specific highlights."
+                            " checked). Save a selection to curate specific clips."
                         }
                     }
                 }
                 div.video-save-actions {
                     @if section.folder_url.is_some() && !section.options.is_empty() {
-                        button type="submit" { "Save curated highlights" }
+                        button type="submit" { "Save curated clips" }
                     }
                     @if section.state.selection.is_curated() {
                         button type="button" class="video-secondary"
@@ -221,7 +221,7 @@ pub fn highlights_form(section: &HighlightsSection<'_>) -> Markup {
 
             @if section.folder_url.is_none() {
                 p.notice {
-                    "No highlights folder is configured. Set " code { "[ui_settings.loops].url" }
+                    "No Satellite Classics folder is configured. Set " code { "[ui_settings.loops].url" }
                     " to a public S3 folder of MP4/WebM clips."
                 }
             } @else if section.options.is_empty() {
@@ -233,7 +233,7 @@ pub fn highlights_form(section: &HighlightsSection<'_>) -> Markup {
             } @else {
                 div.video-curation-bar {
                     label.video-filter-label {
-                        span.is-sr-only { "Filter highlights" }
+                        span.is-sr-only { "Filter clips" }
                         input type="search" data-video-filter
                               placeholder="Filter by title, date, or imagery…" autocomplete="off";
                     }
@@ -304,16 +304,16 @@ pub fn live_form(section: &LiveSection<'_>) -> Markup {
              data-video-curation="live" {
             div.video-section-head {
                 div {
-                    h2 { "22,000 Miles Up channel (live NOAA GOES)" }
+                    h2 { "Orbit Today channel (NOAA GOES)" }
                     p.note {
                         @if section.state.selection.is_curated() {
                             "Custom lineup active: "
                             strong data-selected-count { (selected_count) }
-                            " of " (total) " live NOAA loops play and auto-update with the weather."
+                            " of " (total) " NOAA loops play and keep updating."
                         } @else {
                             "Default lineup active: "
                             strong data-selected-count { (selected_count) }
-                            " of " (total) " live NOAA loops (wide views + regional GeoColor and Lightning)."
+                            " of " (total) " NOAA loops (wide views + regional GeoColor and Lightning)."
                         }
                     }
                 }
@@ -338,7 +338,7 @@ pub fn live_form(section: &LiveSection<'_>) -> Markup {
 
             div.video-curation-bar {
                 label.video-filter-label {
-                    span.is-sr-only { "Filter live loops" }
+                    span.is-sr-only { "Filter loops" }
                     input type="search" data-video-filter
                           placeholder="Filter by region, view, sector code, or satellite…" autocomplete="off";
                 }
@@ -457,8 +457,8 @@ mod tests {
         };
         let html = watch_videos_page(&highlights, &live).into_string();
         assert!(html.contains("Watch videos"));
-        assert!(html.contains("22,000 Miles Up"));
-        assert!(html.contains("Highlights channel"));
+        assert!(html.contains("Orbit Today"));
+        assert!(html.contains("Satellite Classics channel"));
         assert!(html.contains("Saved."));
         assert!(html.contains("R2 CDN"));
         assert!(html.contains("15:54 UTC"));

@@ -123,8 +123,8 @@ pub fn watch_page(
             // What goes fullscreen: the bar, the monitors and, unless the player hides it, the
             // chat.
             // Each satellite channel is offered when it has loops to play: `data-loops` holds
-            // live auto-updating NOAA GOES views ("22,000 Miles Up") and `data-highlights` holds
-            // operator-curated clips ("Highlights").
+            // auto-updating NOAA GOES views ("Orbit Today") and `data-highlights` holds
+            // operator-curated clips ("Satellite Classics").
             div id="watchRoom"
                 data-loops=[(!loops.is_empty()).then(|| serde_json::to_string(loops).unwrap_or_default())]
                 data-highlights=[(!highlights.is_empty()).then(|| serde_json::to_string(highlights).unwrap_or_default())] {
@@ -518,7 +518,7 @@ mod tests {
         let loops = [WatchLoopItem {
             url: "/satellite/conus/geocolor".to_owned(),
             title: "Continental US — GeoColor".to_owned(),
-            about: "Live · GOES-19 · NOAA/NESDIS".to_owned(),
+            about: "GOES-19 · NOAA/NESDIS · Last 4 hours".to_owned(),
         }];
         let highlights = [WatchLoopItem {
             url: "https://media.example/Satellite%20loops/2019-06-24%20Raikoke.mp4".to_owned(),

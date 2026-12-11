@@ -572,10 +572,10 @@ const ROOM_CHANNELS = {
   // The graph draws from the hourly screen's data, so it needs that screen on too.
   hourly: { label: "Hourly forecast", displays: ["hourly", "hourly-graph"] },
   regional: { label: "Regional and travel", displays: ["regional-forecast", "travel"] },
-  // Live auto-updating NOAA GOES satellite loops.
-  loops: { label: "22,000 Miles Up", displays: [], loops: "live", credit: "NOAA GOES · Live" },
+  // NOAA GOES satellite loops of the last few hours, kept up to date.
+  loops: { label: "Orbit Today", displays: [], loops: "live", credit: "NOAA GOES" },
   // Manually curated highlight clips from the site's media folder.
-  highlights: { label: "Highlights", displays: [], loops: "highlights", credit: "CSU/CIRA & NOAA" },
+  highlights: { label: "Satellite Classics", displays: [], loops: "highlights", credit: "CSU/CIRA & NOAA" },
 };
 
 // Each monitor's channel until the player tunes it. A site with no satellite loops shows the

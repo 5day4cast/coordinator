@@ -488,7 +488,7 @@ pub struct AppState {
     /// The feedback form's messages, proof of work and limits.
     pub feedback: Arc<crate::domain::feedback::Feedback>,
     pub mainnet_signup: Arc<crate::domain::mainnet_signup::MainnetSignup>,
-    /// Operator curation for the Watch party's live NOAA GOES and Highlights channels.
+    /// Operator curation for the Watch party's Orbit Today and Satellite Classics channels.
     pub watch_videos: Arc<crate::domain::watch_videos::WatchVideoStore>,
     /// Visitor logs for the operator's Visitors page.
     pub visitor_logs: Arc<crate::infra::visitor_logs::VisitorLogs>,
