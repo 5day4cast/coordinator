@@ -1,6 +1,6 @@
 use maud::{html, Markup};
 
-use crate::domain::{EligiblePayout, RecoveryRecordSummary};
+use crate::domain::{EligiblePayout, PlayerRecoveryRelay, RecoveryRecordSummary};
 use crate::templates::components::avatar_picker;
 use crate::templates::format::{copyable_id, sats};
 
@@ -72,6 +72,7 @@ pub const RECOVERY_FILES_ONE_LINER: &str = "Your recovery file holds your encryp
 /// its authorized address; the profile address is a default for future entries only.
 /// `recovery_notice` controls the recovery file downloads and stale-records notice; `satchel`,
 /// the Satchel wallet's origin when configured, a Lightning Address from it.
+#[allow(clippy::too_many_arguments)]
 pub fn payouts_page(
     payouts: &[EligiblePayout],
     lightning_address: Option<&str>,
@@ -80,6 +81,7 @@ pub fn payouts_page(
     avatar: Option<&str>,
     recovery_notice: RecoveryBackupNotice,
     satchel: Option<&str>,
+    player_relays: &[PlayerRecoveryRelay],
 ) -> Markup {
     html! {
         div id="payouts" class="account-page wallet-page" {
@@ -107,6 +109,7 @@ pub fn payouts_page(
                             }
                             @if recovery_notice.enabled() {
                                 (recovery_file_link())
+                                (recovery_relays_panel(player_relays, username.is_none()))
                             }
                         }
                     }
@@ -392,6 +395,90 @@ fn recovery_file_link() -> Markup {
     }
 }
 
+fn format_relay_timestamp(unix_secs: i64) -> String {
+    time::OffsetDateTime::from_unix_timestamp(unix_secs)
+        .ok()
+        .and_then(|dt| {
+            dt.format(&time::format_description::well_known::Rfc3339)
+                .ok()
+        })
+        .unwrap_or_else(|| unix_secs.to_string())
+}
+
+/// Player-chosen Nostr relays for recovery records (`GET`/`PUT /api/v1/recovery/destinations` and
+/// `POST /api/v1/recovery/destinations/test`, wired in `payouts.js`).
+fn recovery_relays_panel(player_relays: &[PlayerRecoveryRelay], is_extension: bool) -> Markup {
+    html! {
+        div id="playerRecoveryRelays" class="mt-4 pt-3" data-max-relays="3"
+            data-extension-account=(if is_extension { "true" } else { "false" })
+            data-telemetry="off" {
+            p class="is-size-6 has-text-weight-semibold mb-1" {
+                "Your recovery relays"
+            }
+            p class="help mb-2" {
+                "Add up to 3 Nostr relays (wss:// only). We list them in your recovery file and let you test that each relay accepts and returns your encrypted wallet record."
+            }
+            ul id="playerRecoveryRelaysList" class="mb-2" {
+                @for relay in player_relays {
+                    li class="mb-2" data-relay-url=(relay.url) {
+                        div class="buttons are-small is-align-items-center mb-1" {
+                            code class="mr-2" { (relay.url) }
+                            button type="button" class="button is-light is-small"
+                                   data-payout-action="test-recovery-relay"
+                                   data-relay-url=(relay.url) {
+                                "Test"
+                            }
+                            button type="button" class="button is-light is-small"
+                                   data-payout-action="remove-recovery-relay"
+                                   data-relay-url=(relay.url) {
+                                "Remove"
+                            }
+                        }
+                        p class="help recovery-relay-status" {
+                            @if let Some(err) = &relay.last_error {
+                                span class="has-text-danger" { "Refused: " (err) }
+                                @if let Some(accepted) = relay.last_accepted_at {
+                                    " (last accepted " (format_relay_timestamp(accepted)) ")"
+                                }
+                            } @else if let Some(accepted) = relay.last_accepted_at {
+                                span class="has-text-success" {
+                                    "Last accepted " (format_relay_timestamp(accepted))
+                                }
+                            } @else {
+                                "Not tested yet"
+                            }
+                        }
+                    }
+                }
+            }
+            div class="field has-addons" {
+                div class="control is-expanded" {
+                    label class="is-sr-only" for="playerRecoveryRelayInput" { "Relay URL" }
+                    input class="input is-small" type="url" id="playerRecoveryRelayInput"
+                          placeholder="wss://relay.example.com" autocomplete="off"
+                          spellcheck="false" aria-describedby="playerRecoveryRelaysError";
+                }
+                div class="control" {
+                    button type="button" class="button is-light is-small" id="addPlayerRecoveryRelay"
+                           data-payout-action="add-recovery-relay" {
+                        "Add relay"
+                    }
+                }
+            }
+            @if is_extension {
+                div class="mb-2" {
+                    button type="button" class="button is-light is-small" id="importNip65Relays"
+                           data-payout-action="import-nip65-relays" {
+                        "Use my Nostr relays"
+                    }
+                }
+            }
+            p class="help is-success is-hidden" id="playerRecoveryRelaysStatus" aria-live="polite" {}
+            p class="help is-danger" id="playerRecoveryRelaysError" role="alert" {}
+        }
+    }
+}
+
 /// No payouts available message
 pub fn no_payouts() -> Markup {
     html! {
@@ -424,6 +511,7 @@ mod tests {
             None,
             RecoveryBackupNotice::Off,
             None,
+            &[],
         )
         .into_string();
         // The page's CSP allows no inline script, handlers included.
@@ -463,6 +551,7 @@ mod tests {
             None,
             RecoveryBackupNotice::Off,
             None,
+            &[],
         )
         .into_string();
         assert!(!closed.contains("Legacy recovery"));
@@ -476,6 +565,7 @@ mod tests {
             None,
             RecoveryBackupNotice::Off,
             None,
+            &[],
         )
         .into_string()
         .contains("Legacy recovery"));
@@ -502,6 +592,7 @@ mod tests {
                 None,
                 RecoveryBackupNotice::Off,
                 None,
+                &[],
             )
             .into_string();
             assert!(!html.contains("Satchel"), "{address:?}");
@@ -514,6 +605,7 @@ mod tests {
                 None,
                 RecoveryBackupNotice::Off,
                 Some("https://wallet.5day4cast.com"),
+                &[],
             )
             .into_string();
             let field = html.find(r#"id="payoutLightningAddress""#).unwrap();
@@ -540,6 +632,7 @@ mod tests {
             None,
             RecoveryBackupNotice::Off,
             None,
+            &[],
         )
         .into_string();
         assert!(with_pw.contains(r#"id="showRecoveryKeyButton""#));
@@ -554,11 +647,51 @@ mod tests {
             None,
             RecoveryBackupNotice::Current,
             None,
+            &[],
         )
         .into_string();
         assert!(!extension.contains("showRecoveryKeyButton"));
         assert!(extension.contains("Download recovery file"));
         assert!(extension.contains("/recover/5day4cast-recovery.html"));
+        assert!(extension.contains(r#"id="importNip65Relays""#));
+        assert!(extension.contains("Use my Nostr relays"));
+    }
+
+    #[test]
+    fn player_recovery_relays_render_status_and_actions() {
+        let relays = vec![
+            PlayerRecoveryRelay {
+                url: "wss://relay.good.example".into(),
+                created_at: 1_700_000_000,
+                last_accepted_at: Some(1_700_000_100),
+                last_error: None,
+            },
+            PlayerRecoveryRelay {
+                url: "wss://relay.picky.example".into(),
+                created_at: 1_700_000_001,
+                last_accepted_at: None,
+                last_error: Some("restricted: paid relay".into()),
+            },
+        ];
+        let html = payouts_page(
+            &[],
+            None,
+            None,
+            Some("alice"),
+            None,
+            RecoveryBackupNotice::Current,
+            None,
+            &relays,
+        )
+        .into_string();
+        assert!(html.contains(r#"id="playerRecoveryRelays""#));
+        assert!(html.contains("wss://relay.good.example"));
+        assert!(html.contains("Last accepted "));
+        assert!(html.contains("wss://relay.picky.example"));
+        assert!(html.contains("Refused: restricted: paid relay"));
+        assert!(html.contains(r#"data-payout-action="test-recovery-relay""#));
+        assert!(html.contains(r#"data-payout-action="remove-recovery-relay""#));
+        assert!(!html.contains(r#"id="importNip65Relays""#));
     }
 
     #[test]
@@ -585,7 +718,8 @@ mod tests {
         };
         let notice = RecoveryBackupNotice::from_state(true, Some(1_000), after_contract);
         assert_eq!(notice, RecoveryBackupNotice::ContractSigned);
-        let html = payouts_page(&[], None, None, Some("alice"), None, notice, None).into_string();
+        let html =
+            payouts_page(&[], None, None, Some("alice"), None, notice, None, &[]).into_string();
         assert!(html.contains(r#"id="recoveryBackupNotice""#));
         assert!(html.contains(r#"data-recovery-stale="contract""#));
         assert!(html.contains("contract was signed since your last download"));
@@ -596,7 +730,7 @@ mod tests {
         let cleared = RecoveryBackupNotice::from_state(true, Some(2_000), after_contract);
         assert_eq!(cleared, RecoveryBackupNotice::Current);
         let cleared_html =
-            payouts_page(&[], None, None, Some("alice"), None, cleared, None).into_string();
+            payouts_page(&[], None, None, Some("alice"), None, cleared, None, &[]).into_string();
         assert!(!cleared_html.contains(r#"id="recoveryBackupNotice""#));
     }
 }

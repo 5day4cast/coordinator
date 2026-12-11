@@ -6,8 +6,8 @@ mod types;
 mod wasm;
 
 pub use core::{
-    read_chat_message, read_profile_name, ChatMessage, NostrClientCore, CHAT_MESSAGE_KIND,
-    MAX_CHAT_MESSAGE_CHARS,
+    read_chat_message, read_nip65_relays, read_profile_name, ChatMessage, NostrClientCore,
+    CHAT_MESSAGE_KIND, MAX_CHAT_MESSAGE_CHARS,
 };
 pub use login::{stretch, LoginError, LoginKeys};
 pub use types::{CustomSigner, SignerType};

@@ -485,6 +485,8 @@ pub struct AppState {
     pub forgot_password_challenges: Arc<RwLock<HashMap<String, (String, std::time::Instant)>>>,
     /// Recovery records and the recovery file, when enabled.
     pub recovery: Option<Arc<Recovery>>,
+    /// Tests a player-chosen recovery relay by publishing and reading back their wallet record.
+    pub player_relay_tester: Arc<dyn crate::api::routes::PlayerRelayTester>,
     /// Issues and checks the proofs of work new accounts carry.
     pub signup_pow: Arc<SignupPow>,
     /// Which proxies may vouch for client addresses and request ids.
@@ -1178,6 +1180,7 @@ pub async fn build_app(
         background_threads: Arc::new(threads),
         forgot_password_challenges: Arc::new(RwLock::new(HashMap::new())),
         recovery,
+        player_relay_tester: Arc::new(crate::api::routes::LivePlayerRelayTester),
         signup_pow: Arc::new(SignupPow::new(config.pow_settings)),
         http_context: Arc::new(HttpContext::from_settings(&config.http_context)?),
         telemetry_caps: Arc::default(),
@@ -1417,6 +1420,15 @@ pub fn app(app_state: Arc<AppState>, api: &APISettings) -> Result<Router, anyhow
         .route(
             "/api/v1/recovery/kit",
             get(crate::api::routes::get_recovery_kit),
+        )
+        .route(
+            "/api/v1/recovery/destinations",
+            get(crate::api::routes::get_recovery_destinations)
+                .put(crate::api::routes::put_recovery_destinations),
+        )
+        .route(
+            "/api/v1/recovery/destinations/test",
+            post(crate::api::routes::test_recovery_destination),
         )
         .nest("/api/v1/users", users_endpoints);
     let api_routes = limited(
@@ -2520,6 +2532,255 @@ mod startup_tests {
         assert!(assembled.contains("5day4cast Fund Recovery"));
         assert!(assembled.contains("'sha256-"));
         assert!(!assembled.contains("__WASM_BASE64__"));
+
+        test.stop().await;
+    }
+
+    #[tokio::test]
+    async fn player_recovery_destinations_test_and_kit_flow() {
+        use crate::api::routes::{
+            PlayerRelayTester, RecoveryDestinationsResponse, TestRecoveryDestinationResponse,
+        };
+        use crate::domain::recovery::RecoveryKit;
+        use nostr::ToBech32;
+        use std::{future::Future, pin::Pin};
+
+        struct FakeRelayTester;
+        impl PlayerRelayTester for FakeRelayTester {
+            fn test_relay(
+                &self,
+                url: String,
+                _event_id: String,
+                event_json: String,
+                _own_hosts: Vec<String>,
+            ) -> Pin<Box<dyn Future<Output = Result<(), String>> + Send>> {
+                Box::pin(async move {
+                    let parsed: serde_json::Value =
+                        serde_json::from_str(&event_json).map_err(|e| e.to_string())?;
+                    assert_eq!(parsed["kind"].as_u64(), Some(30078));
+                    if url == "wss://relay.good.example" {
+                        Ok(())
+                    } else {
+                        Err("restricted: paid relay".into())
+                    }
+                })
+            }
+        }
+
+        let mut test = TestState::start_with(|settings| {
+            settings.recovery_settings.enabled = true;
+            settings.recovery_settings.relays = vec!["wss://relay.operator.example".into()];
+        })
+        .await;
+        let mut custom_state = (*test.state).clone();
+        custom_state.player_relay_tester = Arc::new(FakeRelayTester);
+        test.state = Arc::new(custom_state);
+        let public = test.public();
+
+        let keys = nostr::Keys::generate();
+        let npub = keys.public_key().to_bech32().unwrap();
+        test.state
+            .users_info
+            .register(
+                npub,
+                crate::api::routes::RegisterPayload {
+                    encrypted_bitcoin_private_key: "wallet-seed-ciphertext".into(),
+                    network: "regtest".into(),
+                    lightning_address: "alice@mock-wallet.dev".into(),
+                    display_name: None,
+                },
+            )
+            .await
+            .unwrap();
+
+        let sign = |method: &str, path: &str, body: Option<&str>| {
+            let url = format!("{}{path}", test.state.remote_url);
+            let keys = keys.clone();
+            let method = method.to_string();
+            let body = body.map(str::to_string);
+            async move {
+                let mut builder = nostr::EventBuilder::new(nostr::Kind::HttpAuth, "").tags([
+                    nostr::Tag::parse(["u", &url]).unwrap(),
+                    nostr::Tag::parse(["method", &method]).unwrap(),
+                ]);
+                if let Some(payload) = body {
+                    use sha2::{Digest, Sha256};
+                    let hash = hex::encode(Sha256::digest(payload.as_bytes()));
+                    builder = builder.tag(nostr::Tag::parse(["payload", &hash]).unwrap());
+                }
+                let event = builder.sign_with_keys(&keys).unwrap();
+                format!(
+                    "Nostr {}",
+                    base64::Engine::encode(
+                        &base64::engine::general_purpose::STANDARD,
+                        serde_json::to_string(&event).unwrap()
+                    )
+                )
+            }
+        };
+
+        // Unsigned request is refused.
+        let (status, _, _) = send(
+            &public,
+            request("GET", "/api/v1/recovery/destinations", &[], ""),
+        )
+        .await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+
+        // Non-wss, private IP, and >3 relays are refused.
+        for bad_body in [
+            r#"{"relays":["ws://insecure.example"]}"#,
+            r#"{"relays":["wss://127.0.0.1"]}"#,
+            r#"{"relays":["wss://a.example","wss://b.example","wss://c.example","wss://d.example"]}"#,
+        ] {
+            let hdr = sign("PUT", "/api/v1/recovery/destinations", Some(bad_body)).await;
+            let (status, _, _) = send(
+                &public,
+                request(
+                    "PUT",
+                    "/api/v1/recovery/destinations",
+                    &[
+                        ("authorization", &hdr),
+                        ("content-type", "application/json"),
+                    ],
+                    bad_body,
+                ),
+            )
+            .await;
+            assert_eq!(
+                status,
+                StatusCode::BAD_REQUEST,
+                "expected 400 for {bad_body}"
+            );
+        }
+
+        // Valid relays save and normalize.
+        let put_body =
+            r#"{"relays":["WSS://Relay.Good.Example:443/","wss://relay.picky.example"]}"#;
+        let hdr = sign("PUT", "/api/v1/recovery/destinations", Some(put_body)).await;
+        let (status, _, body) = send(
+            &public,
+            request(
+                "PUT",
+                "/api/v1/recovery/destinations",
+                &[
+                    ("authorization", &hdr),
+                    ("content-type", "application/json"),
+                ],
+                put_body,
+            ),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let resp: RecoveryDestinationsResponse = serde_json::from_str(&body).unwrap();
+        assert_eq!(resp.max_relays, 3);
+        assert_eq!(resp.relays.len(), 2);
+        assert_eq!(resp.relays[0].url, "wss://relay.good.example");
+
+        // Test good relay -> passes and records last_accepted_at.
+        let test_good = r#"{"url":"wss://relay.good.example"}"#;
+        let hdr = sign(
+            "POST",
+            "/api/v1/recovery/destinations/test",
+            Some(test_good),
+        )
+        .await;
+        let (status, _, body) = send(
+            &public,
+            request(
+                "POST",
+                "/api/v1/recovery/destinations/test",
+                &[
+                    ("authorization", &hdr),
+                    ("content-type", "application/json"),
+                ],
+                test_good,
+            ),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let tested: TestRecoveryDestinationResponse = serde_json::from_str(&body).unwrap();
+        assert!(tested.ok);
+        assert!(tested.last_accepted_at.is_some());
+        assert!(tested.last_error.is_none());
+
+        // Test picky relay -> records refusal reason.
+        let test_picky = r#"{"url":"wss://relay.picky.example"}"#;
+        let hdr = sign(
+            "POST",
+            "/api/v1/recovery/destinations/test",
+            Some(test_picky),
+        )
+        .await;
+        let (status, _, body) = send(
+            &public,
+            request(
+                "POST",
+                "/api/v1/recovery/destinations/test",
+                &[
+                    ("authorization", &hdr),
+                    ("content-type", "application/json"),
+                ],
+                test_picky,
+            ),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let refused: TestRecoveryDestinationResponse = serde_json::from_str(&body).unwrap();
+        assert!(!refused.ok);
+        assert_eq!(
+            refused.last_error.as_deref(),
+            Some("restricted: paid relay")
+        );
+
+        // GET returns both statuses, and /payouts renders them.
+        let hdr = sign("GET", "/api/v1/recovery/destinations", None).await;
+        let (status, _, body) = send(
+            &public,
+            request(
+                "GET",
+                "/api/v1/recovery/destinations",
+                &[("authorization", &hdr)],
+                "",
+            ),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        let listed: RecoveryDestinationsResponse = serde_json::from_str(&body).unwrap();
+        assert!(listed.relays[0].last_accepted_at.is_some());
+        assert_eq!(
+            listed.relays[1].last_error.as_deref(),
+            Some("restricted: paid relay")
+        );
+
+        // Next recovery file lists both operator and player relays.
+        let hdr = sign("GET", "/api/v1/recovery/kit", None).await;
+        let (status, _, body) = send(
+            &public,
+            request(
+                "GET",
+                "/api/v1/recovery/kit",
+                &[("authorization", &hdr)],
+                "",
+            ),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        let kit: RecoveryKit = serde_json::from_str(&body).unwrap();
+        assert_eq!(
+            kit.player_relays,
+            vec![
+                "wss://relay.good.example".to_string(),
+                "wss://relay.picky.example".to_string(),
+            ]
+        );
+        assert!(kit
+            .relays
+            .contains(&"wss://relay.operator.example".to_string()));
+        assert!(kit.relays.contains(&"wss://relay.good.example".to_string()));
+        assert!(kit
+            .relays
+            .contains(&"wss://relay.picky.example".to_string()));
 
         test.stop().await;
     }

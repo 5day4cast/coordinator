@@ -864,6 +864,141 @@ impl CompetitionStore {
             latest_contract_at: row.try_get("latest_contract_at")?,
         })
     }
+
+    /// A player's chosen recovery relays, oldest first.
+    pub async fn player_recovery_relays(
+        &self,
+        user_pubkey: &str,
+    ) -> Result<Vec<PlayerRecoveryRelay>, sqlx::Error> {
+        let rows = sqlx::query(
+            "SELECT relay_url, created_at, last_accepted_at, last_error
+             FROM player_recovery_relays
+             WHERE user_pubkey = ?
+             ORDER BY created_at ASC, relay_url ASC",
+        )
+        .bind(user_pubkey)
+        .fetch_all(self.db_connection.read())
+        .await?;
+        rows.into_iter()
+            .map(|row| {
+                Ok(PlayerRecoveryRelay {
+                    url: row.try_get("relay_url")?,
+                    created_at: row.try_get("created_at")?,
+                    last_accepted_at: row.try_get("last_accepted_at")?,
+                    last_error: row.try_get("last_error")?,
+                })
+            })
+            .collect()
+    }
+
+    /// Replace a player's chosen recovery relays with `relays`, preserving timestamps and last
+    /// status for relays kept in the list. Returns the stored rows.
+    #[sole_writer::write(db = self.db_connection, conn)]
+    pub async fn set_player_recovery_relays(
+        &self,
+        user_pubkey: String,
+        relays: Vec<String>,
+        now: i64,
+    ) -> Result<Vec<PlayerRecoveryRelay>, DatabaseWriteError> {
+        let existing: Vec<String> = sqlx::query_scalar(
+            "SELECT relay_url FROM player_recovery_relays WHERE user_pubkey = ?",
+        )
+        .bind(&user_pubkey)
+        .fetch_all(&mut *conn)
+        .await?;
+
+        for old in &existing {
+            if !relays.contains(old) {
+                sqlx::query(
+                    "DELETE FROM player_recovery_relays WHERE user_pubkey = ? AND relay_url = ?",
+                )
+                .bind(&user_pubkey)
+                .bind(old)
+                .execute(&mut *conn)
+                .await?;
+            }
+        }
+
+        for (index, relay) in relays.iter().enumerate() {
+            sqlx::query(
+                "INSERT INTO player_recovery_relays (user_pubkey, relay_url, created_at)
+                 VALUES (?, ?, ?)
+                 ON CONFLICT(user_pubkey, relay_url) DO NOTHING",
+            )
+            .bind(&user_pubkey)
+            .bind(relay)
+            .bind(now + index as i64)
+            .execute(&mut *conn)
+            .await?;
+        }
+
+        let rows = sqlx::query(
+            "SELECT relay_url, created_at, last_accepted_at, last_error
+             FROM player_recovery_relays
+             WHERE user_pubkey = ?
+             ORDER BY created_at ASC, relay_url ASC",
+        )
+        .bind(&user_pubkey)
+        .fetch_all(&mut *conn)
+        .await?;
+        rows.into_iter()
+            .map(|row| {
+                Ok(PlayerRecoveryRelay {
+                    url: row.try_get("relay_url")?,
+                    created_at: row.try_get("created_at")?,
+                    last_accepted_at: row.try_get("last_accepted_at")?,
+                    last_error: row.try_get("last_error")?,
+                })
+            })
+            .collect::<Result<Vec<_>, sqlx::Error>>()
+            .map_err(Into::into)
+    }
+
+    /// Record the result of publishing or testing a player's chosen recovery relay.
+    /// On acceptance (`accepted_at = Some(ts)`), clears `last_error`; on refusal/error, stores
+    /// `last_error` while preserving any previous `last_accepted_at`.
+    #[sole_writer::write(db = self.db_connection, conn)]
+    pub async fn record_player_relay_result(
+        &self,
+        user_pubkey: String,
+        relay_url: String,
+        accepted_at: Option<i64>,
+        last_error: Option<String>,
+    ) -> Result<(), DatabaseWriteError> {
+        if let Some(ts) = accepted_at {
+            sqlx::query(
+                "UPDATE player_recovery_relays
+                 SET last_accepted_at = ?, last_error = NULL
+                 WHERE user_pubkey = ? AND relay_url = ?",
+            )
+            .bind(ts)
+            .bind(&user_pubkey)
+            .bind(&relay_url)
+            .execute(&mut *conn)
+            .await?;
+        } else {
+            sqlx::query(
+                "UPDATE player_recovery_relays
+                 SET last_error = ?
+                 WHERE user_pubkey = ? AND relay_url = ?",
+            )
+            .bind(last_error)
+            .bind(&user_pubkey)
+            .bind(&relay_url)
+            .execute(&mut *conn)
+            .await?;
+        }
+        Ok(())
+    }
+}
+
+/// One relay a player chose for their recovery records, with its last test or delivery outcome.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct PlayerRecoveryRelay {
+    pub url: String,
+    pub created_at: i64,
+    pub last_accepted_at: Option<i64>,
+    pub last_error: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]

@@ -9,6 +9,7 @@ use nostr::Url;
 use rustls::{pki_types::ServerName, ClientConfig, RootCertStore};
 use std::{
     collections::HashMap,
+    net::{IpAddr, SocketAddr},
     sync::{Arc, LazyLock},
     time::Duration,
 };
@@ -17,6 +18,111 @@ use tokio::{
     net::TcpStream,
 };
 use tokio_rustls::TlsConnector;
+
+/// Maximum number of player-chosen recovery relays per account.
+pub const MAX_PLAYER_RELAYS: usize = 3;
+/// Maximum byte length of a player-chosen relay URL.
+const MAX_PLAYER_RELAY_URL_LEN: usize = 256;
+
+/// Validate and normalize a player-chosen recovery relay URL.
+///
+/// Enforces `wss://` only, no credentials or fragments, no local/private IP literals or
+/// `.local`/`.localhost` names, and none of the coordinator's own hosts.
+pub fn validate_player_relay_url(raw: &str, own_hosts: &[String]) -> Result<String, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err("Relay URL cannot be empty".into());
+    }
+    if trimmed.len() > MAX_PLAYER_RELAY_URL_LEN {
+        return Err(format!(
+            "Relay URL is too long (maximum {MAX_PLAYER_RELAY_URL_LEN} characters)"
+        ));
+    }
+    let url = Url::parse(trimmed).map_err(|_| format!("Invalid relay URL: {trimmed}"))?;
+    if url.scheme() != "wss" {
+        return Err(format!(
+            "Only wss:// relay URLs are allowed (got {}://)",
+            url.scheme()
+        ));
+    }
+    if !url.username().is_empty() || url.password().is_some() {
+        return Err("Relay URL cannot include credentials".into());
+    }
+    if url.fragment().is_some() {
+        return Err("Relay URL cannot include a #fragment".into());
+    }
+    let host = url
+        .host_str()
+        .ok_or_else(|| "Relay URL must include a host".to_string())?;
+    let host_lower = host.trim_end_matches('.').to_ascii_lowercase();
+    if host_lower.is_empty()
+        || host_lower == "localhost"
+        || host_lower.ends_with(".localhost")
+        || host_lower.ends_with(".local")
+        || host_lower.ends_with(".internal")
+    {
+        return Err(format!("Relay host {host} is not a public host"));
+    }
+    if let Ok(ip) = host_lower
+        .trim_start_matches('[')
+        .trim_end_matches(']')
+        .parse::<IpAddr>()
+    {
+        if !crate::infra::lnurl::is_public(ip) {
+            return Err(format!("Relay address {host} is not a public IP address"));
+        }
+    }
+    if is_own_host(&host_lower, own_hosts) {
+        return Err(format!("Relay host {host} cannot be this site's own host"));
+    }
+    let mut normalized = format!("wss://{host_lower}");
+    if let Some(port) = url.port() {
+        if port != 443 {
+            normalized.push_str(&format!(":{port}"));
+        }
+    }
+    let path = url.path();
+    if path != "/" || url.query().is_some() {
+        normalized.push_str(path);
+    }
+    if let Some(query) = url.query() {
+        normalized.push('?');
+        normalized.push_str(query);
+    }
+    Ok(normalized)
+}
+
+fn is_own_host(host_lower: &str, own_hosts: &[String]) -> bool {
+    own_hosts.iter().any(|own| {
+        let own = own.trim().trim_end_matches('.').to_ascii_lowercase();
+        !own.is_empty() && own == host_lower
+    })
+}
+
+async fn resolve_public_addrs(
+    host: &str,
+    port: u16,
+    own_hosts: &[String],
+    wait: Duration,
+) -> Result<Vec<SocketAddr>, anyhow::Error> {
+    let host_lower = host.trim_end_matches('.').to_ascii_lowercase();
+    if is_own_host(&host_lower, own_hosts) {
+        bail!("relay host {host} is not allowed");
+    }
+    let addrs: Vec<SocketAddr> = tokio::time::timeout(wait, tokio::net::lookup_host((host, port)))
+        .await
+        .map_err(|_| anyhow!("DNS lookup timed out for {host}"))?
+        .map_err(|e| anyhow!("DNS lookup failed for {host}: {e}"))?
+        .collect();
+    if addrs.is_empty()
+        || addrs
+            .iter()
+            .any(|a| !crate::infra::lnurl::is_public(a.ip()))
+    {
+        bail!("relay host {host} does not resolve to a public address");
+    }
+    Ok(addrs)
+}
 
 /// Largest relay message read. Answers to `EVENT` are short.
 const MAX_MESSAGE_BYTES: usize = 1024 * 1024;
@@ -76,6 +182,112 @@ pub async fn publish(
     .map_err(|_| anyhow!("no answer within {}s", wait.as_secs()))?
 }
 
+/// Publish a single event to a player-chosen `wss://` relay (resolving and checking public IP
+/// addresses first) and read it back via `REQ` to verify the relay stores and serves it.
+pub async fn publish_and_read_back(
+    url: &str,
+    event_id: &str,
+    event_json: &str,
+    wait: Duration,
+    own_hosts: &[String],
+) -> Result<(), String> {
+    let normalized = validate_player_relay_url(url, own_hosts)?;
+    tokio::time::timeout(wait, async {
+        let connection = Connection::open_checked(&normalized, own_hosts, wait)
+            .await
+            .map_err(|e| e.to_string())?;
+        publish_and_read_back_conn(connection, event_id, event_json).await
+    })
+    .await
+    .map_err(|_| format!("relay did not answer within {}s", wait.as_secs()))?
+}
+
+async fn publish_and_read_back_conn(
+    mut connection: Connection,
+    event_id: &str,
+    event_json: &str,
+) -> Result<(), String> {
+    connection
+        .send(OPCODE_TEXT, format!(r#"["EVENT",{event_json}]"#).as_bytes())
+        .await
+        .map_err(|e| format!("could not send event: {e}"))?;
+
+    loop {
+        let message = connection
+            .next_text()
+            .await
+            .map_err(|e| format!("no OK from relay: {e}"))?;
+        if let Some((id, answer)) = parse_ok(&message) {
+            if id == event_id {
+                if let Err(reason) = answer {
+                    connection.close().await;
+                    let msg = if reason.trim().is_empty() {
+                        "relay refused the event".to_string()
+                    } else {
+                        reason
+                    };
+                    return Err(msg);
+                }
+                break;
+            }
+        }
+    }
+
+    let sub_id = "test-readback";
+    let req = serde_json::json!(["REQ", sub_id, { "ids": [event_id], "limit": 1 }]).to_string();
+    connection
+        .send(OPCODE_TEXT, req.as_bytes())
+        .await
+        .map_err(|e| format!("could not read back event: {e}"))?;
+
+    let mut found = false;
+    loop {
+        let message = connection
+            .next_text()
+            .await
+            .map_err(|e| format!("relay closed before read-back completed: {e}"))?;
+        let Ok(value) = serde_json::from_str::<serde_json::Value>(&message) else {
+            continue;
+        };
+        let Some(fields) = value.as_array() else {
+            continue;
+        };
+        match fields.first().and_then(|v| v.as_str()) {
+            Some("EVENT") if fields.get(1).and_then(|v| v.as_str()) == Some(sub_id) => {
+                if fields
+                    .get(2)
+                    .and_then(|ev| ev.get("id"))
+                    .and_then(|v| v.as_str())
+                    == Some(event_id)
+                {
+                    found = true;
+                    break;
+                }
+            }
+            Some("EOSE") | Some("CLOSED")
+                if fields.get(1).and_then(|v| v.as_str()) == Some(sub_id) =>
+            {
+                break;
+            }
+            _ => {}
+        }
+    }
+
+    let _ = connection
+        .send(
+            OPCODE_TEXT,
+            serde_json::json!(["CLOSE", sub_id]).to_string().as_bytes(),
+        )
+        .await;
+    connection.close().await;
+
+    if found {
+        Ok(())
+    } else {
+        Err("relay accepted the event but did not return it when read back".into())
+    }
+}
+
 /// `["OK", <id>, <accepted>, <message>]`.
 fn parse_ok(message: &str) -> Option<(String, Result<(), String>)> {
     let value: serde_json::Value = serde_json::from_str(message).ok()?;
@@ -120,6 +332,53 @@ impl Connection {
         let default_port = if secure { 443 } else { 80 };
         let port = url.port().unwrap_or(default_port);
         let tcp = TcpStream::connect((host.as_str(), port)).await?;
+        Self::finish_open(tcp, &url, host, port, secure).await
+    }
+
+    async fn open_checked(
+        url: &str,
+        own_hosts: &[String],
+        wait: Duration,
+    ) -> Result<Self, anyhow::Error> {
+        let url = Url::parse(url)?;
+        if url.scheme() != "wss" {
+            bail!("player relays must use wss://");
+        }
+        let host = url
+            .host_str()
+            .ok_or_else(|| anyhow!("relay URL has no host"))?
+            .to_owned();
+        let port = url.port().unwrap_or(443);
+        let addrs = resolve_public_addrs(&host, port, own_hosts, wait).await?;
+        let mut last_err = None;
+        let mut tcp = None;
+        for addr in addrs {
+            match TcpStream::connect(addr).await {
+                Ok(stream) => {
+                    tcp = Some(stream);
+                    break;
+                }
+                Err(err) => last_err = Some(err),
+            }
+        }
+        let tcp = tcp.ok_or_else(|| {
+            anyhow!(
+                "could not connect to {host}: {}",
+                last_err
+                    .map(|e| e.to_string())
+                    .unwrap_or_else(|| "no reachable address".into())
+            )
+        })?;
+        Self::finish_open(tcp, &url, host, port, true).await
+    }
+
+    async fn finish_open(
+        tcp: TcpStream,
+        url: &Url,
+        host: String,
+        port: u16,
+        secure: bool,
+    ) -> Result<Self, anyhow::Error> {
         tcp.set_nodelay(true)?;
         let stream: Box<dyn Stream> = if secure {
             let name = ServerName::try_from(host.clone())
@@ -137,6 +396,7 @@ impl Connection {
             target.push('?');
             target.push_str(query);
         }
+        let default_port = if secure { 443 } else { 80 };
         let host_header = if port == default_port {
             host
         } else {
@@ -381,5 +641,178 @@ pub(super) mod test_relay {
             self.stream.write_all(&frame).await?;
             Ok(())
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::Mutex;
+    use tokio::net::TcpListener;
+
+    #[test]
+    fn validates_and_normalizes_player_relay_urls() {
+        let own = vec![
+            "5day4cast.com".to_string(),
+            "relay.5day4cast.com".to_string(),
+        ];
+        assert_eq!(
+            validate_player_relay_url("  WSS://Relay.Damus.IO:443/ ", &own).unwrap(),
+            "wss://relay.damus.io"
+        );
+        assert_eq!(
+            validate_player_relay_url("wss://relay.example.com:8443/nostr?v=1", &own).unwrap(),
+            "wss://relay.example.com:8443/nostr?v=1"
+        );
+        for bad in [
+            "",
+            "ws://relay.damus.io",
+            "https://relay.damus.io",
+            "wss://user:pass@relay.damus.io",
+            "wss://relay.damus.io#frag",
+            "wss://localhost",
+            "wss://foo.localhost",
+            "wss://printer.local",
+            "wss://127.0.0.1",
+            "wss://10.0.0.5",
+            "wss://100.64.0.1",
+            "wss://169.254.169.254",
+            "wss://[::1]",
+            "wss://5day4cast.com",
+            "wss://RELAY.5DAY4CAST.COM/",
+        ] {
+            assert!(
+                validate_player_relay_url(bad, &own).is_err(),
+                "expected {bad:?} to be rejected"
+            );
+        }
+    }
+
+    async fn spawn_readback_relay(accept: bool, reason: &str, store: bool) -> String {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("ws://{}", listener.local_addr().unwrap());
+        let reason = reason.to_string();
+        let stored: Arc<Mutex<HashMap<String, serde_json::Value>>> =
+            Arc::new(Mutex::new(HashMap::new()));
+        tokio::spawn(async move {
+            loop {
+                let Ok((mut socket, _)) = listener.accept().await else {
+                    return;
+                };
+                let reason = reason.clone();
+                let stored = stored.clone();
+                tokio::spawn(async move {
+                    let mut head = Vec::new();
+                    while !head.ends_with(b"\r\n\r\n") {
+                        let mut byte = [0u8; 1];
+                        if socket.read(&mut byte).await.unwrap_or(0) == 0 {
+                            return;
+                        }
+                        head.push(byte[0]);
+                    }
+                    let _ = socket
+                        .write_all(
+                            b"HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n",
+                        )
+                        .await;
+                    let mut conn = Connection {
+                        stream: Box::new(socket),
+                        buffer: Vec::new(),
+                    };
+                    loop {
+                        let Ok((_, opcode, payload)) = conn.read_frame().await else {
+                            return;
+                        };
+                        if opcode == OPCODE_CLOSE {
+                            return;
+                        }
+                        let Ok(msg) = serde_json::from_slice::<serde_json::Value>(&payload) else {
+                            continue;
+                        };
+                        match msg[0].as_str() {
+                            Some("EVENT") => {
+                                let ev = msg[1].clone();
+                                let id = ev["id"].as_str().unwrap_or_default().to_string();
+                                if accept && store {
+                                    stored.lock().unwrap().insert(id.clone(), ev);
+                                }
+                                let reply =
+                                    serde_json::json!(["OK", id, accept, reason]).to_string();
+                                let _ =
+                                    conn.send_unmasked_test(OPCODE_TEXT, reply.as_bytes()).await;
+                            }
+                            Some("REQ") => {
+                                let sub = msg[1].as_str().unwrap_or_default().to_string();
+                                let ids: Vec<String> = msg[2]["ids"]
+                                    .as_array()
+                                    .into_iter()
+                                    .flatten()
+                                    .filter_map(|v| v.as_str().map(str::to_string))
+                                    .collect();
+                                let matches: Vec<serde_json::Value> = {
+                                    let guard = stored.lock().unwrap();
+                                    ids.iter().filter_map(|id| guard.get(id).cloned()).collect()
+                                };
+                                for ev in matches {
+                                    let frame = serde_json::json!(["EVENT", sub, ev]).to_string();
+                                    let _ = conn
+                                        .send_unmasked_test(OPCODE_TEXT, frame.as_bytes())
+                                        .await;
+                                }
+                                let eose = serde_json::json!(["EOSE", sub]).to_string();
+                                let _ = conn.send_unmasked_test(OPCODE_TEXT, eose.as_bytes()).await;
+                            }
+                            _ => {}
+                        }
+                    }
+                });
+            }
+        });
+        url
+    }
+
+    impl Connection {
+        async fn send_unmasked_test(
+            &mut self,
+            opcode: u8,
+            payload: &[u8],
+        ) -> Result<(), anyhow::Error> {
+            let mut frame = vec![0x80 | opcode];
+            if payload.len() < 126 {
+                frame.push(payload.len() as u8);
+            } else {
+                frame.push(126);
+                frame.extend_from_slice(&(payload.len() as u16).to_be_bytes());
+            }
+            frame.extend_from_slice(payload);
+            self.stream.write_all(&frame).await?;
+            Ok(())
+        }
+    }
+
+    #[tokio::test]
+    async fn publish_and_read_back_checks_acceptance_and_storage() {
+        let ev_id = "11".repeat(32);
+        let ev_json = serde_json::json!({"id": ev_id, "kind": 30078}).to_string();
+
+        let good = spawn_readback_relay(true, "", true).await;
+        let conn = Connection::open(&good).await.unwrap();
+        publish_and_read_back_conn(conn, &ev_id, &ev_json)
+            .await
+            .expect("accepted and stored event should verify");
+
+        let picky = spawn_readback_relay(false, "restricted: paid relay", false).await;
+        let conn = Connection::open(&picky).await.unwrap();
+        let err = publish_and_read_back_conn(conn, &ev_id, &ev_json)
+            .await
+            .unwrap_err();
+        assert_eq!(err, "restricted: paid relay");
+
+        let forgetful = spawn_readback_relay(true, "", false).await;
+        let conn = Connection::open(&forgetful).await.unwrap();
+        let err = publish_and_read_back_conn(conn, &ev_id, &ev_json)
+            .await
+            .unwrap_err();
+        assert!(err.contains("did not return it"));
     }
 }

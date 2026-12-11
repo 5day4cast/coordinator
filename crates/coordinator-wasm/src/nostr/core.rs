@@ -239,6 +239,72 @@ pub fn read_profile_name(json: &str, pubkey: &str) -> Result<Option<String>, Nos
     Ok(name)
 }
 
+/// The `wss://` relays in `json`, a NIP-65 relay list (kind 10002), when it holds: a valid
+/// signature, kind 10002, and `pubkey` as its author. Write and unmarked relays come first,
+/// followed by read-only relays, deduplicated.
+pub fn read_nip65_relays(json: &str, pubkey: &str) -> Result<Vec<String>, NostrError> {
+    let author = PublicKey::from_hex(pubkey).map_err(|_| NostrError::InvalidRequest("pubkey"))?;
+    let event =
+        Event::from_json(json).map_err(|_| NostrError::InvalidRequest("relay list event"))?;
+    event
+        .verify()
+        .map_err(|_| NostrError::InvalidRequest("relay list signature"))?;
+    if event.kind != Kind::RelayList {
+        return Err(NostrError::InvalidRequest("relay list kind"));
+    }
+    if event.pubkey != author {
+        return Err(NostrError::InvalidRequest("relay list author"));
+    }
+    let mut write_relays = Vec::new();
+    let mut read_relays = Vec::new();
+    for tag in event.tags.iter() {
+        let slice = tag.as_slice();
+        if slice.first().map(String::as_str) != Some("r") {
+            continue;
+        }
+        let Some(raw) = slice.get(1).map(|s| s.trim()) else {
+            continue;
+        };
+        let Ok(url) = nostr::Url::parse(raw) else {
+            continue;
+        };
+        if url.scheme() != "wss" || url.host_str().is_none() {
+            continue;
+        }
+        let Some(host) = url.host_str() else {
+            continue;
+        };
+        let mut normalized = format!("wss://{}", host.trim_end_matches('.').to_ascii_lowercase());
+        if let Some(port) = url.port() {
+            if port != 443 {
+                normalized.push_str(&format!(":{port}"));
+            }
+        }
+        if url.path() != "/" || url.query().is_some() {
+            normalized.push_str(url.path());
+        }
+        if let Some(query) = url.query() {
+            normalized.push('?');
+            normalized.push_str(query);
+        }
+        let marker = slice.get(2).map(|m| m.trim().to_ascii_lowercase());
+        let target = if marker.as_deref() == Some("read") {
+            &mut read_relays
+        } else {
+            &mut write_relays
+        };
+        if !target.contains(&normalized) {
+            target.push(normalized);
+        }
+    }
+    for relay in read_relays {
+        if !write_relays.contains(&relay) {
+            write_relays.push(relay);
+        }
+    }
+    Ok(write_relays)
+}
+
 /// A room name the chat relay can index: lowercase ASCII, digits, `:`, `-` and
 /// `_`, such as `lobby` or `competition:<uuid>`. Anything else is refused, so a
 /// room name cannot carry a second tag value or whitespace.
@@ -544,6 +610,42 @@ mod tests {
             read_profile_name(&json, &pubkey).unwrap(),
             Some("Storm Chaser".to_owned())
         );
+    }
+
+    #[test]
+    fn nip65_relays_verify_signature_and_prioritize_write_wss_urls() {
+        let keys = Keys::parse(&format!("{:064x}", 19)).unwrap();
+        let pubkey = keys.public_key().to_hex();
+        let event = EventBuilder::new(Kind::RelayList, "")
+            .tags([
+                Tag::parse(["r", "ws://insecure.example"]).unwrap(),
+                Tag::parse(["r", "wss://read-only.example/", "read"]).unwrap(),
+                Tag::parse(["r", "WSS://Write-One.Example:443/", "write"]).unwrap(),
+                Tag::parse(["r", "wss://both.example"]).unwrap(),
+                Tag::parse(["r", "wss://write-one.example"]).unwrap(),
+            ])
+            .sign_with_keys(&keys)
+            .unwrap();
+        let relays = read_nip65_relays(&event.as_json(), &pubkey).unwrap();
+        assert_eq!(
+            relays,
+            vec![
+                "wss://write-one.example",
+                "wss://both.example",
+                "wss://read-only.example",
+            ]
+        );
+        let stranger = Keys::parse(&format!("{:064x}", 20))
+            .unwrap()
+            .public_key()
+            .to_hex();
+        assert!(read_nip65_relays(&event.as_json(), &stranger).is_err());
+
+        let wrong_kind = EventBuilder::new(Kind::TextNote, "")
+            .tags([Tag::parse(["r", "wss://both.example"]).unwrap()])
+            .sign_with_keys(&keys)
+            .unwrap();
+        assert!(read_nip65_relays(&wrong_kind.as_json(), &pubkey).is_err());
     }
 
     #[test]

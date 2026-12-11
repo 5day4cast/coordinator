@@ -94,6 +94,7 @@ fn main() -> Result<(), Box<dyn Error>> {
                     Some("rcrf-windy-sunny"),
                     coordinator::templates::pages::RecoveryBackupNotice::ContractSigned,
                     None,
+                    &[],
                 ),
             )
             .into_string(),

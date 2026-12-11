@@ -675,7 +675,7 @@ pub async fn payouts_fragment(
     };
     let pubkey_hex = pubkey.to_hex();
     let npub = npub(&pubkey);
-    let (payouts, user, display_name, avatar, downloaded_at, record_summary) = tokio::join!(
+    let (payouts, user, display_name, avatar, downloaded_at, record_summary, player_relays) = tokio::join!(
         state.coordinator.eligible_payouts(&pubkey_hex),
         state.users_info.login(npub.clone()),
         state.users_info.get_display_name_by_pubkey(&npub),
@@ -685,6 +685,10 @@ pub async fn payouts_fragment(
             .coordinator
             .competition_store
             .recovery_record_summary(&pubkey_hex),
+        state
+            .coordinator
+            .competition_store
+            .player_recovery_relays(&pubkey_hex),
     );
     let payouts = payouts
         .inspect_err(|error| error!("failed to load payouts: {error}"))
@@ -707,6 +711,9 @@ pub async fn payouts_fragment(
     let record_summary = record_summary
         .inspect_err(|error| error!("failed to load recovery record summary: {error}"))
         .unwrap_or_default();
+    let player_relays = player_relays
+        .inspect_err(|error| error!("failed to load player recovery relays: {error}"))
+        .unwrap_or_default();
     let recovery_notice =
         RecoveryBackupNotice::from_state(state.recovery.is_some(), downloaded_at, record_summary);
     let content = payouts_page(
@@ -717,6 +724,7 @@ pub async fn payouts_fragment(
         avatar.as_deref(),
         recovery_notice,
         state.satchel_url.as_deref(),
+        &player_relays,
     );
     page(&headers, &state, title, content, Caching::Private)
 }

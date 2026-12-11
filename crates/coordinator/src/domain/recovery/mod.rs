@@ -20,7 +20,10 @@ mod tests;
 
 pub use admin::{recovery_status, republish, RecoveryStatus, RelayStatus, RepublishReport};
 pub use publisher::{publish_due, RecoveryPublisher, RelayHealth, Retention};
-pub use relay::publish as publish_to_relay;
+pub use relay::{
+    publish as publish_to_relay, publish_and_read_back, validate_player_relay_url,
+    MAX_PLAYER_RELAYS,
+};
 
 use crate::domain::{RecoveryCompetitionRow, RecoveryTicketRow};
 use anyhow::{anyhow, Context};
@@ -189,6 +192,9 @@ pub struct RecoveryKit {
     pub coordinator_pubkey: String,
     pub user_pubkey: String,
     pub relays: Vec<String>,
+    /// Relays the player added in their account settings (also included in `relays`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub player_relays: Vec<String>,
     /// Full signed kind-30078 Nostr events (wallet, entry, and competition records).
     pub events: Vec<Event>,
 }
@@ -630,6 +636,17 @@ impl Recovery {
         events: &[(String, String)],
         now: u64,
     ) -> Result<RecoveryKit, anyhow::Error> {
+        self.kit_with_player_relays(user, wallet_blob, events, &[], now)
+    }
+
+    pub fn kit_with_player_relays(
+        &self,
+        user: &PublicKey,
+        wallet_blob: Option<&str>,
+        events: &[(String, String)],
+        player_relays: &[String],
+        now: u64,
+    ) -> Result<RecoveryKit, anyhow::Error> {
         let mut signed_events = Vec::new();
         let mut outbox_wallet: Option<Event> = None;
         for (kind, event_json) in events {
@@ -653,6 +670,12 @@ impl Recovery {
         } else if let Some(wallet_event) = outbox_wallet {
             signed_events.insert(0, wallet_event);
         }
+        let mut relays = self.relays.clone();
+        for relay in player_relays {
+            if !relays.iter().any(|existing| existing == relay) {
+                relays.push(relay.clone());
+            }
+        }
         Ok(RecoveryKit {
             kit_type: "coordinator-recovery-kit".into(),
             v: 2,
@@ -660,7 +683,8 @@ impl Recovery {
             created_at: now,
             coordinator_pubkey: self.public_key().to_hex(),
             user_pubkey: user.to_hex(),
-            relays: self.relays.clone(),
+            relays,
+            player_relays: player_relays.to_vec(),
             events: signed_events,
         })
     }
