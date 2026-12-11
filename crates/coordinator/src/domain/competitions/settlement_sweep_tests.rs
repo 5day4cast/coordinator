@@ -538,6 +538,7 @@ impl UnpaidWinners {
                 id: entry_id,
                 event_id,
                 expected_observations: vec![],
+                captain: None,
             })
             .unwrap();
             let ephemeral_pubkey = hex::encode(player.base_point_mul().serialize());

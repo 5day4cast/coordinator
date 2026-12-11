@@ -87,6 +87,7 @@ pub struct ObservationTerms {
 pub enum ScoringRules {
     Fixed,
     Lines,
+    Showdown,
 }
 
 impl ScoringRules {
@@ -94,7 +95,12 @@ impl ScoringRules {
         match self {
             Self::Fixed => "fixed",
             Self::Lines => "lines",
+            Self::Showdown => "showdown",
         }
+    }
+
+    pub fn uses_lines(self) -> bool {
+        matches!(self, Self::Lines | Self::Showdown)
     }
 }
 
@@ -468,5 +474,9 @@ pub(crate) mod tests {
         let mut boundary = terms.clone();
         boundary.targets = vec!["KORDK".into(), "SAW".into()];
         assert!(!terms.same_as(&boundary));
+        let mut showdown = terms.clone();
+        showdown.scoring_rules = ScoringRules::Showdown;
+        assert!(!terms.same_as(&showdown));
+        assert!(showdown.same_as(&showdown.clone()));
     }
 }

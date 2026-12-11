@@ -1419,6 +1419,7 @@ fn saved_paid_entry(user: &SynthUser, competition: Uuid) -> EntryTrace {
         payout_hash,
         event_id: competition,
         expected_observations: vec![],
+        captain: None,
         encrypted_keymeld_private_key: None,
         keymeld_auth_pubkey: None,
         keymeld_registration_context: None,

@@ -212,6 +212,7 @@ impl Coordinator {
                 id,
                 event_id: competition.id,
                 expected_observations: choices,
+                captain: None,
             },
             ephemeral_privatekey: None,
             payout_preimage: None,

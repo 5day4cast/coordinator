@@ -483,6 +483,7 @@ impl Fixture {
                 id: entry_id,
                 event_id,
                 expected_observations: vec![],
+                captain: None,
             })
             .unwrap();
             let context = serde_json::to_string(&context).unwrap();
@@ -1222,6 +1223,7 @@ fn canonical_ticket_slots_match_contract_payouts_despite_reordered_local_entry_i
                         ephemeral_pubkey: key.to_string(),
                         payout_hash: hex::encode([index as u8; 32]),
                         expected_observations: vec![],
+                        captain: None,
                         encrypted_keymeld_private_key: None,
                         keymeld_auth_pubkey: None,
                         keymeld_registration_context: None,

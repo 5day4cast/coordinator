@@ -118,6 +118,8 @@ struct StoredPick {
     target: String,
     metric: String,
     prediction: ValueOptions,
+    #[serde(default)]
+    captain: bool,
 }
 
 impl OracleWrite {
@@ -180,6 +182,7 @@ impl OracleWrite {
                         .expected_observations
                         .iter()
                         .flat_map(|choices| {
+                            let captain = entry.captain.as_ref();
                             [
                                 ("temp_high", &choices.temp_high),
                                 ("temp_low", &choices.temp_low),
@@ -191,6 +194,9 @@ impl OracleWrite {
                                     target: choices.stations.clone(),
                                     metric: metric.to_owned(),
                                     prediction: prediction.clone(),
+                                    captain: captain.is_some_and(|cap| {
+                                        cap.target == choices.stations && cap.metric == metric
+                                    }),
                                 })
                             })
                         })
@@ -366,12 +372,21 @@ pub struct AddEventEntries {
     pub entries: Vec<AddEventEntry>,
 }
 
+/// Identifies the entry's 2× Captain pick under `showdown` scoring rules.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct CaptainPick {
+    pub target: String,
+    pub metric: String,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AddEventEntry {
     /// Client needs to provide a valid Uuidv7
     pub id: Uuid,
     pub event_id: Uuid,
     pub expected_observations: Vec<WeatherChoices>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub captain: Option<CaptainPick>,
 }
 
 impl From<AddEntry> for AddEventEntry {
@@ -380,6 +395,7 @@ impl From<AddEntry> for AddEventEntry {
             id: value.id,
             event_id: value.event_id,
             expected_observations: value.expected_observations,
+            captain: value.captain,
         }
     }
 }
@@ -449,12 +465,16 @@ impl TryFrom<String> for ValueOptions {
 ///   earns 10 points.
 /// - `Fixed`: each metric's fixed Par rule (temperatures to the whole degree, exact knots). Par
 ///   earns 20 points, a right Over or Under 10. Competitions created before lines keep it.
+/// - `Showdown`: DFS Showdown against the event's frozen lines. Each right pick earns 10.0–15.0
+///   points (stored as integer tenths, 100–150) by margin or Par bullseye closeness, with one
+///   required 2× Captain pick per entry.
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum ScoringRules {
     #[default]
     Fixed,
     Lines,
+    Showdown,
 }
 
 impl ScoringRules {
@@ -462,13 +482,27 @@ impl ScoringRules {
         match self {
             Self::Fixed => "fixed",
             Self::Lines => "lines",
+            Self::Showdown => "showdown",
         }
     }
 
     pub fn parse(text: &str) -> Option<Self> {
-        [Self::Fixed, Self::Lines]
+        [Self::Fixed, Self::Lines, Self::Showdown]
             .into_iter()
             .find(|rules| rules.as_str() == text.trim())
+    }
+
+    /// Whether this scoring rule freezes and scores against per-station Par lines.
+    pub fn uses_lines(self) -> bool {
+        matches!(self, Self::Lines | Self::Showdown)
+    }
+
+    /// Format a `base_score` for display (`63.4` for Showdown, `50` otherwise).
+    pub fn format_points(self, points: u64) -> String {
+        match self {
+            Self::Showdown => format!("{}.{}", points / 10, points % 10),
+            Self::Fixed | Self::Lines => points.to_string(),
+        }
     }
 }
 
@@ -539,6 +573,7 @@ impl OracleEventTerms {
         let scoring_rules = match self.scoring_rules.unwrap_or_default() {
             ScoringRules::Fixed => statement::ScoringRules::Fixed,
             ScoringRules::Lines => statement::ScoringRules::Lines,
+            ScoringRules::Showdown => statement::ScoringRules::Showdown,
         };
         let mut lines = self
             .lines
@@ -1148,6 +1183,7 @@ mod tests {
                         temp_low: None,
                         wind_speed: None,
                     }],
+                    captain: None,
                 })
                 .collect(),
         };
@@ -1217,6 +1253,7 @@ mod tests {
                         temp_low: Some(ValueOptions::Under),
                         wind_speed: None,
                     }],
+                    captain: None,
                 })
                 .collect(),
         };
@@ -1300,6 +1337,7 @@ mod tests {
                     temp_high: Some(ValueOptions::Over),
                     temp_low: None,
                 }],
+                captain: None,
             })
             .collect();
         client

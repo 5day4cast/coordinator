@@ -54,6 +54,7 @@ fn entry(event_id: Uuid, pubkey: &str, picks: Vec<WeatherChoices>) -> UserEntry 
             id,
             event_id,
             expected_observations: picks,
+            captain: None,
         },
         ephemeral_privatekey: None,
         payout_preimage: None,

@@ -85,8 +85,17 @@ pub fn help_page_with_terms(
                     li {
                         strong { "The middle choice is a range" } " around the forecast, set from how recent forecasts "
                         "have missed: that airport's own once it has enough history, and all airports' "
-                        "together until then. The three choices are about equally likely. A right pick "
-                        "scores " (LINE_POINTS) " points."
+                        "together until then. The three choices are about equally likely."
+                    }
+                    li {
+                        strong { "Showdown scoring (default):" } " A right pick scores " strong { "10.0 to 15.0 points" }
+                        " in 0.1-point steps — 10.0 base points plus up to 5.0 bonus points for how far Over or Under "
+                        "clears the line, or how close In range lands to the center of the band. Star one pick as your "
+                        strong { "2× Captain" } " (worth 20.0–30.0 points if right)."
+                    }
+                    li {
+                        strong { "Classic Lines scoring:" } " Older or Lines-mode contests award a flat " (LINE_POINTS)
+                        " points per right pick with no Captain."
                     }
                     li {
                         "The middle range includes both ends, and the reading is compared before rounding: "
@@ -393,6 +402,8 @@ fn following_example() -> Markup {
             station_id: station.into(),
             metric,
             pick: choice,
+            captain: false,
+            rules: crate::infra::oracle::ScoringRules::Lines,
             rule,
             forecast: Some(forecast),
             observed: Some(observed),

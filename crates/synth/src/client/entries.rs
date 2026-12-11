@@ -228,6 +228,12 @@ pub enum ValueOption {
     Under,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct CaptainPick {
+    pub target: String,
+    pub metric: String,
+}
+
 /// Request body for submitting an entry
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AddEntry {
@@ -237,6 +243,8 @@ pub struct AddEntry {
     pub payout_hash: String,
     pub event_id: Uuid,
     pub expected_observations: Vec<WeatherChoices>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub captain: Option<CaptainPick>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub encrypted_keymeld_private_key: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]

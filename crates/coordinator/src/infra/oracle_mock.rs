@@ -307,9 +307,10 @@ impl MockOracle {
 #[async_trait]
 impl Oracle for MockOracle {
     async fn create_event(&self, config: CreateEvent) -> Result<Event, Error> {
-        let lines = match config.scoring_rules() {
-            crate::infra::oracle::ScoringRules::Lines => self.generate_lines(&config),
-            crate::infra::oracle::ScoringRules::Fixed => vec![],
+        let lines = if config.scoring_rules().uses_lines() {
+            self.generate_lines(&config)
+        } else {
+            vec![]
         };
         self.add_event(config, lines)
     }
@@ -319,9 +320,9 @@ impl Oracle for MockOracle {
         config: CreateEvent,
         lines_from_event: Uuid,
     ) -> Result<Event, Error> {
-        if config.scoring_rules() != crate::infra::oracle::ScoringRules::Lines {
+        if !config.scoring_rules().uses_lines() {
             return Err(Error::BadRequest(
-                "lines_from_event needs lines scoring rules".into(),
+                "lines_from_event needs lines or showdown scoring rules".into(),
             ));
         }
         let lines = self

@@ -45,6 +45,7 @@ fn entry(event_id: Uuid, ticket_id: Uuid) -> UserEntry {
         ephemeral_pubkey: format!("key-{id}"),
         payout_hash: format!("hash-{id}"),
         expected_observations: vec![],
+        captain: None,
         encrypted_keymeld_private_key: None,
         keymeld_auth_pubkey: None,
         keymeld_registration_context: None,

@@ -28,6 +28,12 @@ pub const OVER_OR_UNDER_POINTS: u64 = 10;
 pub const PAR_POINTS: u64 = 20;
 /// Points for any right pick under lines rules.
 pub const LINE_POINTS: u64 = 10;
+/// Showdown scoring (integer tenths: 100 = 10.0 pts, 150 = 15.0 pts, 2× Captain = 200–300).
+pub const SHOWDOWN_BASE_TENTHS: u64 = 100;
+pub const SHOWDOWN_MAX_BONUS_TENTHS: u64 = 50;
+pub const SHOWDOWN_CAPTAIN_MULTIPLIER: u64 = 2;
+pub const SHOWDOWN_OU_SCALE: f64 = 12.5;
+pub const SHOWDOWN_MIN_HALF_WIDTH: f64 = 0.25;
 
 /// What one pick is scored against.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -139,6 +145,98 @@ pub fn points(
         (Some(Rule::Fixed), ValueOptions::Over, Some(Ordering::Greater))
         | (Some(Rule::Fixed), ValueOptions::Under, Some(Ordering::Less)) => OVER_OR_UNDER_POINTS,
         _ => 0,
+    }
+}
+
+/// Points (in integer tenths) under `showdown` rules: 10.0 base + up to 5.0 bonus, doubled for
+/// the entry's Captain pick. Matches `noaa-oracle` `scoring::showdown_points` bit for bit.
+pub fn showdown_points(
+    pick: &ValueOptions,
+    rule: Option<Rule>,
+    forecast: Option<f64>,
+    observed: Option<f64>,
+    captain: bool,
+) -> u64 {
+    let (Some(Rule::Line { lower, upper }), Some(forecast), Some(observed)) =
+        (rule, forecast, observed)
+    else {
+        return 0;
+    };
+    if !forecast.is_finite() || !observed.is_finite() {
+        return 0;
+    }
+    let miss = observed - forecast;
+    let actual = if miss < lower {
+        ValueOptions::Under
+    } else if miss > upper {
+        ValueOptions::Over
+    } else {
+        ValueOptions::Par
+    };
+    if actual != *pick {
+        return 0;
+    }
+    let half = ((upper - lower) / 2.0).max(SHOWDOWN_MIN_HALF_WIDTH);
+    let bonus_tenths = match actual {
+        ValueOptions::Par => {
+            let mid = (lower + upper) / 2.0;
+            let closeness = (1.0 - (miss - mid).abs() / half).clamp(0.0, 1.0);
+            (SHOWDOWN_MAX_BONUS_TENTHS as f64 * closeness).round() as u64
+        }
+        ValueOptions::Over => (((miss - upper) / half) * SHOWDOWN_OU_SCALE)
+            .clamp(0.0, SHOWDOWN_MAX_BONUS_TENTHS as f64)
+            .round() as u64,
+        ValueOptions::Under => (((lower - miss) / half) * SHOWDOWN_OU_SCALE)
+            .clamp(0.0, SHOWDOWN_MAX_BONUS_TENTHS as f64)
+            .round() as u64,
+    };
+    let tenths = SHOWDOWN_BASE_TENTHS + bonus_tenths.min(SHOWDOWN_MAX_BONUS_TENTHS);
+    if captain {
+        tenths * SHOWDOWN_CAPTAIN_MULTIPLIER
+    } else {
+        tenths
+    }
+}
+
+/// Points for a pick under `rules`, exactly as the oracle scores it.
+pub fn scored_points(
+    rules: crate::infra::oracle::ScoringRules,
+    pick: &ValueOptions,
+    metric: Metric,
+    rule: Option<Rule>,
+    forecast: Option<f64>,
+    observed: Option<f64>,
+    captain: bool,
+) -> u64 {
+    match rules {
+        crate::infra::oracle::ScoringRules::Showdown => {
+            showdown_points(pick, rule, forecast, observed, captain)
+        }
+        crate::infra::oracle::ScoringRules::Fixed | crate::infra::oracle::ScoringRules::Lines => {
+            points(pick, metric, rule, forecast, observed)
+        }
+    }
+}
+
+/// The most a pick can score under `rules`: what it scores at its ceiling.
+pub fn best_points_for(
+    rules: crate::infra::oracle::ScoringRules,
+    pick: &ValueOptions,
+    rule: Option<Rule>,
+    captain: bool,
+) -> u64 {
+    match rules {
+        crate::infra::oracle::ScoringRules::Showdown => {
+            let max = SHOWDOWN_BASE_TENTHS + SHOWDOWN_MAX_BONUS_TENTHS;
+            if captain {
+                max * SHOWDOWN_CAPTAIN_MULTIPLIER
+            } else {
+                max
+            }
+        }
+        crate::infra::oracle::ScoringRules::Fixed | crate::infra::oracle::ScoringRules::Lines => {
+            best_points(pick, rule)
+        }
     }
 }
 
@@ -571,6 +669,55 @@ mod tests {
         assert_eq!(
             payout_order(&[(20, late), (20, early), (40, third)]),
             vec![2, 1, 0]
+        );
+    }
+
+    #[test]
+    fn showdown_points_match_oracle_formula_and_double_captain() {
+        use crate::infra::oracle::ScoringRules;
+        let band = Some(Rule::Line {
+            lower: -1.0,
+            upper: 1.0,
+        });
+        assert_eq!(
+            showdown_points(&Par, band, Some(70.0), Some(70.0), false),
+            150
+        );
+        assert_eq!(
+            showdown_points(&Par, band, Some(70.0), Some(70.0), true),
+            300
+        );
+        assert_eq!(
+            showdown_points(&Par, band, Some(70.0), Some(71.0), false),
+            100
+        );
+        assert_eq!(
+            showdown_points(&Over, band, Some(70.0), Some(73.0), false),
+            125
+        );
+        assert_eq!(
+            showdown_points(&Over, band, Some(70.0), Some(73.0), true),
+            250
+        );
+        assert_eq!(
+            showdown_points(&Over, band, Some(70.0), Some(90.0), false),
+            150
+        );
+        assert_eq!(
+            showdown_points(&Under, band, Some(70.0), Some(68.0), false),
+            113
+        );
+        assert_eq!(
+            showdown_points(&Over, band, Some(70.0), Some(70.0), true),
+            0
+        );
+        assert_eq!(
+            best_points_for(ScoringRules::Showdown, &Over, band, false),
+            150
+        );
+        assert_eq!(
+            best_points_for(ScoringRules::Showdown, &Over, band, true),
+            300
         );
     }
 }

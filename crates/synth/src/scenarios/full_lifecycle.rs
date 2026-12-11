@@ -1,6 +1,7 @@
 use crate::client::competitions::CreateCompetition;
 use crate::client::entries::{
-    AddEntry, ApiRejection, TicketRegistration, TicketStatus, ValueOption, WeatherChoices,
+    AddEntry, ApiRejection, CaptainPick, TicketRegistration, TicketStatus, ValueOption,
+    WeatherChoices,
 };
 use crate::client::CoordinatorClient;
 use crate::crypto;
@@ -363,19 +364,37 @@ pub(super) async fn register_entry(
         ),
         None => (None, None, None, None),
     };
+    let expected_observations = generate_predictions(
+        &config.stations,
+        config.seed,
+        user_index,
+        config.window_shape(),
+        config.values_per_entry(),
+    );
+    let is_showdown = client
+        .get_competition(competition_id)
+        .await
+        .ok()
+        .and_then(|c| {
+            c.event_submission
+                .get("scoring_rules")
+                .and_then(serde_json::Value::as_str)
+                .map(|rules| rules == "showdown")
+        })
+        .unwrap_or(false);
+    let captain = if is_showdown {
+        pick_captain(&expected_observations, config.seed, user_index)
+    } else {
+        None
+    };
     let entry = AddEntry {
         id: entry_id,
         ticket_id: ticket.ticket_id,
         ephemeral_pubkey: ephemeral.public_key,
         payout_hash: payout_choice.payout_hash,
         event_id: *competition_id,
-        expected_observations: generate_predictions(
-            &config.stations,
-            config.seed,
-            user_index,
-            config.window_shape(),
-            config.values_per_entry(),
-        ),
+        expected_observations,
+        captain,
         encrypted_keymeld_private_key,
         keymeld_auth_pubkey,
         keymeld_registration_context,
@@ -654,6 +673,39 @@ pub(super) fn generate_predictions(
         }
     }
     choices
+}
+
+fn pick_captain(
+    choices: &[WeatherChoices],
+    seed: Option<u64>,
+    user_index: usize,
+) -> Option<CaptainPick> {
+    let picks: Vec<CaptainPick> = choices
+        .iter()
+        .flat_map(|choice| {
+            [
+                ("temp_high", &choice.temp_high),
+                ("temp_low", &choice.temp_low),
+                ("wind_speed", &choice.wind_speed),
+            ]
+            .into_iter()
+            .filter_map(move |(metric, value)| {
+                value.as_ref().map(|_| CaptainPick {
+                    target: choice.stations.clone(),
+                    metric: metric.to_owned(),
+                })
+            })
+        })
+        .collect();
+    if picks.is_empty() {
+        return None;
+    }
+    let idx = (seed
+        .unwrap_or(0)
+        .wrapping_add(user_index as u64)
+        .wrapping_mul(2654435761) as usize)
+        % picks.len();
+    Some(picks[idx].clone())
 }
 
 #[cfg(test)]

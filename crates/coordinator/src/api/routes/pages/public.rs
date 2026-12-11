@@ -1210,7 +1210,13 @@ pub async fn entry_forecasts_fragment(
     let view = CompetitionView::new(&competition, now());
     let content = if view.can_enter {
         let forecasts = forecasts(&state, &competition, FIRST_READ_WAIT).await;
-        forecast_choices(&competition_id.to_string(), &forecasts, again.asked())
+        forecast_choices(
+            &competition_id.to_string(),
+            &forecasts,
+            competition.event_submission.scoring_rules()
+                == crate::infra::oracle::ScoringRules::Showdown,
+            again.asked(),
+        )
     } else {
         // A competition that filled while the form loaded says so, not that entries closed.
         entries_closed(&view)
@@ -1600,6 +1606,7 @@ fn leaderboard_view(
                                 pick.metric.label(),
                                 pick_text(pick.metric, pick.forecast, pick.rule, &pick.pick),
                             ),
+                            captain: pick.captain,
                         })
                         .collect(),
                     max: (live && !row.picks.is_empty()).then(|| {
@@ -2341,6 +2348,8 @@ mod tests {
                     station_id: (*station_id).into(),
                     metric: *metric,
                     pick: ValueOptions::Over,
+                    captain: false,
+                    rules: crate::infra::oracle::ScoringRules::Lines,
                     rule: None,
                     forecast: None,
                     observed: None,
@@ -2410,6 +2419,8 @@ mod tests {
             station_id: String::from(station_id),
             metric,
             pick,
+            captain: false,
+            rules: crate::infra::oracle::ScoringRules::Fixed,
             rule: Some(Rule::Fixed),
             forecast: Some(52.0),
             observed,
@@ -2556,6 +2567,7 @@ mod tests {
                 picks: vec![PickSquare {
                     mark: PickMark::Right,
                     pick: String::new(),
+                    captain: false,
                 }],
                 max: None,
             };
@@ -2710,6 +2722,7 @@ mod tests {
                     temp_low: None,
                 })
                 .collect(),
+            captain: None,
         }
     }
 }

@@ -233,10 +233,16 @@ pub fn entry_form(
                          data-winner-count=(competition.paid_places)
                          data-max-values=(picks_allowed)
                          data-pick-rows=(rows)
+                         data-scoring-rules=(competition.scoring_rules.as_str())
                          data-kind=[queue.map(|_| "queued")]
                          data-pool-min-players=[queue.and_then(|queue| queue.min_players)]
                          data-pool-max-players=[queue.map(|queue| queue.max_players)] {
-                        (forecast_choices(&competition.id, forecasts, 0))
+                        (forecast_choices(
+                            &competition.id,
+                            forecasts,
+                            competition.scoring_rules == crate::infra::oracle::ScoringRules::Showdown,
+                            0,
+                        ))
                     }
                     p class="how-to-pick" {
                         a href=(format!("/help?open=advanced&competition={}#advanced", competition.id))
@@ -319,6 +325,10 @@ fn scoring_line(competition: &CompetitionView) -> String {
     use crate::domain::leaderboard::progress::{LINE_POINTS, OVER_OR_UNDER_POINTS, PAR_POINTS};
     use crate::infra::oracle::ScoringRules;
     match competition.scoring_rules {
+        ScoringRules::Showdown => {
+            "Pick Under, In range or Over, and star one 2× Captain. Right picks score 10.0–15.0 points by margin or bullseye closeness (20.0–30.0 for your Captain); wrong picks score none."
+                .to_string()
+        }
         ScoringRules::Lines => format!(
             "Pick Under, In range or Over in each row. A right pick scores {LINE_POINTS} points; a wrong one scores none."
         ),
@@ -446,7 +456,12 @@ pub fn forecasts_url(competition_id: &str) -> String {
 /// The picks: a weather map of the stations, then a forecast panel for each with Under, In
 /// range and Over for each forecast; or, while the forecasts are not here, a placeholder that
 /// loads them (see `fragments::loading`). `asked`: how many times the placeholder has asked.
-pub fn forecast_choices(competition_id: &str, forecasts: &Forecasts, asked: u8) -> Markup {
+pub fn forecast_choices(
+    competition_id: &str,
+    forecasts: &Forecasts,
+    showdown: bool,
+    asked: u8,
+) -> Markup {
     match forecasts {
         Forecasts::Ready { stations, pins } => html! {
             div id="entryForecasts" {
@@ -460,7 +475,7 @@ pub fn forecast_choices(competition_id: &str, forecasts: &Forecasts, asked: u8) 
                         .iter()
                         .any(|pin| pin.station_id == station.station_id)
                         .then(|| hourly_url(competition_id, &station.station_id));
-                    (station_picks(station, hourly.as_deref()))
+                    (station_picks(station, hourly.as_deref(), showdown))
                 }
             }
         },
@@ -547,7 +562,7 @@ pub fn payout_line(
 /// A station's forecast panel: the city, then a row of picks for each forecast. The city's
 /// Satellite and Forecast buttons, on a strip between the two, open its region's loops and its
 /// hourly forecast (`hourly`, its address) under them, which load only then (`entry_form.js`).
-fn station_picks(station: &StationForecast, hourly: Option<&str>) -> Markup {
+fn station_picks(station: &StationForecast, hourly: Option<&str>, showdown: bool) -> Markup {
     let city = match &station.station_name {
         Some(name) => city_name(name),
         None => station.station_id.clone(),
@@ -591,7 +606,7 @@ fn station_picks(station: &StationForecast, hourly: Option<&str>) -> Markup {
             }
             div class="station-rows" {
                 @for (metric, forecast, rule) in &station.forecasts {
-                    (pick_row(&station.station_id, *metric, *forecast, *rule))
+                    (pick_row_with_captain(&station.station_id, *metric, *forecast, *rule, showdown))
                 }
             }
         }
@@ -686,6 +701,16 @@ pub(crate) fn pick_row(
     forecast: Option<f64>,
     rule: Option<Rule>,
 ) -> Markup {
+    pick_row_with_captain(station_id, metric, forecast, rule, false)
+}
+
+fn pick_row_with_captain(
+    station_id: &str,
+    metric: Metric,
+    forecast: Option<f64>,
+    rule: Option<Rule>,
+    showdown: bool,
+) -> Markup {
     use crate::infra::oracle::ValueOptions;
     let name = format!("{station_id}_{}", metric.id());
     let options = [
@@ -698,7 +723,7 @@ pub(crate) fn pick_row(
         Rule::Fixed => (forecast, forecast, forecast),
     });
     html! {
-        div class="pick-row" {
+        div class="pick-row" data-pick-key=(name) {
             div class="pick-metric" {
                 span class="pick-label" { (metric.label()) }
                 @match forecast {
@@ -709,6 +734,16 @@ pub(crate) fn pick_row(
                         }
                     }
                     None => { span class="pick-forecast is-missing" { "no forecast yet" } }
+                }
+                @if showdown {
+                    button type="button" class="captain-toggle"
+                           data-captain-target=(station_id)
+                           data-captain-metric=(metric.id())
+                           aria-pressed="false"
+                           disabled[bounds.is_none()]
+                           title="Star this pick as your 2× Captain" {
+                        "★ 2×"
+                    }
                 }
             }
             div class="pick-line" data-metric=(metric.id()) {
@@ -1461,6 +1496,7 @@ mod tests {
                 stations: vec![station],
                 pins: vec![],
             },
+            false,
             0,
         )
         .into_string();
@@ -1473,7 +1509,7 @@ mod tests {
     fn a_city_s_hourly_forecast_loads_only_when_opened() {
         let choices = |pins| {
             let stations = vec![station()];
-            forecast_choices("c1", &Forecasts::Ready { stations, pins }, 0).into_string()
+            forecast_choices("c1", &Forecasts::Ready { stations, pins }, false, 0).into_string()
         };
         let html = choices(vec![StationPin {
             station_id: "KPWM".into(),
@@ -1505,8 +1541,8 @@ mod tests {
                 station.satellite_loop = None;
             }
             let stations = vec![station];
-            let html =
-                forecast_choices("c1", &Forecasts::Ready { stations, pins }, 0).into_string();
+            let html = forecast_choices("c1", &Forecasts::Ready { stations, pins }, false, 0)
+                .into_string();
             (
                 html.matches(r#"class="station-strip""#).count(),
                 html.matches(r#"class="station-loop-toggle""#).count(),
@@ -1748,14 +1784,14 @@ mod tests {
     #[test]
     fn forecasts_on_their_way_load_on_their_own_without_touching_the_form() {
         let loading =
-            forecast_choices("c1", &Forecasts::Pending(Pending::Loading), 0).into_string();
+            forecast_choices("c1", &Forecasts::Pending(Pending::Loading), false, 0).into_string();
         assert!(loading.contains("Still loading forecasts"));
         assert!(loading.contains(r#"id="entryForecasts""#));
         assert!(loading.contains("/competitions/c1/entry-forecasts?again=1"));
         assert!(!loading.contains("type=\"radio\""));
         assert!(!loading.contains("entryPayoutDestination"));
-        let failed =
-            forecast_choices("c1", &Forecasts::Pending(Pending::Unavailable), 0).into_string();
+        let failed = forecast_choices("c1", &Forecasts::Pending(Pending::Unavailable), false, 0)
+            .into_string();
         assert!(failed.contains("unavailable right now"));
         assert!(failed.contains(">Retry</button>"));
         assert!(!failed.contains("hx-trigger"));

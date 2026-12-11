@@ -1297,3 +1297,28 @@ test("Pay is hidden while the notice says no ticket would be issued, and back wi
   assert.ok(!elements.submitEntry.classList.contains("is-hidden"));
   assert.equal(elements.submitEntry.textContent, label);
 });
+
+test("showdown entry requires starring a Captain pick and submits it in the entry body", async () => {
+  const { sandbox, elements, entries } = payingPlayer({ paid: PAID });
+  elements.entryForm.dataset.scoringRules = "showdown";
+  let activeCaptain = null;
+  elements.entryForm.querySelector = (selector) => {
+    if (selector === '.captain-toggle[aria-pressed="true"]') return activeCaptain;
+    return null;
+  };
+  await sandbox.submitEntry();
+  assert.equal(entries().length, 0);
+  assert.match(elements.errorMessage.textContent, /2× Captain/);
+
+  // A Captain pointing to an unpicked station is ignored and refused.
+  activeCaptain = { dataset: { captainTarget: "KDEN", captainMetric: "temp_high" } };
+  await sandbox.submitEntry();
+  assert.equal(entries().length, 0);
+
+  // Starring the picked row succeeds and includes `captain` in the entry body.
+  activeCaptain = { dataset: { captainTarget: "KPWM", captainMetric: "temp_high" } };
+  await sandbox.submitEntry();
+  assert.equal(entries().length, 1);
+  assert.equal(entries()[0].body.captain.target, "KPWM");
+  assert.equal(entries()[0].body.captain.metric, "temp_high");
+});

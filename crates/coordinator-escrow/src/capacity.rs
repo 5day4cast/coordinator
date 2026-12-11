@@ -181,7 +181,7 @@ fn modeled_observation() -> ObservationTerms {
         targets: vec![modeled_name(); MAX_QUEUED_TARGETS],
         scoring_fields: vec![modeled_name(); MAX_QUEUED_SCORING_FIELDS],
         number_of_values_per_entry: u32::MAX,
-        scoring_rules: ScoringRules::Lines,
+        scoring_rules: ScoringRules::Showdown,
         lines: (0..MAX_QUEUED_LINES)
             .map(|_| LineTerms {
                 target: modeled_name(),

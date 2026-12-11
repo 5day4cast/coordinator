@@ -761,6 +761,7 @@ impl Fixture {
             id: entry_id,
             event_id: self.competition_id,
             expected_observations: vec![],
+            captain: None,
         })
         .unwrap();
         let (competition_id, ticket_id) = (self.competition_id.to_string(), ticket.id.to_string());
@@ -2383,6 +2384,7 @@ async fn the_registration_sent_before_paying_is_the_one_the_entry_registers() {
             temp_low: Some(crate::infra::oracle::ValueOptions::Par),
             wind_speed: Some(crate::infra::oracle::ValueOptions::Par),
         }],
+        captain: None,
         encrypted_keymeld_private_key: Some(sealed.into()),
         keymeld_auth_pubkey: Some(registration.keymeld_auth_pubkey.clone()),
         keymeld_registration_context: Some(registration.keymeld_registration_context.clone()),
@@ -2450,6 +2452,7 @@ async fn a_paid_ticket_is_entered_with_the_registration_sent_before_paying() {
             temp_low: Some(crate::infra::oracle::ValueOptions::Par),
             wind_speed: Some(crate::infra::oracle::ValueOptions::Par),
         }],
+        captain: None,
         encrypted_keymeld_private_key: None,
         keymeld_auth_pubkey: None,
         keymeld_registration_context: None,

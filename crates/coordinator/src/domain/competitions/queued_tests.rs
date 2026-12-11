@@ -43,6 +43,7 @@ pub(super) fn request(start: OffsetDateTime) -> CreateQueuedCompetition {
         max_entries: None,
         max_entries_per_player: 1,
         number_of_places_win: 1,
+        scoring_rules: None,
     }
 }
 
@@ -142,6 +143,14 @@ fn the_reference_event_has_one_winner_lines_and_room_for_the_largest_pool() {
     );
     assert!(event.unlisted);
     event.validate_oracle_settings().unwrap();
+    let mut showdown_req = request.clone();
+    showdown_req.scoring_rules = Some(crate::infra::oracle::ScoringRules::Showdown);
+    let showdown_event = showdown_req.reference_event().unwrap();
+    assert_eq!(
+        showdown_event.scoring_rules,
+        Some(crate::infra::oracle::ScoringRules::Showdown)
+    );
+    showdown_event.validate_oracle_settings().unwrap();
 
     let pool = queued::pool_event(&event, Uuid::now_v7(), 7, 5_000, 1).unwrap();
     assert_eq!(pool.total_allowed_entries, 7);
@@ -435,6 +444,7 @@ impl Queue {
                 temp_low: None,
                 wind_speed: None,
             }],
+            captain: None,
         })
         .unwrap();
         self.db
@@ -960,6 +970,7 @@ async fn a_lapsed_paid_ticket_frees_its_player_and_its_place() {
         payout_hash: hex::encode(dlctix::hashlock::sha256(lapsed.as_bytes())),
         event_id: id,
         expected_observations: vec![],
+        captain: None,
         encrypted_keymeld_private_key: None,
         keymeld_auth_pubkey: None,
         keymeld_registration_context: None,
@@ -1705,6 +1716,7 @@ async fn a_paid_entry_is_refused_once_its_entry_id_is_over_an_hour_old() {
                 wind_speed: None,
             })
             .into(),
+        captain: None,
         encrypted_keymeld_private_key: None,
         keymeld_auth_pubkey: None,
         keymeld_registration_context: None,
