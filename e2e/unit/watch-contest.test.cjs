@@ -2,7 +2,7 @@ const assert = require("node:assert/strict");
 const test = require("node:test");
 const { loadBundle } = require("./bundle.cjs");
 
-test("a contest tunes the screens shown in wall order to the Nowcast, repeating its cities", () => {
+test("a contest tunes the screens in wall order to its Contest Desk, its Standings, then the Nowcast, repeating its cities", () => {
   const { roomTuneContest } = loadBundle(["pages/watch/watch.js"], {}, ["roomTuneContest"]);
   const room = (screens, cities) => ({
     screens,
@@ -14,21 +14,22 @@ test("a contest tunes the screens shown in wall order to the Nowcast, repeating 
 
   const one = room(4, ["Buffalo"]);
   roomTuneContest(one, 0);
-  assert.deepEqual(tuned(one), ["Buffalo city", "Buffalo city", "Buffalo city", "Buffalo city"]);
+  assert.deepEqual(tuned(one), ["Buffalo standings", "Buffalo city", "Buffalo desk", "Buffalo city"]);
+  assert.deepEqual([one.monitors[2].contest, one.monitors[0].contest], ["a", "a"]);
 
-  const many = room(2, ["Buffalo", "Syracuse", "Albany"]);
+  const many = room(1, ["Buffalo", "Syracuse", "Albany"]);
   roomTuneContest(many, 0);
-  assert.deepEqual(tuned(many), ["Syracuse city", "Home current", "Buffalo city", "Home hourly"]);
+  assert.deepEqual(tuned(many), ["Home full", "Home current", "Buffalo desk", "Home hourly"]);
 
-  // Going from two screens to four fills only the two that come on.
+  // Going from one screen to four fills only the three that come on.
   many.screens = 4;
   many.monitors[2].city = "Tuned by hand";
-  roomTuneContest(many, 2);
+  roomTuneContest(many, 1);
   assert.deepEqual(tuned(many), [
-    "Syracuse city",
-    "Albany city",
-    "Tuned by hand city",
+    "Buffalo standings",
     "Buffalo city",
+    "Tuned by hand desk",
+    "Syracuse city",
   ]);
 });
 
@@ -72,12 +73,8 @@ test("Standings asks WeatherStar for its own screen of the contest it follows", 
   assert.equal(query.has("entry"), false);
 });
 
-test("the Contest Desk shows alone, and becomes Standings when more screens come on", () => {
-  const { roomShowAlone, roomLeaveAlone, roomWeatherstarUrl } = loadBundle(
-    ["pages/watch/watch.js"],
-    { URLSearchParams },
-    ["roomShowAlone", "roomLeaveAlone", "roomWeatherstarUrl"],
-  );
+test("the Contest Desk asks WeatherStar for its three screens of the contest it follows", () => {
+  const { roomWeatherstarUrl } = loadBundle(["pages/watch/watch.js"], { URLSearchParams }, ["roomWeatherstarUrl"]);
   const query = new URLSearchParams(
     roomWeatherstarUrl({ channel: "desk", contest: "0193f3a0", lat: 1, lon: 2 }, false).split("?")[1],
   );
@@ -85,30 +82,4 @@ test("the Contest Desk shows alone, and becomes Standings when more screens come
   assert.equal(query.get("city-board"), "true");
   assert.equal(query.get("close-calls"), "true");
   assert.equal(query.get("contest"), "0193f3a0");
-
-  const state = {
-    screens: 4,
-    order: [0, 1, 2, 3],
-    monitors: [
-      { channel: "full" },
-      { channel: "current" },
-      { channel: "desk", contest: "0193f3a0" },
-      { channel: "loops" },
-    ],
-  };
-  roomShowAlone(state, 2);
-  assert.equal(state.screens, 1);
-  assert.deepEqual([...state.order], [2, 0, 1, 3]);
-  roomLeaveAlone(state);
-  assert.equal(state.monitors[2].channel, "desk");
-
-  state.screens = 2;
-  roomLeaveAlone(state);
-  assert.deepEqual(
-    state.monitors.map(({ channel }) => channel),
-    ["full", "current", "standings", "loops"],
-  );
-  // Only a channel made to show alone makes the wall one screen.
-  roomShowAlone(state, 0);
-  assert.equal(state.screens, 2);
 });

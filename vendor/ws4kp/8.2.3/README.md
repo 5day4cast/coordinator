@@ -27,6 +27,7 @@ upstream commit `1af63f9` (2026-11-12) plus these changes:
 - a Close Calls display (`close-calls`), which the Contest Desk channel shows after City Board:
   the contest's picks nearest to flipping, from the same board, with how far each reading has
   to move and how many entries would gain or lose. With none, it leaves the rotation;
+- Hazards plays third, after Current Conditions and Latest Observations, rather than first;
 - a display list with nothing ready yet no longer throws while loading, which stopped a lone
   display's first load.
 

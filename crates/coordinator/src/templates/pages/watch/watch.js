@@ -524,8 +524,7 @@ const ROOM_DISPLAYS = [
 
 // What a monitor can show: the screens it loops through, and how many pages of some of them (a
 // scrolling screen's pages are screenfuls of its list), which only our WeatherStar build reads.
-// A channel that `follows` an entry or a contest is tuned to one in place of a city. One made to
-// show `alone` makes the wall one screen of it, and with more screens becomes the channel named.
+// A channel that `follows` an entry or a contest is tuned to one in place of a city.
 // Radar, the severe weather outlook and climate fetch from sites WeatherStar's CSP does not allow
 // (api/public_headers.rs).
 const ROOM_CHANNELS = {
@@ -559,13 +558,12 @@ const ROOM_CHANNELS = {
   entry: { label: "Pick tracker", displays: ["pick-tracker"], follows: "entry" },
   // A contest's leaderboard, on our WeatherStar's own screen of it.
   standings: { label: "Standings", displays: ["standings"], follows: "contest" },
-  // A contest at a glance for a room watching one big screen: its standings, how everyone picked
-  // its cities, and the picks nearest to flipping, which WeatherStar skips while there are none.
+  // A contest at a glance: its standings, how everyone picked its cities, and the picks nearest
+  // to flipping, which WeatherStar skips while there are none.
   desk: {
     label: "Contest Desk",
     displays: ["standings", "city-board", "close-calls"],
     follows: "contest",
-    alone: "standings",
   },
   current: { label: "Current conditions", displays: ["current-weather", "latest-observations"] },
   extended: { label: "Extended forecast", displays: ["local-forecast", "extended-forecast"] },
@@ -709,31 +707,18 @@ function roomPlace(monitor, places) {
   return places.has(monitor.city) ? { city: monitor.city, ...places.get(monitor.city) } : null;
 }
 
-// Tunes the monitors at wall positions `from` up to the screens shown to the picked contest's
-// cities and the Nowcast, repeating the cities when there are more screens than cities.
+// Tunes the monitors at wall positions `from` up to the screens shown to the picked contest: its
+// Contest Desk, its Standings, then its cities on the Nowcast, repeating the cities when there
+// are more screens than cities.
 function roomTuneContest(state, from) {
   const cities = state.contest?.cities ?? [];
   if (cities.length === 0) return;
+  const followed = ["desk", "standings"];
   for (let position = from; position < state.screens; position++) {
-    state.monitors[state.order[position]] = {
-      ...cities[position % cities.length],
-      channel: "city",
-    };
-  }
-}
-
-// Tuning monitor `index` to a channel made to show alone makes the wall that screen alone.
-function roomShowAlone(state, index) {
-  if (!ROOM_CHANNELS[state.monitors[index].channel].alone) return;
-  state.screens = 1;
-  state.order = [index, ...state.order.filter((other) => other !== index)];
-}
-
-// With more than one screen, a channel made to show alone becomes the one it names.
-function roomLeaveAlone(state) {
-  if (state.screens === 1) return;
-  for (const monitor of state.monitors) {
-    monitor.channel = ROOM_CHANNELS[monitor.channel].alone ?? monitor.channel;
+    const channel = followed[position];
+    state.monitors[state.order[position]] = channel
+      ? { ...cities[0], channel, contest: state.contest.id }
+      : { ...cities[(position - followed.length) % cities.length], channel: "city" };
   }
 }
 
@@ -900,7 +885,6 @@ function roomSyncChannels(room, state) {
     if (roomOffered(current)) select.value = current;
   }
   if (changed) {
-    roomLeaveAlone(state);
     roomSave(state);
     roomRender(room, state);
   } else {
@@ -1264,7 +1248,6 @@ function roomWireMonitor(room, monitor, index, state, update) {
         channel: channel.value,
       };
     }
-    roomShowAlone(state, index);
     roomShowTuner(monitor, false);
     update();
   });
@@ -1333,10 +1316,8 @@ function setupWatchRoom(room) {
     ]),
   );
   const state = roomLoad(places, contests);
-  roomLeaveAlone(state);
   roomLoopSyncs.set(room, () => roomSyncChannels(room, state));
   const update = () => {
-    roomLeaveAlone(state);
     roomSave(state);
     roomRender(room, state);
   };
@@ -1372,8 +1353,12 @@ function setupWatchRoom(room) {
         lat,
         lon,
       }));
-      const shuffled = Object.hasOwn(contest.dataset, "shuffle");
-      state.contest = { id: option.value, cities: shuffled ? roomShuffle(cities) : cities };
+      // The player's own cities first, then the contest's others, each set in a random order.
+      const picked = Number(option.dataset.picked ?? 0);
+      state.contest = {
+        id: option.value,
+        cities: [...roomShuffle(cities.slice(0, picked)), ...roomShuffle(cities.slice(picked))],
+      };
       roomTuneContest(state, 0);
     }
     update();

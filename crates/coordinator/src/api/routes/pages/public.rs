@@ -881,10 +881,13 @@ fn lineup(
             .iter()
             .cloned()
             .partition(|id| picks.contains(id.as_str()));
+        let picked_cities =
+            tuning_group(competition, &locations, stations).map_or(0, |yours| yours.cities.len());
         locations.extend(others);
         if let Some(yours) = tuning_group(competition, &locations, stations) {
             picked.push(TuningGroup {
                 label: group.label.clone(),
+                picked: picked_cities,
                 ..yours
             });
         }
@@ -975,6 +978,7 @@ fn tuning_group(
         id: competition.id.clone(),
         label,
         cities,
+        picked: 0,
     })
 }
 
@@ -2285,20 +2289,21 @@ mod tests {
         let Contests::Picked(picked) = contests else {
             panic!("a player with running entries watches their picks");
         };
-        let shown: Vec<(&str, Vec<&str>)> = picked
+        let shown: Vec<(&str, Vec<&str>, usize)> = picked
             .iter()
             .map(|contest| {
                 let cities = contest.cities.iter().map(|city| city.name.as_str());
-                (contest.label.as_str(), cities.collect())
+                (contest.label.as_str(), cities.collect(), contest.picked)
             })
             .collect();
         assert_eq!(
             shown,
             [
-                ("Lake Effect", vec!["Syracuse, NY", "Buffalo, NY"]),
+                ("Lake Effect", vec!["Syracuse, NY", "Buffalo, NY"], 1),
                 (
                     "Buffalo, NY · Syracuse, NY",
-                    vec!["Buffalo, NY", "Syracuse, NY"]
+                    vec!["Buffalo, NY", "Syracuse, NY"],
+                    2
                 ),
             ]
         );

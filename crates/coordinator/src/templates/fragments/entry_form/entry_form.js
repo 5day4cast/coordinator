@@ -448,14 +448,12 @@ function toggleCaptain(button) {
     other.classList.remove("is-captain");
   }
   if (!wasActive) {
-    // Only allow starring a row that already has a pick; otherwise nudge the user to pick it first.
+    // Only allow starring a row that already has a pick; otherwise send the user to pick it first.
     const picks = collectPicks(form);
     if (!picks[target]?.[metric]) {
       const row = button.closest(".pick-row");
       const firstRadio = row?.querySelector?.(`${PICK}:not(:disabled)`);
       firstRadio?.focus();
-      const counter = document.getElementById("picksLeft");
-      if (counter) counter.textContent = "Pick Under, In range or Over on that row first, then star it as your 2× Captain.";
       return;
     }
     button.setAttribute("aria-pressed", "true");
@@ -637,35 +635,13 @@ function hidePicksMessage() {
   document.getElementById("picksMessage")?.classList.add("hidden");
 }
 
-// The counter above Pay, for `made` picks of the `need` a competition with `rows` rows takes.
-// Before any pick it reads as the server rendered it (`picks_to_make` in mod.rs).
-function picksLeft(made, need, rows) {
-  const picks = (n) => `${n} ${n === 1 ? "pick" : "picks"}`;
-  if (made === 0) {
-    return need < rows ? `${picks(need)} to make: any ${need} of the ${rows} rows.`
-      : `${picks(need)} to make: one in every row.`;
-  }
-  if (made < need) return `${need - made} more to pick: ${made} of ${need} made.`;
-  if (made === need) return `All ${picks(need)} made.`;
-  return `${picks(made - need)} too many: take ${made - need} back to make exactly ${need}.`;
-}
-
 function showPicksLeft(form) {
-  const counter = document.getElementById("picksLeft");
-  if (!counter || !form) return;
+  if (!document.getElementById("pickCount") || !form) return;
   syncCaptainToPicks(form);
   const need = parseInt(form.dataset.maxValues, 10) || 1;
-  const rows = parseInt(form.dataset.pickRows, 10) || need;
   const made = Object.values(collectPicks(form)).reduce((n, station) => n + Object.keys(station).length, 0);
   const showdown = isShowdownForm(form);
   const captain = showdown ? collectCaptain(form) : null;
-  let text = picksLeft(made, need, rows);
-  if (showdown && made === need) {
-    text = captain
-      ? `All ${need} ${need === 1 ? "pick" : "picks"} made · 2× Captain set.`
-      : `All ${need} ${need === 1 ? "pick" : "picks"} made — star one pick as your 2× Captain.`;
-  }
-  counter.textContent = text;
   const ready = made === need && (!showdown || Boolean(captain));
   // Pay looks unavailable until the picks (and Captain for Showdown) are set; a click still says what's missing.
   document.getElementById("submitEntry")?.setAttribute("aria-disabled", String(!ready));

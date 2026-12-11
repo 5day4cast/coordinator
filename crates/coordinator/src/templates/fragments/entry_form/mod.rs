@@ -266,10 +266,6 @@ pub fn entry_form(
                     div class="entry-submit" {
                         (unpaid_notice(&competition.id, unpaid, time::OffsetDateTime::now_utc()))
                         (paid_notice(&competition.id, paid, time::OffsetDateTime::now_utc()))
-                        // How many picks are still to make; `entry_form.js` counts as the player picks.
-                        p id="picksLeft" class="picks-left" role="status" aria-live="polite" {
-                            (picks_to_make(picks_allowed, rows))
-                        }
                         @if let (Some(reason), false) = (&paused, banner) {
                             div id="entriesPaused" class="notification is-warning" { (reason) }
                         }
@@ -421,16 +417,6 @@ pub fn unpaid_notice(
                 }
             }
         }
-    }
-}
-
-/// The counter under the picks before any is made; `picksLeft` in `entry_form.js` says the same.
-fn picks_to_make(picks: usize, rows: usize) -> String {
-    let noun = if picks == 1 { "pick" } else { "picks" };
-    if picks < rows {
-        format!("{picks} {noun} to make: any {picks} of the {rows} rows.")
-    } else {
-        format!("{picks} {noun} to make: one in every row.")
     }
 }
 
@@ -1316,7 +1302,6 @@ mod tests {
             "{some}"
         );
         assert!(some.contains(r#"data-max-values="3" data-pick-rows="12""#));
-        assert!(some.contains("3 picks to make: any 3 of the 12 rows."));
 
         competition.number_of_values_per_entry = 12;
         let all = entry_form(
@@ -1330,8 +1315,6 @@ mod tests {
         )
         .into_string();
         assert!(all.contains(r#"<span class="pick-count" id="pickCount">0 of 12</span>"#));
-        assert!(all.contains("12 picks to make: one in every row."));
-        assert_eq!(picks_to_make(1, 3), "1 pick to make: any 1 of the 3 rows.");
     }
 
     #[test]
