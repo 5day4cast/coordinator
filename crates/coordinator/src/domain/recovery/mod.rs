@@ -19,10 +19,13 @@ mod relay;
 mod tests;
 
 pub use admin::{recovery_status, republish, RecoveryStatus, RelayStatus, RepublishReport};
-pub use publisher::{publish_due, RecoveryPublisher, RelayHealth, Retention};
+pub use publisher::{
+    publish_due, publish_due_player_relays, RecoveryPublisher, RelayHealth, Retention,
+    MAX_PLAYER_RELAY_ATTEMPTS, PLAYER_BACKFILL_PER_TICK, PLAYER_BACKFILL_TICK_SECS,
+};
 pub use relay::{
-    publish as publish_to_relay, publish_and_read_back, validate_player_relay_url,
-    MAX_PLAYER_RELAYS,
+    publish as publish_to_relay, publish_and_read_back, publish_to_player_relay,
+    validate_player_relay_url, MAX_PLAYER_RELAYS,
 };
 
 use crate::domain::{RecoveryCompetitionRow, RecoveryTicketRow};

@@ -23,6 +23,25 @@ use tokio_rustls::TlsConnector;
 pub const MAX_PLAYER_RELAYS: usize = 3;
 /// Maximum byte length of a player-chosen relay URL.
 const MAX_PLAYER_RELAY_URL_LEN: usize = 256;
+/// Maximum concurrent outbound connections across all player-chosen relays.
+const MAX_TOTAL_PLAYER_RELAY_CONNS: usize = 8;
+/// Maximum concurrent outbound connections to any single player-chosen relay.
+const MAX_CONNS_PER_PLAYER_RELAY: usize = 2;
+
+static PLAYER_RELAY_GLOBAL_SEM: LazyLock<Arc<tokio::sync::Semaphore>> =
+    LazyLock::new(|| Arc::new(tokio::sync::Semaphore::new(MAX_TOTAL_PLAYER_RELAY_CONNS)));
+static PLAYER_RELAY_PER_HOST_SEMS: LazyLock<
+    std::sync::Mutex<HashMap<String, Arc<tokio::sync::Semaphore>>>,
+> = LazyLock::new(|| std::sync::Mutex::new(HashMap::new()));
+
+fn per_relay_semaphore(relay_url: &str) -> Arc<tokio::sync::Semaphore> {
+    let mut map = PLAYER_RELAY_PER_HOST_SEMS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    map.entry(relay_url.to_string())
+        .or_insert_with(|| Arc::new(tokio::sync::Semaphore::new(MAX_CONNS_PER_PLAYER_RELAY)))
+        .clone()
+}
 
 /// Validate and normalize a player-chosen recovery relay URL.
 ///
@@ -182,6 +201,49 @@ pub async fn publish(
     .map_err(|_| anyhow!("no answer within {}s", wait.as_secs()))?
 }
 
+/// Publish a batch of events to a player-chosen `wss://` relay with SSRF protection (DNS
+/// resolution + refusal of private/loopback/link-local/CGNAT/own hosts, connecting directly to
+/// the resolved address) and per-relay + global connection caps.
+pub async fn publish_to_player_relay(
+    url: &str,
+    events: &[(String, String)],
+    wait: Duration,
+    own_hosts: &[String],
+) -> Result<RelayAnswers, anyhow::Error> {
+    let normalized = validate_player_relay_url(url, own_hosts).map_err(anyhow::Error::msg)?;
+    let relay_sem = per_relay_semaphore(&normalized);
+    tokio::time::timeout(wait, async {
+        let _global_permit = PLAYER_RELAY_GLOBAL_SEM
+            .clone()
+            .acquire_owned()
+            .await
+            .map_err(|_| anyhow!("player relay connection limiter closed"))?;
+        let _relay_permit = relay_sem
+            .acquire_owned()
+            .await
+            .map_err(|_| anyhow!("per-relay connection limiter closed"))?;
+        let mut connection = Connection::open_checked(&normalized, own_hosts, wait).await?;
+        for (_, event) in events {
+            connection
+                .send(OPCODE_TEXT, format!(r#"["EVENT",{event}]"#).as_bytes())
+                .await?;
+        }
+        let mut answers = RelayAnswers::new();
+        while answers.len() < events.len() {
+            let message = connection.next_text().await?;
+            if let Some((id, answer)) = parse_ok(&message) {
+                if events.iter().any(|(event_id, _)| *event_id == id) {
+                    answers.insert(id, answer);
+                }
+            }
+        }
+        connection.close().await;
+        Ok(answers)
+    })
+    .await
+    .map_err(|_| anyhow!("no answer within {}s", wait.as_secs()))?
+}
+
 /// Publish a single event to a player-chosen `wss://` relay (resolving and checking public IP
 /// addresses first) and read it back via `REQ` to verify the relay stores and serves it.
 pub async fn publish_and_read_back(
@@ -192,7 +254,17 @@ pub async fn publish_and_read_back(
     own_hosts: &[String],
 ) -> Result<(), String> {
     let normalized = validate_player_relay_url(url, own_hosts)?;
+    let relay_sem = per_relay_semaphore(&normalized);
     tokio::time::timeout(wait, async {
+        let _global_permit = PLAYER_RELAY_GLOBAL_SEM
+            .clone()
+            .acquire_owned()
+            .await
+            .map_err(|_| "player relay connection limiter closed".to_string())?;
+        let _relay_permit = relay_sem
+            .acquire_owned()
+            .await
+            .map_err(|_| "per-relay connection limiter closed".to_string())?;
         let connection = Connection::open_checked(&normalized, own_hosts, wait)
             .await
             .map_err(|e| e.to_string())?;
@@ -814,5 +886,36 @@ mod tests {
             .await
             .unwrap_err();
         assert!(err.contains("did not return it"));
+    }
+
+    #[tokio::test]
+    async fn ssrf_guard_refuses_loopback_private_cgnat_link_local_and_own_hosts() {
+        let own = vec!["5day4cast.com".to_string()];
+        let wait = Duration::from_secs(2);
+        for host in [
+            "localhost",
+            "127.0.0.1",
+            "10.0.0.1",
+            "172.16.0.1",
+            "192.168.1.1",
+            "169.254.169.254",
+            "100.64.0.1",
+            "::1",
+            "5day4cast.com",
+        ] {
+            let err = resolve_public_addrs(host, 443, &own, wait)
+                .await
+                .unwrap_err();
+            assert!(
+                err.to_string().contains("not a public")
+                    || err.to_string().contains("does not resolve to a public")
+                    || err.to_string().contains("not allowed"),
+                "unexpected error for {host}: {err}"
+            );
+        }
+        let err = publish_to_player_relay("wss://localhost", &[], wait, &own)
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("not a public"));
     }
 }

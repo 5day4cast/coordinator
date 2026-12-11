@@ -164,6 +164,33 @@ pub struct RecoveryRetirement {
     pub created_at: i64,
 }
 
+/// One pending best-effort delivery of a recovery record (or its NIP-09 deletion) to a
+/// player-chosen relay.
+#[derive(Debug, Clone)]
+pub struct PlayerRecoveryDelivery {
+    pub d_tag: String,
+    pub kind: String,
+    pub relay_url: String,
+    pub version: i64,
+    pub is_deletion: bool,
+    pub user_pubkey: Option<String>,
+    pub attempts: u32,
+    pub event_json: String,
+}
+
+/// Outcome of one publishing attempt to a player-chosen relay.
+#[derive(Debug, Clone)]
+pub struct PlayerDeliveryResult {
+    pub d_tag: String,
+    pub relay_url: String,
+    pub version: i64,
+    pub is_deletion: bool,
+    pub user_pubkey: Option<String>,
+    pub accepted_at: Option<i64>,
+    pub next_attempt_at: i64,
+    pub error: Option<String>,
+}
+
 /// The deletion that retires a record.
 #[derive(Debug, Clone)]
 pub struct RecoveryDeletion {
@@ -457,6 +484,79 @@ impl CompetitionStore {
                         .bind(published_at)
                         .execute(&mut *conn)
                         .await?;
+
+                        // Enqueue best-effort deliveries to concerned players' chosen relays.
+                        let targets: Vec<(String, String)> = if event.kind == "competition" {
+                            if let Some(cid) = event.competition_id {
+                                sqlx::query_as(
+                                    "SELECT DISTINCT p.user_pubkey, p.relay_url
+                                     FROM player_recovery_relays p
+                                     JOIN recovery_outbox e ON e.user_pubkey = p.user_pubkey
+                                     WHERE e.kind = 'entry' AND e.competition_id = ? AND e.deleted_at IS NULL",
+                                )
+                                .bind(cid.to_string())
+                                .fetch_all(&mut *conn)
+                                .await?
+                            } else {
+                                Vec::new()
+                            }
+                        } else if let Some(user_pk) = &event.user_pubkey {
+                            sqlx::query_as(
+                                "SELECT user_pubkey, relay_url FROM player_recovery_relays WHERE user_pubkey = ?",
+                            )
+                            .bind(user_pk)
+                            .fetch_all(&mut *conn)
+                            .await?
+                        } else {
+                            Vec::new()
+                        };
+
+                        for (target_user, relay_url) in &targets {
+                            sqlx::query(
+                                "INSERT OR IGNORE INTO recovery_deliveries
+                                    (d_tag, relay_url, version, is_deletion, relay_class, user_pubkey,
+                                     accepted_at, attempts, next_attempt_at, last_error)
+                                 VALUES (?, ?, ?, 0, 'player', ?, NULL, 0, ?, NULL)",
+                            )
+                            .bind(&event.d_tag)
+                            .bind(relay_url)
+                            .bind(event.created_at)
+                            .bind(target_user)
+                            .bind(now)
+                            .execute(&mut *conn)
+                            .await?;
+                        }
+
+                        // If a player with relays just entered a competition whose contract is
+                        // already live, also queue the competition record(s) to their relays.
+                        if event.kind == "entry" && !targets.is_empty() {
+                            if let Some(cid) = event.competition_id {
+                                let comp_rows: Vec<(String, i64)> = sqlx::query_as(
+                                    "SELECT d_tag, created_at FROM recovery_outbox
+                                     WHERE kind = 'competition' AND competition_id = ? AND deleted_at IS NULL",
+                                )
+                                .bind(cid.to_string())
+                                .fetch_all(&mut *conn)
+                                .await?;
+                                for (comp_d_tag, comp_ver) in comp_rows {
+                                    for (target_user, relay_url) in &targets {
+                                        sqlx::query(
+                                            "INSERT OR IGNORE INTO recovery_deliveries
+                                                (d_tag, relay_url, version, is_deletion, relay_class, user_pubkey,
+                                                 accepted_at, attempts, next_attempt_at, last_error)
+                                             VALUES (?, ?, ?, 0, 'player', ?, NULL, 0, ?, NULL)",
+                                        )
+                                        .bind(&comp_d_tag)
+                                        .bind(relay_url)
+                                        .bind(comp_ver)
+                                        .bind(target_user)
+                                        .bind(now)
+                                        .execute(&mut *conn)
+                                        .await?;
+                                    }
+                                }
+                            }
+                        }
                     }
                     Ok(())
                 })
@@ -472,8 +572,8 @@ impl CompetitionStore {
         now: i64,
         limit: u32,
     ) -> Result<Vec<RecoveryDueEvent>, sqlx::Error> {
-        sqlx::query(sqlx::AssertSqlSafe(format!(
-            "SELECT d_tag, kind, content_sha256, attempts, accepted_relays, deleted_at,
+        let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
+            "SELECT d_tag, kind, content_sha256, attempts, created_at, deleted_at,
                     CASE WHEN deleted_at IS NULL THEN event_json ELSE deletion_json END AS event_json
              FROM recovery_outbox
              WHERE next_attempt_at <= ? AND {PENDING}
@@ -482,23 +582,42 @@ impl CompetitionStore {
         .bind(now)
         .bind(limit)
         .fetch_all(self.db_connection.read())
-        .await?
-        .iter()
-        .map(|row| {
-            let accepted: String = row.try_get("accepted_relays")?;
-            Ok(RecoveryDueEvent {
-                d_tag: row.try_get("d_tag")?,
+        .await?;
+
+        let mut due = Vec::with_capacity(rows.len());
+        for row in &rows {
+            let d_tag: String = row.try_get("d_tag")?;
+            let created_at: i64 = row.try_get("created_at")?;
+            let deletion: Option<i64> = row.try_get("deleted_at")?;
+            let (version, is_deletion) = match deletion {
+                Some(del) => (del, 1i64),
+                None => (created_at, 0i64),
+            };
+            let accepted_relays: Vec<String> = sqlx::query_scalar(
+                "SELECT relay_url FROM recovery_deliveries
+                 WHERE d_tag = ? AND version = ? AND is_deletion = ?
+                   AND relay_class = 'operator' AND accepted_at IS NOT NULL
+                 ORDER BY relay_url",
+            )
+            .bind(&d_tag)
+            .bind(version)
+            .bind(is_deletion)
+            .fetch_all(self.db_connection.read())
+            .await?;
+
+            due.push(RecoveryDueEvent {
+                d_tag,
                 kind: row.try_get("kind")?,
                 content_sha256: row.try_get("content_sha256")?,
                 event_json: row
                     .try_get::<Option<String>, _>("event_json")?
                     .unwrap_or_default(),
                 attempts: row.try_get::<i64, _>("attempts")?.max(0) as u32,
-                accepted_relays: serde_json::from_str(&accepted).unwrap_or_default(),
-                deletion: row.try_get("deleted_at")?,
-            })
-        })
-        .collect()
+                accepted_relays,
+                deletion,
+            });
+        }
+        Ok(due)
     }
 
     /// Record publishing attempts. An attempt on a version that was replaced, retired or
@@ -514,9 +633,66 @@ impl CompetitionStore {
             .execute_write(move |conn| {
                 Box::pin(async move {
                     for attempt in &attempts {
+                        let current_row: Option<(i64, Option<i64>)> = sqlx::query_as(
+                            "SELECT created_at, deleted_at FROM recovery_outbox
+                             WHERE d_tag = ? AND content_sha256 = ? AND deleted_at IS ? AND attempts = ?",
+                        )
+                        .bind(&attempt.d_tag)
+                        .bind(&attempt.content_sha256)
+                        .bind(attempt.deletion)
+                        .bind(i64::from(attempt.attempts))
+                        .fetch_optional(&mut *conn)
+                        .await?;
+                        let Some((created_at, deleted_at)) = current_row else {
+                            continue;
+                        };
+                        let (version, is_deletion) = match deleted_at {
+                            Some(del) => (del, 1i64),
+                            None => (created_at, 0i64),
+                        };
+                        let mut existing_accepted: Vec<String> = sqlx::query_scalar(
+                            "SELECT relay_url FROM recovery_deliveries
+                             WHERE d_tag = ? AND version = ? AND is_deletion = ?
+                               AND relay_class = 'operator' AND accepted_at IS NOT NULL
+                             ORDER BY relay_url",
+                        )
+                        .bind(&attempt.d_tag)
+                        .bind(version)
+                        .bind(is_deletion)
+                        .fetch_all(&mut *conn)
+                        .await?;
+                        let mut expected_before = attempt.accepted_before.clone();
+                        existing_accepted.sort();
+                        expected_before.sort();
+                        if existing_accepted != expected_before {
+                            continue;
+                        }
+
+                        let accepted_ts = attempt.published_at.unwrap_or(attempt.next_attempt_at);
+                        for relay in &attempt.accepted_relays {
+                            sqlx::query(
+                                "INSERT INTO recovery_deliveries
+                                    (d_tag, relay_url, version, is_deletion, relay_class,
+                                     accepted_at, attempts, next_attempt_at, last_error)
+                                 VALUES (?, ?, ?, ?, 'operator', ?, ?, ?, NULL)
+                                 ON CONFLICT(d_tag, relay_url, version, is_deletion) DO UPDATE SET
+                                    accepted_at = COALESCE(recovery_deliveries.accepted_at, excluded.accepted_at),
+                                    attempts = excluded.attempts,
+                                    next_attempt_at = excluded.next_attempt_at,
+                                    last_error = NULL",
+                            )
+                            .bind(&attempt.d_tag)
+                            .bind(relay)
+                            .bind(version)
+                            .bind(is_deletion)
+                            .bind(accepted_ts)
+                            .bind(i64::from(attempt.attempts + 1))
+                            .bind(attempt.next_attempt_at)
+                            .execute(&mut *conn)
+                            .await?;
+                        }
+
                         let accepted = serde_json::to_string(&attempt.accepted_relays)
-                            .map_err(|e| sqlx::Error::Encode(Box::new(e)))?;
-                        let before = serde_json::to_string(&attempt.accepted_before)
                             .map_err(|e| sqlx::Error::Encode(Box::new(e)))?;
                         let deletion = attempt.deletion.is_some();
                         sqlx::query(
@@ -524,8 +700,7 @@ impl CompetitionStore {
                                     published_at = CASE WHEN ? THEN published_at ELSE ? END,
                                     deletion_published_at = CASE WHEN ? THEN ? ELSE deletion_published_at END,
                                     next_attempt_at = ?, last_error = ?
-                             WHERE d_tag = ? AND content_sha256 = ? AND deleted_at IS ? AND attempts = ?
-                               AND accepted_relays = ?",
+                             WHERE d_tag = ? AND content_sha256 = ? AND deleted_at IS ? AND attempts = ?",
                         )
                         .bind(accepted)
                         .bind(deletion)
@@ -538,7 +713,6 @@ impl CompetitionStore {
                         .bind(&attempt.content_sha256)
                         .bind(attempt.deletion)
                         .bind(i64::from(attempt.attempts))
-                        .bind(before)
                         .execute(&mut *conn)
                         .await?;
                     }
@@ -587,13 +761,36 @@ impl CompetitionStore {
         tick_secs: i64,
     ) -> Result<u64, DatabaseWriteError> {
         let per_tick = per_tick.max(1);
-        let rows: Vec<(String, String)> = sqlx::query_as(
-            "SELECT d_tag, accepted_relays FROM recovery_outbox WHERE deleted_at IS NULL
+        let rows: Vec<(String, i64, String)> = sqlx::query_as(
+            "SELECT d_tag, created_at, accepted_relays FROM recovery_outbox WHERE deleted_at IS NULL
              ORDER BY kind = 'wallet' DESC, created_at DESC, d_tag",
         )
         .fetch_all(&mut *conn)
         .await?;
-        for (index, (d_tag, accepted)) in rows.iter().enumerate() {
+        for (index, (d_tag, created_at, accepted)) in rows.iter().enumerate() {
+            if relays.is_empty() {
+                sqlx::query(
+                    "DELETE FROM recovery_deliveries
+                     WHERE d_tag = ? AND version = ? AND is_deletion = 0 AND relay_class = 'operator'",
+                )
+                .bind(d_tag)
+                .bind(*created_at)
+                .execute(&mut *conn)
+                .await?;
+            } else {
+                for relay in &relays {
+                    sqlx::query(
+                        "DELETE FROM recovery_deliveries
+                         WHERE d_tag = ? AND relay_url = ? AND version = ? AND is_deletion = 0
+                           AND relay_class = 'operator'",
+                    )
+                    .bind(d_tag)
+                    .bind(relay)
+                    .bind(*created_at)
+                    .execute(&mut *conn)
+                    .await?;
+                }
+            }
             let kept: Vec<String> = if relays.is_empty() {
                 Vec::new()
             } else {
@@ -744,7 +941,7 @@ impl CompetitionStore {
                 Box::pin(async move {
                     let mut retired = 0;
                     for deletion in &deletions {
-                        retired += sqlx::query(
+                        let affected = sqlx::query(
                             "UPDATE recovery_outbox SET deleted_at = ?, deletion_json = ?,
                                     deletion_published_at = ?, attempts = 0, accepted_relays = '[]',
                                     next_attempt_at = ?, published_at = COALESCE(published_at, ?),
@@ -763,6 +960,60 @@ impl CompetitionStore {
                         .execute(&mut *conn)
                         .await?
                         .rows_affected();
+                        retired += affected;
+                        if affected > 0 {
+                            // Queue the NIP-09 deletion to every player relay that concerns this record.
+                            let meta: Option<(String, Option<String>, Option<String>)> =
+                                sqlx::query_as(
+                                    "SELECT kind, user_pubkey, competition_id FROM recovery_outbox
+                                     WHERE d_tag = ?",
+                                )
+                                .bind(&deletion.d_tag)
+                                .fetch_optional(&mut *conn)
+                                .await?;
+                            if let Some((kind, user_pubkey, competition_id)) = meta {
+                                let targets: Vec<(String, String)> = if kind == "competition" {
+                                    if let Some(cid) = competition_id {
+                                        sqlx::query_as(
+                                            "SELECT DISTINCT p.user_pubkey, p.relay_url
+                                             FROM player_recovery_relays p
+                                             JOIN recovery_outbox e ON e.user_pubkey = p.user_pubkey
+                                             WHERE e.kind = 'entry' AND e.competition_id = ?",
+                                        )
+                                        .bind(cid)
+                                        .fetch_all(&mut *conn)
+                                        .await?
+                                    } else {
+                                        Vec::new()
+                                    }
+                                } else if let Some(user_pk) = user_pubkey {
+                                    sqlx::query_as(
+                                        "SELECT user_pubkey, relay_url FROM player_recovery_relays
+                                         WHERE user_pubkey = ?",
+                                    )
+                                    .bind(user_pk)
+                                    .fetch_all(&mut *conn)
+                                    .await?
+                                } else {
+                                    Vec::new()
+                                };
+                                for (target_user, relay_url) in targets {
+                                    sqlx::query(
+                                        "INSERT OR IGNORE INTO recovery_deliveries
+                                            (d_tag, relay_url, version, is_deletion, relay_class, user_pubkey,
+                                             accepted_at, attempts, next_attempt_at, last_error)
+                                         VALUES (?, ?, ?, 1, 'player', ?, NULL, 0, ?, NULL)",
+                                    )
+                                    .bind(&deletion.d_tag)
+                                    .bind(relay_url)
+                                    .bind(deletion.deleted_at)
+                                    .bind(target_user)
+                                    .bind(now)
+                                    .execute(&mut *conn)
+                                    .await?;
+                                }
+                            }
+                        }
                     }
                     Ok(retired)
                 })
@@ -798,8 +1049,12 @@ impl CompetitionStore {
         sqlx::query_scalar(
             "SELECT COUNT(*) FROM recovery_outbox
              WHERE deleted_at IS NULL
-               AND NOT EXISTS (SELECT 1 FROM json_each(recovery_outbox.accepted_relays) AS a
-                               WHERE a.value = ?)",
+               AND NOT EXISTS (SELECT 1 FROM recovery_deliveries d
+                               WHERE d.d_tag = recovery_outbox.d_tag
+                                 AND d.relay_url = ?
+                                 AND d.version = recovery_outbox.created_at
+                                 AND d.is_deletion = 0
+                                 AND d.accepted_at IS NOT NULL)",
         )
         .bind(relay)
         .fetch_one(self.db_connection.read())
@@ -989,6 +1244,171 @@ impl CompetitionStore {
             .await?;
         }
         Ok(())
+    }
+
+    /// Queue all live recovery records concerning `user_pubkey` (their wallet, passkey key,
+    /// entries, and entered competition contracts) for best-effort backfill to `relay_url`
+    /// at the republish pace (`per_tick` every `tick_secs`).
+    #[sole_writer::write(db = self.db_connection, conn)]
+    pub async fn backfill_player_recovery_relay(
+        &self,
+        user_pubkey: String,
+        relay_url: String,
+        now: i64,
+        per_tick: usize,
+        tick_secs: i64,
+    ) -> Result<u64, DatabaseWriteError> {
+        let per_tick = per_tick.max(1);
+        let rows: Vec<(String, i64)> = sqlx::query_as(
+            "SELECT d_tag, created_at FROM recovery_outbox
+             WHERE deleted_at IS NULL
+               AND (user_pubkey = ?
+                    OR (kind = 'competition' AND competition_id IN (
+                        SELECT competition_id FROM recovery_outbox
+                        WHERE user_pubkey = ? AND kind = 'entry' AND deleted_at IS NULL)))
+             ORDER BY kind = 'wallet' DESC, created_at DESC, d_tag",
+        )
+        .bind(&user_pubkey)
+        .bind(&user_pubkey)
+        .fetch_all(&mut *conn)
+        .await?;
+        let mut queued = 0u64;
+        for (index, (d_tag, version)) in rows.iter().enumerate() {
+            let due = now + (index / per_tick) as i64 * tick_secs;
+            queued += sqlx::query(
+                "INSERT OR IGNORE INTO recovery_deliveries
+                    (d_tag, relay_url, version, is_deletion, relay_class, user_pubkey,
+                     accepted_at, attempts, next_attempt_at, last_error)
+                 VALUES (?, ?, ?, 0, 'player', ?, NULL, 0, ?, NULL)",
+            )
+            .bind(d_tag)
+            .bind(&relay_url)
+            .bind(*version)
+            .bind(&user_pubkey)
+            .bind(due)
+            .execute(&mut *conn)
+            .await?
+            .rows_affected();
+        }
+        Ok(queued)
+    }
+
+    /// Pending best-effort deliveries to player-chosen relays that are due at `now` and have not
+    /// exceeded `max_attempts`, skipping any relay the player has since removed.
+    pub async fn due_player_deliveries(
+        &self,
+        now: i64,
+        max_attempts: u32,
+        limit: u32,
+    ) -> Result<Vec<PlayerRecoveryDelivery>, sqlx::Error> {
+        let rows = sqlx::query(
+            "SELECT d.d_tag, r.kind, d.relay_url, d.version, d.is_deletion, d.user_pubkey,
+                    d.attempts,
+                    CASE WHEN d.is_deletion = 0 THEN r.event_json ELSE r.deletion_json END AS event_json
+             FROM recovery_deliveries d
+             JOIN recovery_outbox r ON r.d_tag = d.d_tag
+             WHERE d.relay_class = 'player'
+               AND d.accepted_at IS NULL
+               AND d.attempts < ?
+               AND d.next_attempt_at <= ?
+               AND ((d.is_deletion = 0 AND r.deleted_at IS NULL AND r.created_at = d.version)
+                    OR (d.is_deletion = 1 AND r.deleted_at = d.version AND r.deletion_json IS NOT NULL))
+               AND EXISTS (
+                   SELECT 1 FROM player_recovery_relays p
+                   WHERE p.relay_url = d.relay_url
+                     AND (d.user_pubkey IS NULL OR p.user_pubkey = d.user_pubkey)
+               )
+             ORDER BY d.attempts > 0, d.next_attempt_at
+             LIMIT ?",
+        )
+        .bind(i64::from(max_attempts))
+        .bind(now)
+        .bind(limit)
+        .fetch_all(self.db_connection.read())
+        .await?;
+        rows.into_iter()
+            .map(|row| {
+                Ok(PlayerRecoveryDelivery {
+                    d_tag: row.try_get("d_tag")?,
+                    kind: row.try_get("kind")?,
+                    relay_url: row.try_get("relay_url")?,
+                    version: row.try_get("version")?,
+                    is_deletion: row.try_get::<i64, _>("is_deletion")? != 0,
+                    user_pubkey: row.try_get("user_pubkey")?,
+                    attempts: row.try_get::<i64, _>("attempts")?.max(0) as u32,
+                    event_json: row
+                        .try_get::<Option<String>, _>("event_json")?
+                        .unwrap_or_default(),
+                })
+            })
+            .collect()
+    }
+
+    /// Record the results of best-effort publishing attempts to player-chosen relays, updating
+    /// both `recovery_deliveries` and the player's relay status shown in settings.
+    pub async fn record_player_delivery_results(
+        &self,
+        results: Vec<PlayerDeliveryResult>,
+    ) -> Result<(), DatabaseWriteError> {
+        if results.is_empty() {
+            return Ok(());
+        }
+        self.db_connection
+            .execute_write(move |conn| {
+                Box::pin(async move {
+                    for res in &results {
+                        let is_del = i64::from(res.is_deletion);
+                        sqlx::query(
+                            "UPDATE recovery_deliveries
+                             SET accepted_at = COALESCE(?, accepted_at),
+                                 attempts = attempts + 1,
+                                 next_attempt_at = ?,
+                                 last_error = ?
+                             WHERE d_tag = ? AND relay_url = ? AND version = ? AND is_deletion = ?",
+                        )
+                        .bind(res.accepted_at)
+                        .bind(res.next_attempt_at)
+                        .bind(&res.error)
+                        .bind(&res.d_tag)
+                        .bind(&res.relay_url)
+                        .bind(res.version)
+                        .bind(is_del)
+                        .execute(&mut *conn)
+                        .await?;
+
+                        if let Some(accepted_ts) = res.accepted_at {
+                            if let Some(user_pk) = &res.user_pubkey {
+                                sqlx::query(
+                                    "UPDATE player_recovery_relays
+                                     SET last_accepted_at = MAX(COALESCE(last_accepted_at, 0), ?),
+                                         last_error = NULL
+                                     WHERE user_pubkey = ? AND relay_url = ?",
+                                )
+                                .bind(accepted_ts)
+                                .bind(user_pk)
+                                .bind(&res.relay_url)
+                                .execute(&mut *conn)
+                                .await?;
+                            }
+                        } else if let Some(err) = &res.error {
+                            if let Some(user_pk) = &res.user_pubkey {
+                                sqlx::query(
+                                    "UPDATE player_recovery_relays
+                                     SET last_error = ?
+                                     WHERE user_pubkey = ? AND relay_url = ?",
+                                )
+                                .bind(err)
+                                .bind(user_pk)
+                                .bind(&res.relay_url)
+                                .execute(&mut *conn)
+                                .await?;
+                            }
+                        }
+                    }
+                    Ok(())
+                })
+            })
+            .await
     }
 }
 
