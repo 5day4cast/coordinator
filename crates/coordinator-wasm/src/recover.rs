@@ -217,7 +217,7 @@ impl RecoveryCore {
     }
 }
 
-fn parse_events(json: &str) -> Result<Vec<nostr::Event>, String> {
+fn parse_events(json: &str) -> Result<Vec<coordinator_recover::Event>, String> {
     let values: Vec<Value> = serde_json::from_str(json).map_err(|e| e.to_string())?;
     // A relay's malformed event is skipped, not fatal.
     Ok(values

@@ -176,11 +176,19 @@ fn musig_sign(dlc: &TicketedDLC, keys: [Scalar; 3]) -> SignedContract {
     coordinator.aggregate_all_signatures(partials).unwrap()
 }
 
+fn to_recover_pubkey(pk: nostr::PublicKey) -> coordinator_recover::PublicKey {
+    coordinator_recover::PublicKey::parse(&pk.to_hex()).unwrap()
+}
+
+fn to_recover_event(event: nostr::Event) -> coordinator_recover::Event {
+    serde_json::from_str(&serde_json::to_string(&event).unwrap()).unwrap()
+}
+
 impl World {
     fn blind(&self) -> String {
         Identity::from_nsec(&self.player.secret_key().to_secret_hex())
             .unwrap()
-            .blind_tag(&self.coordinator.public_key())
+            .blind_tag(&to_recover_pubkey(self.coordinator.public_key()))
     }
 
     fn wallet_content(&self) -> String {
@@ -282,8 +290,8 @@ impl World {
     fn session(&self, events: Vec<nostr::Event>) -> Session {
         let identity = Identity::from_nsec(&self.player.secret_key().to_secret_hex()).unwrap();
         let mut session = Session::new(identity, Network::Signet);
-        session.set_coordinator(self.coordinator.public_key());
-        session.add_events(events);
+        session.set_coordinator(to_recover_pubkey(self.coordinator.public_key()));
+        session.add_events(events.into_iter().map(to_recover_event));
         session.load().unwrap();
         session
     }
@@ -734,7 +742,7 @@ fn reads_the_recovery_file_with_a_compressed_competition() {
         .unwrap();
     assert_eq!(
         session.coordinator().unwrap(),
-        world.coordinator.public_key()
+        to_recover_pubkey(world.coordinator.public_key())
     );
     assert_eq!(session.kit_relays(), ["wss://relay.example"]);
     session.load().unwrap();
@@ -993,8 +1001,8 @@ fn takes_the_network_from_the_records() {
     let identity = Identity::from_nsec(&world.player.secret_key().to_secret_hex()).unwrap();
     let mut session = Session::new(identity, Network::Bitcoin);
     assert!(session.recorded_networks().is_empty(), "no coordinator yet");
-    session.set_coordinator(world.coordinator.public_key());
-    session.add_events(world.events(entry, None));
+    session.set_coordinator(to_recover_pubkey(world.coordinator.public_key()));
+    session.add_events(world.events(entry, None).into_iter().map(to_recover_event));
     assert_eq!(session.recorded_networks(), [Network::Signet]);
     // Read as mainnet, the signet records are refused.
     assert!(matches!(session.load(), Err(Error::NoWallet)));
@@ -1003,6 +1011,6 @@ fn takes_the_network_from_the_records() {
     assert_eq!(session.entries().count(), 1);
     assert!(matches!(session.contract(world.entry_id), Some(Ok(_))));
     // Another coordinator's key finds nothing.
-    session.set_coordinator(Keys::generate().public_key());
+    session.set_coordinator(to_recover_pubkey(Keys::generate().public_key()));
     assert!(session.recorded_networks().is_empty());
 }

@@ -20,11 +20,11 @@ use std::io::Read;
 use base64::Engine;
 use bitcoin::OutPoint;
 use dlctix::{ContractParameters, ContractSignatures};
-use nostr::{Event, PublicKey};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use uuid::Uuid;
 
+use crate::nostr_min::{Event, PublicKey};
 use crate::{Error, Result};
 
 /// NIP-78 application data, parameterized replaceable.
@@ -251,10 +251,7 @@ pub fn tag<'a>(event: &'a Event, name: &str) -> Option<&'a str> {
 pub fn newest_by_d(events: &[Event], author: &PublicKey) -> BTreeMap<String, Event> {
     let mut newest: BTreeMap<String, Event> = BTreeMap::new();
     for event in events {
-        if event.pubkey != *author
-            || event.kind.as_u16() != KIND_APP_DATA
-            || event.verify().is_err()
-        {
+        if event.pubkey != *author || event.kind != KIND_APP_DATA || event.verify().is_err() {
             continue;
         }
         let Some(d) = tag(event, "d") else {

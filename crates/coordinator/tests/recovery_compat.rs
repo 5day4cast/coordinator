@@ -45,6 +45,14 @@ const REFUND_LOCKTIME: u32 = 1_800_000_000;
 const ARKD_URL: &str = "https://arkd.example";
 const RELAY_URL: &str = "wss://5day4cast.com/relay";
 
+fn to_recover_pubkey(pk: nostr::PublicKey) -> coordinator_recover::PublicKey {
+    coordinator_recover::PublicKey::parse(&pk.to_hex()).unwrap()
+}
+
+fn to_recover_event(event: Event) -> coordinator_recover::Event {
+    serde_json::from_str(&serde_json::to_string(&event).unwrap()).unwrap()
+}
+
 fn det_secret(tag: u8) -> SecretKey {
     let mut bytes = [0u8; 32];
     bytes[31] = tag;
@@ -672,8 +680,8 @@ fn publisher_records_in_every_status_inspect_and_claim() {
     // Feed all published relay events into coordinator-recover's Session.
     let nsec_hex = player.secret_key().to_secret_hex();
     let mut session = Session::new(Identity::from_nsec(&nsec_hex).unwrap(), Network::Signet);
-    session.set_coordinator(recovery.public_key());
-    session.add_events(events);
+    session.set_coordinator(to_recover_pubkey(recovery.public_key()));
+    session.add_events(events.into_iter().map(to_recover_event));
     session.load().unwrap();
     assert!(
         session.warnings.is_empty(),
@@ -895,8 +903,8 @@ fn publisher_competition_encodings_whole_gzipped_and_parts_claim() {
 
     let nsec_hex = player.secret_key().to_secret_hex();
     let mut relay_session = Session::new(Identity::from_nsec(&nsec_hex).unwrap(), Network::Signet);
-    relay_session.set_coordinator(recovery.public_key());
-    relay_session.add_events(events);
+    relay_session.set_coordinator(to_recover_pubkey(recovery.public_key()));
+    relay_session.add_events(events.into_iter().map(to_recover_event));
     relay_session.load().unwrap();
     assert!(
         relay_session.warnings.is_empty(),
@@ -995,26 +1003,28 @@ fn renaming_or_removing_required_record_fields_breaks_session() {
         .unwrap()
         .insert("seed_blob".into(), blob);
     let mut s = Session::new(Identity::from_nsec(&nsec_hex).unwrap(), Network::Signet);
-    s.set_coordinator(recovery.public_key());
-    s.add_events([sign_encrypted(
+    s.set_coordinator(to_recover_pubkey(recovery.public_key()));
+    s.add_events([to_recover_event(sign_encrypted(
         recovery.wallet_d_tag(&player.public_key()),
         &bad_wallet,
-    )]);
+    ))]);
     assert!(matches!(s.load(), Err(Error::NoWallet)));
 
     // 2. Removing `entry_pubkey` from the entry record surfaces a warning and drops the entry.
     let mut bad_entry = serde_json::to_value(entry_record).unwrap();
     bad_entry.as_object_mut().unwrap().remove("entry_pubkey");
     let mut s = Session::new(Identity::from_nsec(&nsec_hex).unwrap(), Network::Signet);
-    s.set_coordinator(recovery.public_key());
+    s.set_coordinator(to_recover_pubkey(recovery.public_key()));
     s.add_events([
-        recovery
-            .wallet_event(&player.public_key(), &wallet_record, 100)
-            .unwrap(),
-        sign_encrypted(
+        to_recover_event(
+            recovery
+                .wallet_event(&player.public_key(), &wallet_record, 100)
+                .unwrap(),
+        ),
+        to_recover_event(sign_encrypted(
             recovery.entry_d_tag(&player.public_key(), fx.entry_id),
             &bad_entry,
-        ),
+        )),
     ]);
     s.load().unwrap();
     assert!(
@@ -1031,22 +1041,28 @@ fn renaming_or_removing_required_record_fields_breaks_session() {
         .unwrap()
         .remove("contract_parameters");
     let mut s = Session::new(Identity::from_nsec(&nsec_hex).unwrap(), Network::Signet);
-    s.set_coordinator(recovery.public_key());
+    s.set_coordinator(to_recover_pubkey(recovery.public_key()));
     s.add_events([
-        recovery
-            .wallet_event(&player.public_key(), &wallet_record, 100)
-            .unwrap(),
-        recovery
-            .entry_event(&player.public_key(), entry_record, 100)
-            .unwrap(),
-        recovery
-            .competition_event(
-                fx.competition_id,
-                comp_contents[0].0.clone(),
-                bad_comp.to_string(),
-                100,
-            )
-            .unwrap(),
+        to_recover_event(
+            recovery
+                .wallet_event(&player.public_key(), &wallet_record, 100)
+                .unwrap(),
+        ),
+        to_recover_event(
+            recovery
+                .entry_event(&player.public_key(), entry_record, 100)
+                .unwrap(),
+        ),
+        to_recover_event(
+            recovery
+                .competition_event(
+                    fx.competition_id,
+                    comp_contents[0].0.clone(),
+                    bad_comp.to_string(),
+                    100,
+                )
+                .unwrap(),
+        ),
     ]);
     s.load().unwrap();
     assert!(

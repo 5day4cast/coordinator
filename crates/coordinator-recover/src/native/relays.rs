@@ -2,8 +2,8 @@
 
 use std::time::Duration;
 
+use crate::nostr_min::Event;
 use futures::future::join_all;
-use nostr::Event;
 use serde_json::{json, Value};
 
 use super::ws::WebSocket;
