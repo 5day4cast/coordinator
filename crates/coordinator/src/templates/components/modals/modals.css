@@ -119,6 +119,37 @@ html.site .auth-modal .notification {
   color: var(--card-ink);
 }
 
+.recovery-save-group {
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+}
+
+.recovery-save-option {
+  padding: 0.75rem;
+  border: 1px solid var(--raise);
+  border-radius: 6px;
+}
+
+.recovery-save-heading {
+  font-size: 0.9rem;
+  font-weight: 700;
+  margin-bottom: 0.45rem;
+}
+
+.recovery-manager-fields {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 0.5rem;
+  margin-bottom: 0.5rem;
+}
+
+@media screen and (max-width: 640px) {
+  .recovery-manager-fields {
+    grid-template-columns: 1fr;
+  }
+}
+
 html.site .auth-modal .select:not(.is-multiple)::after {
   border-color: var(--night);
 }

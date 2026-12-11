@@ -29,6 +29,7 @@ async function registerWithUsername(
     timeout: 15000,
   });
 
+  await page.locator("#copyUsernameNsec").click();
   await page.locator("#usernameNsecSavedCheckbox").check();
 
   await finishUsernameSignup(page);
