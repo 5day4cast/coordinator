@@ -31,6 +31,9 @@ pub async fn recover_page_handler(State(state): State<Arc<AppState>>) -> Respons
         network: &network,
         oracle_base: &state.oracle_url,
         wasm_version: &state.wasm_version,
+        google_drive_client_id: state.google_drive_client_id.as_deref(),
+        google_drive_oauth_url: state.google_drive_oauth_url.as_deref(),
+        google_drive_api_url: state.google_drive_api_url.as_deref(),
     });
     let mut response = Html(page.into_string()).into_response();
     response

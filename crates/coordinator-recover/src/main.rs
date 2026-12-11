@@ -49,6 +49,19 @@ struct Cli {
         global = true
     )]
     nsec: Option<String>,
+    /// An encrypted Google Drive recovery key backup (`5day4cast recovery key (encrypted).json`).
+    /// Unsealed locally using --backup-passphrase (or a prompt).
+    #[arg(long, global = true)]
+    drive_backup: Option<PathBuf>,
+    /// Backup passphrase for --drive-backup. If not given, read from
+    /// COORDINATOR_RECOVER_BACKUP_PASSPHRASE or asked for.
+    #[arg(
+        long,
+        env = "COORDINATOR_RECOVER_BACKUP_PASSPHRASE",
+        hide_env_values = true,
+        global = true
+    )]
+    backup_passphrase: Option<String>,
     /// The recovery file downloaded from the account page.
     #[arg(long, global = true)]
     kit: Option<PathBuf>,
@@ -181,9 +194,20 @@ async fn run(cli: Cli) -> Result<(), String> {
     };
     let network_hint = explicit_network.or(kit_network);
 
-    let nsec = match cli.nsec.clone() {
-        Some(nsec) => Zeroizing::new(nsec),
-        None => prompt_nsec()?,
+    let nsec = if let Some(backup_path) = &cli.drive_backup {
+        let backup_json = std::fs::read_to_string(backup_path)
+            .map_err(|e| format!("cannot read {}: {e}", backup_path.display()))?;
+        let backup = coordinator_recover::drive_backup::parse_json(&backup_json)?;
+        let passphrase = match cli.backup_passphrase.clone() {
+            Some(p) => Zeroizing::new(p),
+            None => prompt_secret("Backup passphrase: ")?,
+        };
+        coordinator_recover::drive_backup::unseal(&backup, &passphrase)?
+    } else {
+        match cli.nsec.clone() {
+            Some(nsec) => Zeroizing::new(nsec),
+            None => prompt_nsec()?,
+        }
     };
     let identity = Identity::from_nsec(&nsec).map_err(|e| e.to_string())?;
     drop(nsec);
@@ -694,9 +718,13 @@ fn now() -> u64 {
 
 /// Ask for the nsec on the terminal without echoing it.
 fn prompt_nsec() -> Result<Zeroizing<String>, String> {
+    prompt_secret("nsec: ")
+}
+
+fn prompt_secret(prompt: &str) -> Result<Zeroizing<String>, String> {
     let stdin = std::io::stdin();
     let terminal = stdin.is_terminal();
-    eprint!("nsec: ");
+    eprint!("{prompt}");
     let _ = std::io::stderr().flush();
     let echo = |on: bool| {
         if terminal {
@@ -711,6 +739,6 @@ fn prompt_nsec() -> Result<Zeroizing<String>, String> {
     let read = stdin.lock().read_line(&mut line);
     echo(true);
     eprintln!();
-    read.map_err(|e| format!("cannot read the nsec: {e}"))?;
+    read.map_err(|e| format!("cannot read secret input: {e}"))?;
     Ok(Zeroizing::new(line.trim().to_owned()))
 }

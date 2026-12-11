@@ -457,6 +457,14 @@ pub struct AppState {
     pub loops: Option<MediaFolder>,
     /// CDN-backed manifest of mirrored NOAA GOES loops, when configured (`ui_settings.satellite`).
     pub satellite_manifest: Option<SatelliteManifest>,
+    /// Optional Google Cloud OAuth 2.0 Web Client ID for browser-only Drive recovery key backups.
+    pub google_drive_client_id: Option<String>,
+    /// Optional override for Google OAuth authorization URL.
+    pub google_drive_oauth_url: Option<String>,
+    /// Optional override for Google Drive REST API origin.
+    pub google_drive_api_url: Option<String>,
+    /// Effective Drive API origin added to CSP `connect-src` when Drive backup is enabled.
+    pub google_drive_connect_origin: Option<String>,
     pub network: String,
     pub bitcoin: Arc<dyn Bitcoin>,
     pub coordinator: Arc<Coordinator>,
@@ -1106,6 +1114,10 @@ pub async fn build_app(
     let satchel_url = config.ui_settings.satchel_origin();
     let chat_relay_url = config.ui_settings.chat_relay();
     let profile_relays = config.ui_settings.profile_relays();
+    let google_drive_client_id = config.ui_settings.google_drive_client_id();
+    let google_drive_oauth_url = config.ui_settings.google_drive_oauth_url.clone();
+    let google_drive_api_url = config.ui_settings.google_drive_api_url.clone();
+    let google_drive_connect_origin = config.ui_settings.google_drive_connect_origin();
     let music = match &config.ui_settings.music {
         Some(music) => Some(MediaFolder::new(Url::parse(&music.url)?, AUDIO)),
         None => None,
@@ -1145,6 +1157,10 @@ pub async fn build_app(
         music,
         loops,
         satellite_manifest,
+        google_drive_client_id,
+        google_drive_oauth_url,
+        google_drive_api_url,
+        google_drive_connect_origin,
         oracle_url: config.coordinator_settings.oracle_url,
         keymeld_public_url: config
             .keymeld_settings
@@ -1454,12 +1470,17 @@ pub fn app(app_state: Arc<AppState>, api: &APISettings) -> Result<Router, anyhow
     // The watch party opens the chat relay's WebSocket from the page, and a
     // Nostr-extension sign-up reads its own profile from the profile relays.
     let chat_relay = app_state.chat_relay_url.as_deref().unwrap_or_default();
+    let drive_api = app_state
+        .google_drive_connect_origin
+        .as_deref()
+        .unwrap_or_default();
     let connect: Vec<&str> = [
         app_state.remote_url.as_str(),
         app_state.oracle_url.as_str(),
         app_state.keymeld_public_url.as_deref().unwrap_or_default(),
         satchel,
         chat_relay,
+        drive_api,
     ]
     .into_iter()
     .chain(app_state.profile_relays.iter().map(String::as_str))

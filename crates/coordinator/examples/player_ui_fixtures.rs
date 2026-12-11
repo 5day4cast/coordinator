@@ -436,6 +436,9 @@ fn main() -> Result<(), Box<dyn Error>> {
         mainnet_signup: true,
         songs: &["https://songs.example/Song.mp3".to_owned()],
         satellite_url: "/satellite.mp4",
+        google_drive_client_id: None,
+        google_drive_oauth_url: None,
+        google_drive_api_url: None,
     };
     for (name, content) in pages {
         let page = without_scripts(&base(&config, content).into_string());

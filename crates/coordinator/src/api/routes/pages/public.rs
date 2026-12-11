@@ -224,6 +224,9 @@ pub(super) fn page(
             mainnet_signup: state.mainnet_signup.enabled,
             songs: &songs(state),
             satellite_url: &satellite_url,
+            google_drive_client_id: state.google_drive_client_id.as_deref(),
+            google_drive_oauth_url: state.google_drive_oauth_url.as_deref(),
+            google_drive_api_url: state.google_drive_api_url.as_deref(),
         };
         base(&config, content).into_string()
     };

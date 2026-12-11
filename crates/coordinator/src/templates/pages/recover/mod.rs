@@ -15,6 +15,12 @@ pub struct RecoverConfig<'a> {
     pub oracle_base: &'a str,
     /// Hash of the WASM package on disk; versions its URLs so browsers can cache it.
     pub wasm_version: &'a str,
+    /// Optional Google OAuth client ID for fetching encrypted recovery key backups from Drive.
+    pub google_drive_client_id: Option<&'a str>,
+    /// Optional OAuth authorization endpoint override (defaults to Google's endpoint in JS).
+    pub google_drive_oauth_url: Option<&'a str>,
+    /// Optional Drive REST API origin override (defaults to `https://www.googleapis.com` in JS).
+    pub google_drive_api_url: Option<&'a str>,
 }
 
 pub fn recover_page(config: &RecoverConfig) -> Markup {
@@ -35,7 +41,11 @@ pub fn recover_page(config: &RecoverConfig) -> Markup {
             }
             body data-network=(config.network) data-oracle=(config.oracle_base)
                  data-wasm-module=(format!("/ui/pkg/coordinator_recover_wasm.wasm{query}"))
-                 data-info-url="/api/v1/recovery/info" data-telemetry="off" {
+                 data-info-url="/api/v1/recovery/info"
+                 data-google-drive-client-id=[config.google_drive_client_id]
+                 data-google-drive-oauth-url=[config.google_drive_oauth_url]
+                 data-google-drive-api-url=[config.google_drive_api_url]
+                 data-telemetry="off" {
                 (network_banner(config.network))
                 main class="page" {
                     a class="hint" href="/competitions" { "← Lobby" }
@@ -90,6 +100,32 @@ fn recover_body() -> Markup {
                     input id="recover-key-file" type="file" accept=".txt,text/plain";
                     p class="hint" id="recover-key-file-status" {
                         "Read locally in this page; never uploaded."
+                    }
+                }
+                div class="field" {
+                    label for="recover-drive-file" {
+                        "Or choose your encrypted Google Drive backup ("
+                        code { "5day4cast recovery key (encrypted).json" }
+                        ")"
+                    }
+                    input id="recover-drive-file" type="file" accept=".json,application/json";
+                    p class="hint" id="recover-drive-file-status" {
+                        "Unsealed locally inside WebAssembly with your backup passphrase; never uploaded."
+                    }
+                }
+                div class="field" id="recover-drive-passphrase-wrap" hidden {
+                    label for="recover-drive-passphrase" { "Backup passphrase" }
+                    input id="recover-drive-passphrase" type="password" autocomplete="off"
+                          spellcheck="false" placeholder="Passphrase used when saving to Google Drive";
+                }
+                div class="field" {
+                    button type="button" id="recover-drive-load-btn" class="btn btn-secondary" {
+                        "Load backup from Google Drive"
+                    }
+                    p class="hint" id="recover-drive-load-status" {
+                        "Signs in to Google in your browser to download "
+                        code { "5day4cast recovery key (encrypted).json" }
+                        "; Google learns that you use 5day4cast, though it cannot read your key without your passphrase."
                     }
                 }
                 div class="field" {
@@ -217,6 +253,9 @@ mod tests {
             network: "signet",
             oracle_base: "https://oracle.example",
             wasm_version: "abc",
+            google_drive_client_id: None,
+            google_drive_oauth_url: None,
+            google_drive_api_url: None,
         })
         .into_string()
     }

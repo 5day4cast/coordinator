@@ -56,6 +56,12 @@ pub struct PageConfig<'a> {
     /// Address of the CONUS satellite loop behind the page (immutable CDN URL when configured,
     /// otherwise `/satellite.mp4`).
     pub satellite_url: &'a str,
+    /// Optional Google OAuth client ID for browser-only Google Drive recovery key backups.
+    pub google_drive_client_id: Option<&'a str>,
+    /// Optional Google OAuth authorization endpoint override.
+    pub google_drive_oauth_url: Option<&'a str>,
+    /// Optional Google Drive API origin override.
+    pub google_drive_api_url: Option<&'a str>,
 }
 
 pub fn base(config: &PageConfig, content: Markup) -> Markup {
@@ -88,7 +94,10 @@ pub fn base(config: &PageConfig, content: Markup) -> Markup {
                  data-login-worker=(LOGIN_WORKER_JS.url) data-satchel-url=[config.satchel_url]
                  data-chat-relay=[config.chat_relay]
                  data-recovery-enabled=(if config.recovery != RecoveryHelp::Off { "true" } else { "false" })
-                 data-profile-relays=(config.profile_relays.join(" ")) {
+                 data-profile-relays=(config.profile_relays.join(" "))
+                 data-google-drive-client-id=[config.google_drive_client_id]
+                 data-google-drive-oauth-url=[config.google_drive_oauth_url]
+                 data-google-drive-api-url=[config.google_drive_api_url] {
                 // Shown while a navigation is loading (see base.css).
                 div class="page-loading" aria-hidden="true" {}
                 // NOAA's satellite loop behind the page; shared/page.js starts it.
@@ -167,6 +176,9 @@ mod tests {
             mainnet_signup: true,
             songs: &[],
             satellite_url: SATELLITE_PATH,
+            google_drive_client_id: None,
+            google_drive_oauth_url: None,
+            google_drive_api_url: None,
         };
         base(&config, html! { p { "content" } }).into_string()
     }
@@ -234,6 +246,9 @@ mod tests {
             mainnet_signup: true,
             songs: &[],
             satellite_url: SATELLITE_PATH,
+            google_drive_client_id: None,
+            google_drive_oauth_url: None,
+            google_drive_api_url: None,
         };
         let html = base(&config, html! { p { "content" } }).into_string();
         let footer = &html[html.find(r#"<footer class="site-footer">"#).unwrap()..];

@@ -26,6 +26,32 @@ const CLAIM_ACTIONS = new Set([
 
 const ARK_REFUND_ACTIONS = new Set(["refund_escrow", "recover_expired_escrow"]);
 
+const DRIVE_BACKUP_FILENAME = "5day4cast recovery key (encrypted).json";
+const GOOGLE_OAUTH_DEFAULT_URL = "https://accounts.google.com/o/oauth2/v2/auth";
+const GOOGLE_DRIVE_API_DEFAULT_URL = "https://www.googleapis.com";
+const GOOGLE_DRIVE_SCOPE = "https://www.googleapis.com/auth/drive.file";
+
+// If this window was opened as the OAuth 2.0 redirect popup for Google Drive recovery,
+// hand the access token back to the opener on the same origin, clear the URL fragment, and close.
+if (window.opener && window.location.protocol !== "file:" && window.location.hash) {
+  const hashParams = new URLSearchParams(window.location.hash.slice(1));
+  if (hashParams.has("state") && (hashParams.has("access_token") || hashParams.has("error"))) {
+    const payload = {
+      type: "fdc-drive-oauth",
+      state: hashParams.get("state") || "",
+      access_token: hashParams.get("access_token") || "",
+      error: hashParams.get("error") || "",
+    };
+    try {
+      window.history.replaceState(null, "", window.location.pathname + window.location.search);
+    } catch (_) {}
+    try {
+      window.opener.postMessage(payload, window.location.origin);
+    } catch (_) {}
+    window.close();
+  }
+}
+
 const textEncoder = new TextEncoder();
 const textDecoder = new TextDecoder();
 
@@ -1060,15 +1086,176 @@ async function resolveExternalDecryptions(wasm) {
   }
 }
 
+let loadedDriveBackupText = null;
+let loadedDriveBackupSource = "";
+
+function setLoadedDriveBackup(text, sourceLabel) {
+  const parsed = JSON.parse(text);
+  if (!parsed || parsed.v !== 1 || !parsed.ciphertext || !parsed.npub) {
+    throw new Error("Not a valid 5day4cast encrypted recovery key backup JSON file.");
+  }
+  loadedDriveBackupText = text;
+  loadedDriveBackupSource = sourceLabel;
+  const wrap = byId("recover-drive-passphrase-wrap");
+  if (wrap) wrap.hidden = false;
+  const status = byId("recover-drive-file-status");
+  if (status) {
+    status.textContent = `Loaded encrypted backup (${parsed.npub.slice(0, 14)}… from ${sourceLabel}). Enter your backup passphrase below and click Find my entries.`;
+  }
+  const passInput = byId("recover-drive-passphrase");
+  if (passInput) passInput.focus();
+}
+
+function randomOAuthState() {
+  const bytes = new Uint8Array(16);
+  crypto.getRandomValues(bytes);
+  return Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+function requestDriveAccessToken(clientId, oauthUrl) {
+  return new Promise((resolve, reject) => {
+    const state = randomOAuthState();
+    const redirectUri = `${window.location.origin}${window.location.pathname}`;
+    const url = new URL(oauthUrl || GOOGLE_OAUTH_DEFAULT_URL);
+    url.searchParams.set("client_id", clientId);
+    url.searchParams.set("redirect_uri", redirectUri);
+    url.searchParams.set("response_type", "token");
+    url.searchParams.set("scope", GOOGLE_DRIVE_SCOPE);
+    url.searchParams.set("include_granted_scopes", "false");
+    url.searchParams.set("prompt", "select_account");
+    url.searchParams.set("state", state);
+
+    const popup = window.open(
+      url.toString(),
+      "fdc-google-drive-oauth",
+      "width=520,height=640",
+    );
+    if (!popup) {
+      reject(new Error("Popup was blocked by your browser. Allow popups or download the backup file from Google Drive and choose it above."));
+      return;
+    }
+
+    let settled = false;
+    const cleanup = () => {
+      window.removeEventListener("message", onMessage);
+      clearInterval(pollTimer);
+      clearTimeout(timeoutTimer);
+    };
+    const finish = (err, token) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      if (err) reject(err);
+      else resolve(token);
+    };
+    const onMessage = (ev) => {
+      if (ev.origin !== window.location.origin) return;
+      const data = ev.data;
+      if (!data || data.type !== "fdc-drive-oauth" || data.state !== state) return;
+      if (data.error || !data.access_token) {
+        finish(new Error(data.error ? `Google sign-in failed: ${data.error}` : "Google sign-in returned no token."));
+      } else {
+        finish(null, data.access_token);
+      }
+    };
+    window.addEventListener("message", onMessage);
+    const pollTimer = setInterval(() => {
+      if (popup.closed) {
+        finish(new Error("Google sign-in window was closed before completing."));
+      }
+    }, 300);
+    const timeoutTimer = setTimeout(() => {
+      try {
+        popup.close();
+      } catch (_) {}
+      finish(new Error("Google sign-in timed out."));
+    }, 180000);
+  });
+}
+
+async function handleDriveLoad() {
+  const statusEl = byId("recover-drive-load-status");
+  if (window.location.protocol === "file:") {
+    const msg =
+      "Opened from disk there is no web origin for Google sign-in. Download 5day4cast recovery key (encrypted).json from your Google Drive and choose it above.";
+    if (statusEl) statusEl.textContent = msg;
+    setStatus(msg);
+    return;
+  }
+  const clientId = (document.body.dataset.googleDriveClientId || "").trim();
+  if (!clientId) {
+    const msg =
+      "Google Drive sign-in is not configured on this origin. Download 5day4cast recovery key (encrypted).json from your Google Drive and choose it above.";
+    if (statusEl) statusEl.textContent = msg;
+    setStatus(msg);
+    return;
+  }
+  const oauthUrl = (document.body.dataset.googleDriveOauthUrl || GOOGLE_OAUTH_DEFAULT_URL).trim();
+  const apiBase = (document.body.dataset.googleDriveApiUrl || GOOGLE_DRIVE_API_DEFAULT_URL)
+    .trim()
+    .replace(/\/+$/, "");
+
+  try {
+    setStatus("Waiting for Google Drive sign-in…");
+    const token = await requestDriveAccessToken(clientId, oauthUrl);
+    setStatus("Searching your Google Drive for the encrypted recovery key backup…");
+    const q = encodeURIComponent(`name = '${DRIVE_BACKUP_FILENAME}' and trashed = false`);
+    const listResp = await network.http(
+      `${apiBase}/drive/v3/files?q=${q}&fields=files(id,name,modifiedTime)&orderBy=modifiedTime%20desc&pageSize=1`,
+      { headers: { Authorization: `Bearer ${token}` } },
+      "Find encrypted recovery key backup in Google Drive",
+    );
+    if (!listResp.ok) {
+      throw new Error(`Google Drive search failed (HTTP ${listResp.status})`);
+    }
+    const listJson = await listResp.json();
+    const match = Array.isArray(listJson.files) && listJson.files[0];
+    if (!match || !match.id) {
+      throw new Error(`No "${DRIVE_BACKUP_FILENAME}" file found in your Google Drive.`);
+    }
+    const dlResp = await network.http(
+      `${apiBase}/drive/v3/files/${encodeURIComponent(match.id)}?alt=media`,
+      { headers: { Authorization: `Bearer ${token}` } },
+      "Download encrypted recovery key backup from Google Drive",
+    );
+    if (!dlResp.ok) {
+      throw new Error(`Google Drive download failed (HTTP ${dlResp.status})`);
+    }
+    const text = await dlResp.text();
+    setLoadedDriveBackup(text, "Google Drive");
+    if (statusEl) {
+      statusEl.textContent = "Downloaded encrypted backup from Google Drive. Enter your backup passphrase above and click Find my entries.";
+    }
+    setStatus("Encrypted backup fetched from Google Drive. Enter your backup passphrase to unseal locally.");
+  } catch (err) {
+    const msg = err && err.message ? err.message : String(err);
+    if (statusEl) statusEl.textContent = msg;
+    setStatus(`Stopped: ${msg}`);
+  }
+}
+
 async function handleSubmit(ev) {
   ev.preventDefault();
   const nsecInput = byId("recover-nsec");
   const nsec = nsecInput.value.trim();
-  if (!nsec) {
-    setStatus("Please enter your recovery key (nsec), choose your key file, or sign in with your Nostr extension.");
+  if (nsec) {
+    await runRecovery({ mode: "nsec", nsec });
     return;
   }
-  await runRecovery({ mode: "nsec", nsec });
+  if (loadedDriveBackupText) {
+    const passInput = byId("recover-drive-passphrase");
+    const passphrase = passInput ? passInput.value : "";
+    if (!passphrase) {
+      setStatus("Please enter your backup passphrase to unseal the encrypted backup file.");
+      if (passInput) passInput.focus();
+      return;
+    }
+    await runRecovery({ mode: "drive_backup", backup: loadedDriveBackupText, passphrase });
+    return;
+  }
+  setStatus(
+    "Please enter your recovery key (nsec), choose a key or encrypted Drive backup file, or sign in with your Nostr extension.",
+  );
 }
 
 async function handleExtensionSignIn() {
@@ -1135,6 +1322,21 @@ async function runRecovery(auth) {
 
     if (auth.mode === "extension") {
       wasm.call({ op: "init_pubkey", pubkey: auth.pubkey, network: activeNetwork });
+    } else if (auth.mode === "drive_backup") {
+      setStatus("Unsealing encrypted backup inside WebAssembly (scrypt)…");
+      // Yield one frame so the status message paints before scrypt runs.
+      await new Promise((r) => setTimeout(r, 20));
+      const passInput = byId("recover-drive-passphrase");
+      try {
+        wasm.call({
+          op: "init_drive_backup",
+          backup: auth.backup,
+          passphrase: auth.passphrase,
+          network: activeNetwork,
+        });
+      } finally {
+        if (passInput) passInput.value = "";
+      }
     } else {
       wasm.call({ op: "init", nsec: auth.nsec, network: activeNetwork });
       // Wipe the input field immediately; the key now stays inside WASM.
@@ -1390,6 +1592,40 @@ document.addEventListener("DOMContentLoaded", () => {
       }
     });
   }
+
+  const driveFileInput = byId("recover-drive-file");
+  const driveFileStatus = byId("recover-drive-file-status");
+  if (driveFileInput) {
+    driveFileInput.addEventListener("change", async () => {
+      const file = driveFileInput.files && driveFileInput.files[0];
+      if (!file) return;
+      try {
+        setLoadedDriveBackup(await file.text(), file.name);
+      } catch (err) {
+        loadedDriveBackupText = null;
+        if (driveFileStatus) {
+          driveFileStatus.textContent = err && err.message ? err.message : String(err);
+        }
+      }
+    });
+  }
+
+  const driveLoadBtn = byId("recover-drive-load-btn");
+  const driveLoadStatus = byId("recover-drive-load-status");
+  if (window.location.protocol === "file:") {
+    if (driveLoadBtn) driveLoadBtn.hidden = true;
+    if (driveLoadStatus) {
+      driveLoadStatus.textContent =
+        "Opened from disk there is no web origin for Google sign-in. Download 5day4cast recovery key (encrypted).json from your Google Drive and choose it above.";
+    }
+  } else if (!(document.body.dataset.googleDriveClientId || "").trim()) {
+    if (driveLoadBtn) driveLoadBtn.hidden = true;
+    if (driveLoadStatus) {
+      driveLoadStatus.textContent =
+        "Download 5day4cast recovery key (encrypted).json from your Google Drive and choose it above.";
+    }
+  }
+  if (driveLoadBtn) driveLoadBtn.addEventListener("click", handleDriveLoad);
 
   const extBtn = byId("recover-extension-btn");
   const extStatus = byId("recover-extension-status");
