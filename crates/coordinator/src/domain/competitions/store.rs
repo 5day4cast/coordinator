@@ -1511,13 +1511,22 @@ impl CompetitionStore {
             LEFT JOIN tickets ON entries.ticket_id = tickets.id"#;
 
         let base_query = match ids {
-            Some(ids) => base_query.replace(
-                "FROM competitions",
-                &format!(
-                    "FROM (SELECT * FROM competitions WHERE id IN ({})) AS competitions",
-                    vec!["?"; ids.len()].join(",")
-                ),
-            ),
+            Some(ids) => {
+                let placeholders = vec!["?"; ids.len()].join(",");
+                base_query
+                    .replace(
+                        "LEFT JOIN payouts ON entries.id = payouts.entry_id\n                GROUP BY entries.event_id",
+                        &format!(
+                            "LEFT JOIN payouts ON entries.id = payouts.entry_id\n                WHERE entries.event_id IN ({placeholders})\n                GROUP BY entries.event_id"
+                        ),
+                    )
+                    .replace(
+                        "FROM competitions",
+                        &format!(
+                            "FROM (SELECT * FROM competitions WHERE id IN ({placeholders})) AS competitions"
+                        ),
+                    )
+            }
             None => base_query.to_owned(),
         };
         let final_query = if active_only {
@@ -1529,10 +1538,15 @@ impl CompetitionStore {
             format!("{base_query} GROUP BY competitions.id")
         };
 
-        // Both `lean` placeholders come before the ids' in the text.
-        let mut query = sqlx::query_as::<_, Competition>(sqlx::AssertSqlSafe(final_query))
-            .bind(lean)
-            .bind(lean);
+        // Placeholder order: `payout_stats` ids (when present), then both `lean` flags,
+        // then `competitions` ids (when present).
+        let mut query = sqlx::query_as::<_, Competition>(sqlx::AssertSqlSafe(final_query));
+        if let Some(ids) = ids {
+            for id in ids {
+                query = query.bind(id.to_string());
+            }
+        }
+        query = query.bind(lean).bind(lean);
         if let Some(ids) = ids {
             for id in ids {
                 query = query.bind(id.to_string());
@@ -1568,7 +1582,7 @@ impl CompetitionStore {
                 SELECT
                     entries.event_id,
                     COUNT(entries.id) AS total_entries,
-                    COUNT(entries.public_nonces) AS total_entry_nonces,
+                    COUNT(CASE WHEN entries.public_nonces IS NOT NULL THEN 1 END) AS total_entry_nonces,
                     COUNT(entries.signed_at) AS total_signed_entries,
                     COUNT(tickets.paid_at) AS total_paid_entries
                 FROM entries

@@ -1004,3 +1004,274 @@ fn storage_entry_policy(
     )
     .unwrap()
 }
+
+#[tokio::test]
+async fn hot_queries_use_covering_and_partial_indexes() {
+    use sqlx::Row;
+
+    let directory = tempfile::tempdir().unwrap();
+    let db = bounded(DBConnection::new(
+        directory.path().to_str().unwrap(),
+        "competitions",
+        DatabasePoolConfig::default(),
+        DatabaseType::Competitions,
+    ))
+    .await
+    .unwrap();
+    let pool = db.read();
+
+    let explain = |sql: &str| {
+        let pool = pool.clone();
+        let sql = sql.to_owned();
+        async move {
+            let rows = sqlx::query(sqlx::AssertSqlSafe(format!("EXPLAIN QUERY PLAN {sql}")))
+                .fetch_all(&pool)
+                .await
+                .unwrap_or_else(|err| panic!("EXPLAIN failed for {sql}: {err}"));
+            rows.into_iter()
+                .map(|row| row.get::<String, _>(3))
+                .collect::<Vec<_>>()
+                .join("\n")
+        }
+    };
+
+    let cases: &[(&str, &str, &[&str])] = &[
+        (
+            "store_counts payout_jobs",
+            "SELECT
+                COALESCE(SUM(completed_at IS NULL AND failed_at IS NULL), 0),
+                COALESCE(SUM(failed_at IS NOT NULL
+                    AND NOT EXISTS (SELECT 1 FROM payout_jobs AS later
+                                    WHERE later.entry_id = payout_jobs.entry_id
+                                      AND later.failed_at IS NULL)
+                    AND NOT EXISTS (SELECT 1 FROM payouts
+                                    WHERE payouts.entry_id = payout_jobs.entry_id
+                                      AND payouts.succeed_at IS NOT NULL)), 0),
+                COALESCE(SUM(completed_at IS NULL AND failed_at IS NULL AND attempts > 0), 0),
+                MIN(CASE WHEN completed_at IS NULL AND failed_at IS NULL THEN created_at END)
+             FROM payout_jobs",
+            &[
+                "COVERING INDEX payout_jobs_status_by_entry",
+                "COVERING INDEX payouts_status_by_entry",
+            ],
+        ),
+        (
+            "store_counts entries",
+            "SELECT COALESCE(SUM(tickets.paid_at IS NOT NULL), 0),
+                    COALESCE(SUM(entries.signed_at IS NOT NULL), 0)
+             FROM entries LEFT JOIN tickets ON entries.ticket_id = tickets.id",
+            &["COVERING INDEX entries_event_summary"],
+        ),
+        (
+            "store_counts tickets",
+            "SELECT CASE WHEN entries.id IS NOT NULL THEN 'used'
+                         WHEN tickets.settled_at IS NOT NULL THEN 'settled'
+                         WHEN tickets.paid_at IS NOT NULL THEN 'paid'
+                         WHEN tickets.reserved_at IS NOT NULL THEN 'reserved'
+                         ELSE 'created' END AS status,
+                    COUNT(*)
+             FROM tickets LEFT JOIN entries ON entries.ticket_id = tickets.id
+             GROUP BY status",
+            &["COVERING INDEX tickets_status_by_id"],
+        ),
+        (
+            "store_counts payouts",
+            "SELECT COALESCE(SUM(succeed_at IS NOT NULL), 0),
+                    COALESCE(SUM(succeed_at IS NULL AND failed_at IS NOT NULL), 0),
+                    COALESCE(SUM(succeed_at IS NULL AND failed_at IS NULL), 0)
+             FROM payouts",
+            &["COVERING INDEX payouts_status_by_entry"],
+        ),
+        (
+            "automatic_payout_candidates",
+            "SELECT c.id FROM competitions c
+             JOIN automatic_payout_competitions a ON a.event_id = c.id
+             WHERE c.kind != 'queued'
+               AND (c.attestation IS NOT NULL OR c.expiry_broadcasted_at IS NOT NULL)
+               AND c.signed_contract IS NOT NULL AND c.funding_confirmed_at IS NOT NULL
+               AND c.cancelled_at IS NULL AND c.completed_at IS NULL AND c.failed_at IS NULL
+               AND a.payout_window_closed_at IS NULL
+             ORDER BY c.id",
+            &["INDEX competitions_automatic_payout_candidates"],
+        ),
+        (
+            "active_competition_ids",
+            "SELECT id FROM competitions
+             WHERE completed_at IS NULL
+               AND (cancelled_at IS NULL OR funding_confirmed_at IS NOT NULL
+                    OR (funding_broadcasted_at IS NOT NULL
+                        AND EXISTS (SELECT 1 FROM ark_funded_competitions a
+                                    WHERE a.event_id = competitions.id
+                                      AND a.commitment_tx IS NOT NULL)))
+               AND NOT (kind = 'queued' AND pools_formed_at IS NOT NULL)",
+            &["INDEX competitions_uncompleted"],
+        ),
+        (
+            "get_competitions_pending_cleanup",
+            "SELECT DISTINCT competitions.id
+             FROM competitions JOIN tickets ON tickets.event_id = competitions.id
+             WHERE (competitions.failed_at IS NOT NULL OR competitions.cancelled_at IS NOT NULL
+                    OR (competitions.kind = 'queued' AND competitions.pools_formed_at IS NOT NULL))
+               AND tickets.paid_at IS NOT NULL AND tickets.settled_at IS NULL
+               AND tickets.invoice_cancelled_at IS NULL",
+            &["INDEX competitions_cleanup_candidates"],
+        ),
+        (
+            "recovery_records_to_retire",
+            "SELECT d_tag, kind, content_sha256, event_json, created_at FROM recovery_outbox
+             WHERE settled_at IS NOT NULL AND settled_at <= 1700000000 AND published_at IS NOT NULL
+               AND (deleted_at IS NULL OR created_at > deleted_at)
+             ORDER BY settled_at, d_tag LIMIT 100",
+            &["INDEX recovery_outbox_retire_candidates"],
+        ),
+        (
+            "recovery_wallets_to_restore",
+            "SELECT w.user_pubkey FROM recovery_outbox w
+             WHERE w.kind = 'wallet' AND w.deleted_at IS NOT NULL AND w.user_pubkey IS NOT NULL
+               AND EXISTS (SELECT 1 FROM recovery_outbox e
+                           WHERE e.kind = 'entry' AND e.user_pubkey = w.user_pubkey
+                             AND e.settled_at IS NULL AND e.deleted_at IS NULL)
+             LIMIT 100",
+            &[
+                "COVERING INDEX recovery_outbox_wallets",
+                "INDEX recovery_outbox_unsettled_entries",
+            ],
+        ),
+        (
+            "recovery_counts",
+            "SELECT kind,
+                    COALESCE(SUM(deleted_at IS NULL), 0),
+                    COALESCE(SUM(deleted_at IS NULL AND settled_at IS NOT NULL), 0),
+                    COALESCE(SUM(deleted_at IS NOT NULL), 0)
+             FROM recovery_outbox GROUP BY kind ORDER BY kind",
+            &["COVERING INDEX recovery_outbox_status_counts"],
+        ),
+        (
+            "recovery_outbox_depth",
+            "SELECT COUNT(*) FROM recovery_outbox
+             WHERE ((deleted_at IS NULL AND published_at IS NULL)
+                 OR (deleted_at IS NOT NULL AND deletion_published_at IS NULL))",
+            &["COVERING INDEX recovery_outbox_status_counts"],
+        ),
+        (
+            "pending_ark_swaps",
+            "SELECT e.ticket_id, e.ticket_hash, e.swap_id, e.escrow_address, t.event_id
+             FROM ticket_ark_escrows e JOIN tickets t ON t.id = e.ticket_id AND t.hash = e.ticket_hash
+             WHERE e.swap_id IS NOT NULL AND e.funded_at IS NULL AND t.reserved_at IS NOT NULL",
+            &["INDEX ticket_ark_escrows_pending_swaps"],
+        ),
+        (
+            "open_reserved_tickets",
+            "SELECT tickets.id FROM tickets LEFT JOIN entries ON tickets.id = entries.ticket_id
+             WHERE reserved_at IS NOT NULL AND settled_at IS NULL
+               AND invoice_cancelled_at IS NULL AND payment_request IS NOT NULL
+               AND tickets.id NOT IN (SELECT ticket_id FROM ticket_ark_escrows)",
+            &["INDEX tickets_open_reserved"],
+        ),
+        (
+            "queued_store paid entries",
+            "SELECT COALESCE(p.parent_id, e.event_id) AS id, COUNT(*) AS count
+             FROM entries e
+             JOIN tickets t ON t.id = e.ticket_id
+             LEFT JOIN competition_pools p ON p.competition_id = e.event_id
+             WHERE t.paid_at IS NOT NULL
+               AND e.event_id IN (
+                   SELECT value FROM json_each('[\"a\"]')
+                   UNION
+                   SELECT competition_id FROM competition_pools
+                   WHERE parent_id IN (SELECT value FROM json_each('[\"a\"]'))
+               )
+               AND COALESCE(p.parent_id, e.event_id) IN (SELECT value FROM json_each('[\"a\"]'))
+             GROUP BY 1",
+            &[
+                "COVERING INDEX entries_event_summary",
+                "COVERING INDEX competition_pools_by_parent",
+            ],
+        ),
+        (
+            "list_summaries entry_counts and payout_stats",
+            "WITH entry_counts AS (
+                 SELECT entries.event_id,
+                        COUNT(entries.id) AS total_entries,
+                        COUNT(CASE WHEN entries.public_nonces IS NOT NULL THEN 1 END) AS total_entry_nonces,
+                        COUNT(entries.signed_at) AS total_signed_entries,
+                        COUNT(tickets.paid_at) AS total_paid_entries
+                 FROM entries LEFT JOIN tickets ON entries.ticket_id = tickets.id
+                 GROUP BY entries.event_id
+             ),
+             payout_stats AS (
+                 SELECT entries.event_id,
+                        COUNT(DISTINCT CASE WHEN payouts.succeed_at IS NOT NULL THEN payouts.entry_id END) AS total_paid_out_entries
+                 FROM entries JOIN payouts ON entries.id = payouts.entry_id
+                 GROUP BY entries.event_id
+             )
+             SELECT c.id, ec.total_entries, ps.total_paid_out_entries
+             FROM competitions c
+             LEFT JOIN entry_counts ec ON ec.event_id = c.id
+             LEFT JOIN payout_stats ps ON ps.event_id = c.id
+             ORDER BY c.id",
+            &[
+                "COVERING INDEX entries_event_summary",
+                "COVERING INDEX payouts_status_by_entry",
+            ],
+        ),
+        (
+            "get_competition_detail single competition",
+            "WITH payout_stats AS (
+                 SELECT entries.event_id,
+                        COUNT(DISTINCT CASE WHEN payouts.succeed_at IS NOT NULL THEN payouts.entry_id END) AS total_paid_out_entries
+                 FROM entries LEFT JOIN payouts ON entries.id = payouts.entry_id
+                 WHERE entries.event_id = 'x'
+                 GROUP BY entries.event_id
+             )
+             SELECT competitions.id, COUNT(entries.id),
+                    COUNT(CASE WHEN entries.public_nonces IS NOT NULL THEN entries.id END),
+                    COUNT(CASE WHEN entries.signed_at IS NOT NULL THEN entries.id END),
+                    COUNT(tickets.paid_at), COALESCE(payout_stats.total_paid_out_entries, 0)
+             FROM competitions
+             LEFT JOIN payout_stats ON competitions.id = payout_stats.event_id
+             LEFT JOIN entries ON entries.event_id = competitions.id
+             LEFT JOIN tickets ON entries.ticket_id = tickets.id
+             WHERE competitions.id = 'x'
+             GROUP BY competitions.id",
+            &[
+                "SEARCH entries USING COVERING INDEX entries_event_summary",
+                "COVERING INDEX payouts_status_by_entry",
+            ],
+        ),
+    ];
+
+    for (name, sql, expected) in cases {
+        let plan = explain(sql).await;
+        for needle in *expected {
+            assert!(
+                plan.contains(needle),
+                "{name}: expected {needle:?} in query plan, got:\n{plan}"
+            );
+        }
+    }
+
+    bounded(db.close()).await.unwrap();
+
+    // Verify the covering-index migration cleanly reverts and reapplies.
+    let revert_pool = SqlitePoolOptions::new()
+        .max_connections(1)
+        .connect("sqlite::memory:")
+        .await
+        .unwrap();
+    COMPETITIONS_MIGRATOR.run(&revert_pool).await.unwrap();
+    COMPETITIONS_MIGRATOR
+        .undo(&revert_pool, 20261210120000)
+        .await
+        .unwrap();
+    let remaining: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM sqlite_master WHERE type = 'index'
+         AND name IN ('payout_jobs_status_by_entry', 'entries_event_summary', 'recovery_outbox_retire_candidates')",
+    )
+    .fetch_one(&revert_pool)
+    .await
+    .unwrap();
+    assert_eq!(remaining, 0);
+    COMPETITIONS_MIGRATOR.run(&revert_pool).await.unwrap();
+    revert_pool.close().await;
+}

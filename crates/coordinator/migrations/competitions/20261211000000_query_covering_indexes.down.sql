@@ -1,0 +1,14 @@
+DROP INDEX IF EXISTS competition_pools_by_parent;
+DROP INDEX IF EXISTS recovery_outbox_status_counts;
+DROP INDEX IF EXISTS recovery_outbox_unsettled_entries;
+DROP INDEX IF EXISTS recovery_outbox_wallets;
+DROP INDEX IF EXISTS recovery_outbox_retire_candidates;
+DROP INDEX IF EXISTS competitions_cleanup_candidates;
+DROP INDEX IF EXISTS competitions_uncompleted;
+DROP INDEX IF EXISTS competitions_automatic_payout_candidates;
+DROP INDEX IF EXISTS ticket_ark_escrows_pending_swaps;
+DROP INDEX IF EXISTS tickets_open_reserved;
+DROP INDEX IF EXISTS tickets_status_by_id;
+DROP INDEX IF EXISTS entries_event_summary;
+DROP INDEX IF EXISTS payouts_status_by_entry;
+DROP INDEX IF EXISTS payout_jobs_status_by_entry;
