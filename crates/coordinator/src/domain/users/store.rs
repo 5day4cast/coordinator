@@ -351,6 +351,48 @@ impl UserStore {
         Ok(())
     }
 
+    pub async fn get_recovery_kit_downloaded_at(
+        &self,
+        nostr_pubkey: &str,
+    ) -> Result<Option<i64>, Error> {
+        let downloaded_at: Option<Option<i64>> = sqlx::query_scalar(
+            "SELECT recovery_kit_downloaded_at FROM user WHERE nostr_pubkey = ?",
+        )
+        .bind(nostr_pubkey)
+        .fetch_optional(self.db_connection.read())
+        .await?;
+        Ok(downloaded_at.flatten())
+    }
+
+    pub async fn record_recovery_kit_downloaded(
+        &self,
+        nostr_pubkey: &str,
+        downloaded_at: i64,
+    ) -> Result<(), Error> {
+        self.record_recovery_kit_downloaded_owned(nostr_pubkey.to_string(), downloaded_at)
+            .await
+    }
+
+    #[sole_writer::write(db = self.db_connection, conn, now)]
+    async fn record_recovery_kit_downloaded_owned(
+        &self,
+        nostr_pubkey: String,
+        downloaded_at: i64,
+    ) -> Result<(), Error> {
+        sqlx::query(
+            "UPDATE user
+            SET recovery_kit_downloaded_at = MAX(COALESCE(recovery_kit_downloaded_at, 0), ?),
+                updated_at = ?
+            WHERE nostr_pubkey = ?",
+        )
+        .bind(downloaded_at)
+        .bind(now)
+        .bind(&nostr_pubkey)
+        .execute(&mut *conn)
+        .await?;
+        Ok(())
+    }
+
     pub async fn user_exists(&self, nostr_pubkey: &str) -> Result<bool, Error> {
         let result: i64 =
             sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM user WHERE nostr_pubkey = ?)")

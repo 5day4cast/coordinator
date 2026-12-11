@@ -830,4 +830,45 @@ impl CompetitionStore {
         .map(|row| Ok((row.try_get("kind")?, row.try_get("event_json")?)))
         .collect()
     }
+
+    /// Timestamps of a player's active recovery records in `recovery_outbox`, used to tell
+    /// whether their records (especially signed competition contracts) changed since their last
+    /// recovery file download.
+    pub async fn recovery_record_summary(
+        &self,
+        user_pubkey: &str,
+    ) -> Result<RecoveryRecordSummary, sqlx::Error> {
+        let row = sqlx::query(
+            "SELECT
+                EXISTS(
+                    SELECT 1 FROM recovery_outbox
+                    WHERE user_pubkey = ? AND kind = 'entry' AND deleted_at IS NULL
+                ) AS has_entries,
+                MAX(created_at) AS latest_record_at,
+                MAX(CASE WHEN kind = 'competition' THEN created_at END) AS latest_contract_at
+             FROM recovery_outbox
+             WHERE deleted_at IS NULL
+               AND (user_pubkey = ?
+                    OR (kind = 'competition' AND competition_id IN (
+                        SELECT competition_id FROM recovery_outbox
+                        WHERE user_pubkey = ? AND kind = 'entry' AND deleted_at IS NULL)))",
+        )
+        .bind(user_pubkey)
+        .bind(user_pubkey)
+        .bind(user_pubkey)
+        .fetch_one(self.db_connection.read())
+        .await?;
+        Ok(RecoveryRecordSummary {
+            has_entries: row.try_get::<i64, _>("has_entries")? != 0,
+            latest_record_at: row.try_get("latest_record_at")?,
+            latest_contract_at: row.try_get("latest_contract_at")?,
+        })
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct RecoveryRecordSummary {
+    pub has_entries: bool,
+    pub latest_record_at: Option<i64>,
+    pub latest_contract_at: Option<i64>,
 }

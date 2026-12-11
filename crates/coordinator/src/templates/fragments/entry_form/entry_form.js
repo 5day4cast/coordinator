@@ -794,6 +794,22 @@ function showEntrySuccess(competitionId) {
   clearPaidNotice();
   document.getElementById("errorMessage")?.classList.add("hidden");
   document.getElementById("successMessage")?.classList.remove("hidden");
+  const recoveryPrompt = document.getElementById("entryRecoveryPrompt");
+  if (recoveryPrompt) {
+    const recoveryOn = document.body?.dataset?.recoveryEnabled === "true";
+    recoveryPrompt.classList.toggle("is-hidden", !recoveryOn);
+    const showKeyBtn = document.getElementById("entryShowRecoveryKey");
+    const username = document.getElementById("accountBadge")?.dataset?.username || "";
+    if (showKeyBtn) {
+      if (username) {
+        showKeyBtn.dataset.username = username;
+        showKeyBtn.classList.remove("is-hidden");
+      } else {
+        delete showKeyBtn.dataset.username;
+        showKeyBtn.classList.add("is-hidden");
+      }
+    }
+  }
   window.fdcMark?.("entry_done");
   button.textContent = "Entered";
   button.disabled = true;

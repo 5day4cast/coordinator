@@ -31,6 +31,7 @@ pub struct PublicHeaders {
 /// The recovery page (`/recover`) holds no wallet signer, and must reach whichever relays and
 /// Esplora the player names, so it alone may connect to any https or wss origin.
 const RECOVER_PATH: &str = "/recover";
+const RECOVER_DOWNLOAD_PATH: &str = "/recover/5day4cast-recovery.html";
 
 impl PublicHeaders {
     /// `connect` lists the other sites the page's scripts call: the API
@@ -124,6 +125,7 @@ pub async fn public_response_headers(
 ) -> Response {
     let signed = request.headers().contains_key(AUTHORIZATION);
     let recover = request.uri().path() == RECOVER_PATH;
+    let recover_download = request.uri().path() == RECOVER_DOWNLOAD_PATH;
     let weatherstar = request
         .uri()
         .path()
@@ -135,7 +137,7 @@ pub async fn public_response_headers(
         .and_then(|value| value.to_str().ok())
         .is_some_and(|value| value.starts_with("text/html"));
     let response_headers = response.headers_mut();
-    if is_html {
+    if is_html && !recover_download {
         let policy = if weatherstar {
             HeaderValue::from_static(WEATHERSTAR_POLICY)
         } else if recover {

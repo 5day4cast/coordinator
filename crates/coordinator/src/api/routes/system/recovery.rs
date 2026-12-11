@@ -41,12 +41,16 @@ pub async fn get_recovery_kit(
     };
     let npub = pubkey.to_bech32().unwrap_or_else(|never| match never {});
     let user_pubkey = pubkey.to_hex();
-    let (user, events) = tokio::join!(
+    let (user, events, summary) = tokio::join!(
         state.users_info.login(npub.clone()),
         state
             .coordinator
             .competition_store
             .recovery_kit_events(&user_pubkey),
+        state
+            .coordinator
+            .competition_store
+            .recovery_record_summary(&user_pubkey),
     );
     let wallet_blob = user.ok().map(|user| user.encrypted_bitcoin_private_key);
     let events = events.map_err(domain::Error::from)?;
@@ -58,6 +62,18 @@ pub async fn get_recovery_kit(
             ApiError::Status(StatusCode::INTERNAL_SERVER_ERROR)
         })?;
     let body = serde_json::to_vec_pretty(&kit).map_err(domain::Error::from)?;
+    let recorded_at = summary
+        .ok()
+        .and_then(|s| s.latest_record_at)
+        .map(|latest| latest.max(now as i64))
+        .unwrap_or(now as i64);
+    if let Err(err) = state
+        .users_info
+        .record_recovery_kit_downloaded(&npub, recorded_at)
+        .await
+    {
+        error!("Could not record recovery file download time for {npub}: {err}");
+    }
     let disposition =
         HeaderValue::try_from(format!("attachment; filename=\"{}\"", kit_file_name(&npub)))
             .unwrap_or(HeaderValue::from_static("attachment"));

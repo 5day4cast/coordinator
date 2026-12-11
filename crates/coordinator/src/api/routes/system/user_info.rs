@@ -122,6 +122,9 @@ pub struct LoginResponse {
 pub struct AccountBadge {
     pub name: String,
     pub avatar: Option<AvatarImages>,
+    /// Set for password accounts so recovery prompts can link directly to "Show my recovery key".
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub username: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -135,16 +138,22 @@ pub struct AvatarImages {
 /// account can't be read, which never fails the request it rides on: the header just stays
 /// without it.
 async fn account_badge(state: &AppState, npub: &str) -> Option<AccountBadge> {
-    let (name, avatar) = match state.users_info.name_and_avatar_by_pubkey(npub).await {
+    let (name_and_avatar, user) = tokio::join!(
+        state.users_info.name_and_avatar_by_pubkey(npub),
+        state.users_info.login(npub.to_string()),
+    );
+    let (name, avatar) = match name_and_avatar {
         Ok(found) => found,
         Err(error) => {
             error!("the header's name and avatar for {npub} were not read: {error}");
             return None;
         }
     };
+    let username = user.ok().and_then(|u| u.username);
     Some(AccountBadge {
         name: name.unwrap_or_else(|| short_npub(npub)),
         avatar: avatar_images(avatar.as_deref()),
+        username,
     })
 }
 

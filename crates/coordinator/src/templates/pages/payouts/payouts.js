@@ -505,24 +505,38 @@ async function saveLightningAddress() {
 }
 
 // The recovery file needs the player's signature, so it is fetched here and
-// handed to the browser as a download.
+// handed to the browser as a download. Works from both the Wallet page and the
+// post-ticket-payment prompt on an entry page.
 async function downloadRecoveryFile() {
-  if (!payoutsInstance) {
+  const apiBase =
+    payoutsInstance?.coordinator_url || document.body?.dataset?.apiBase || "";
+  const client =
+    payoutsInstance?.client ||
+    (session?.nostrClient?.isSignerReady?.()
+      ? new AuthorizedClient(session.nostrClient, apiBase)
+      : null);
+  if (!client) {
     showPayoutsError("Please log in again.");
     return;
   }
   try {
-    const response = await payoutsInstance.client.get(
-      `${payoutsInstance.coordinator_url}/api/v1/recovery/kit`,
-    );
+    const response = await client.get(`${apiBase}/api/v1/recovery/kit`);
     const disposition = response.headers.get("Content-Disposition") || "";
     const name = /filename="([^"]+)"/.exec(disposition)?.[1] || "coordinator-recovery.json";
     const url = URL.createObjectURL(await response.blob());
     const link = document.createElement("a");
     link.href = url;
     link.download = name;
+    document.body.appendChild(link);
     link.click();
+    link.remove();
     window.fdcMark?.("recovery_kit_ok");
+    document.getElementById("recoveryBackupNotice")?.classList.add("is-hidden");
+    const status = document.getElementById("recoveryFileStatus");
+    if (status) {
+      status.textContent = `Downloaded ${name}. Your recovery backup is up to date.`;
+      status.classList.remove("is-hidden");
+    }
     setTimeout(() => URL.revokeObjectURL(url), 1000);
   } catch (error) {
     window.fdcMark?.("recovery_kit_fail");
@@ -569,9 +583,14 @@ function setupPayoutModal() {
       case "recovery-file":
         downloadRecoveryFile();
         break;
-      case "show-recovery-key":
-        activeAuthManager?.openShowRecoveryKeyModal(button.dataset.username, button);
+      case "show-recovery-key": {
+        const username =
+          button.dataset.username ||
+          document.getElementById("accountBadge")?.dataset?.username ||
+          "";
+        activeAuthManager?.openShowRecoveryKeyModal(username, button);
         break;
+      }
     }
   });
 }

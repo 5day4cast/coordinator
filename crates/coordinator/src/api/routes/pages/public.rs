@@ -80,7 +80,7 @@ use crate::{
                 PAGE_SIZE,
             },
             help::{help_page, help_page_with_terms},
-            payouts::payouts_page,
+            payouts::{payouts_page, RecoveryBackupNotice},
             watch::{watch_page, Contests, TrackedEntry, TuningCity, TuningGroup, Viewer},
         },
     },
@@ -672,11 +672,16 @@ pub async fn payouts_fragment(
     };
     let pubkey_hex = pubkey.to_hex();
     let npub = npub(&pubkey);
-    let (payouts, user, display_name, avatar) = tokio::join!(
+    let (payouts, user, display_name, avatar, downloaded_at, record_summary) = tokio::join!(
         state.coordinator.eligible_payouts(&pubkey_hex),
         state.users_info.login(npub.clone()),
         state.users_info.get_display_name_by_pubkey(&npub),
         state.users_info.get_avatar_by_pubkey(&npub),
+        state.users_info.get_recovery_kit_downloaded_at(&npub),
+        state
+            .coordinator
+            .competition_store
+            .recovery_record_summary(&pubkey_hex),
     );
     let payouts = payouts
         .inspect_err(|error| error!("failed to load payouts: {error}"))
@@ -692,13 +697,22 @@ pub async fn payouts_fragment(
         .inspect_err(|error| error!("failed to load the avatar: {error}"))
         .ok()
         .flatten();
+    let downloaded_at = downloaded_at
+        .inspect_err(|error| error!("failed to load recovery download timestamp: {error}"))
+        .ok()
+        .flatten();
+    let record_summary = record_summary
+        .inspect_err(|error| error!("failed to load recovery record summary: {error}"))
+        .unwrap_or_default();
+    let recovery_notice =
+        RecoveryBackupNotice::from_state(state.recovery.is_some(), downloaded_at, record_summary);
     let content = payouts_page(
         &payouts,
         lightning_address.as_deref(),
         display_name.as_deref(),
         username.as_deref(),
         avatar.as_deref(),
-        state.recovery.is_some(),
+        recovery_notice,
         state.satchel_url.as_deref(),
     );
     page(&headers, &state, title, content, Caching::Private)
