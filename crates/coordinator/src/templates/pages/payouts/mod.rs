@@ -389,6 +389,11 @@ fn recovery_file_link() -> Markup {
                   download="5day4cast-recovery.html" {
                     "Download 5day4cast-recovery.html"
                 }
+                a class="button is-light"
+                  href=(crate::templates::components::RECOVERY_MIRROR_URL)
+                  target="_blank" rel="noopener noreferrer" {
+                    "Open independent recovery page"
+                }
             }
             p class="help is-success is-hidden" id="recoveryFileStatus" aria-live="polite" {}
         }
@@ -724,6 +729,7 @@ mod tests {
         assert!(html.contains(r#"data-recovery-stale="contract""#));
         assert!(html.contains("contract was signed since your last download"));
         assert!(html.contains("/recover/5day4cast-recovery.html"));
+        assert!(html.contains(crate::templates::components::RECOVERY_MIRROR_URL));
         assert!(html.contains("Show my recovery key"));
 
         // After a new download at 2_000, the notice clears.

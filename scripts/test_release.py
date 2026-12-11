@@ -290,6 +290,13 @@ class ReleaseTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "missing or empty release asset"):
             release.package_wasm(self.root, VERSION, SOURCE, self.root / "wasm", self.root / "release")
 
+    def test_release_workflow_publishes_recovery_page_to_github_pages(self):
+        workflow = (Path(__file__).resolve().parent.parent / ".github/workflows/release.yml").read_text()
+        self.assertIn("publish-recovery-pages:", workflow)
+        self.assertIn("actions/deploy-pages@v4", workflow)
+        self.assertIn("artifacts/5day4cast-recovery.html", workflow)
+        self.assertIn("artifacts/5day4cast-recovery.html.sha256", workflow)
+
 
 if __name__ == "__main__":
     unittest.main()

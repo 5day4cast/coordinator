@@ -591,3 +591,41 @@ jobs:
             artifacts/**/5day4cast-recovery.html
             artifacts/**/*.sha256
             artifacts/**/SHA256SUMS
+
+  publish-recovery-pages:
+    name: Publish Recovery Page (GitHub Pages)
+    runs-on: ubuntu-latest
+    needs: [prepare-release, build-wasm, create-release]
+    if: needs.prepare-release.outputs.dry_run != 'true'
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: release-wasm
+          path: artifacts
+      - name: Assemble and verify GitHub Pages recovery site
+        run: |
+          mkdir -p _site
+          cp artifacts/5day4cast-recovery.html _site/5day4cast-recovery.html
+          cp artifacts/5day4cast-recovery.html _site/index.html
+          cp artifacts/5day4cast-recovery.html.sha256 _site/5day4cast-recovery.html.sha256
+          # Verify both index.html and 5day4cast-recovery.html match the release sha256 byte-for-byte.
+          expected=$(awk '{print $1}' artifacts/5day4cast-recovery.html.sha256)
+          actual_named=$(sha256sum _site/5day4cast-recovery.html | awk '{print $1}')
+          actual_index=$(sha256sum _site/index.html | awk '{print $1}')
+          test "$expected" = "$actual_named"
+          test "$expected" = "$actual_index"
+          (cd _site && sha256sum index.html 5day4cast-recovery.html > SHA256SUMS)
+      - uses: actions/configure-pages@v5
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: _site
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4

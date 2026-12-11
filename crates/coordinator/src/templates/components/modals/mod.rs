@@ -95,6 +95,10 @@ fn session_note() -> Markup {
     }
 }
 
+/// Independent second-origin mirror of the single-file recovery page (GitHub Pages, not hosted
+/// on `5day4cast.com`). Published from every coordinator release alongside `5day4cast-recovery.html`.
+pub const RECOVERY_MIRROR_URL: &str = "https://5day4cast.github.io/coordinator/";
+
 /// Reusable recovery-key save controls shared by sign-up and "Show my recovery key".
 /// Leaves a `data-recovery-default-slot` at the top so a default option (such as Google Drive
 /// backup) can be added without redesigning the step.
@@ -220,6 +224,13 @@ pub fn recovery_key_save_controls(
             }
 
             p class="help is-success mt-2" id=(status_id) aria-live="polite" {}
+            p class="help mt-2" {
+                "If this site is ever offline, you can also open the independent recovery page at "
+                a href=(RECOVERY_MIRROR_URL) target="_blank" rel="noopener noreferrer" {
+                    "5day4cast.github.io/coordinator"
+                }
+                "."
+            }
         }
     }
 }
@@ -899,5 +910,6 @@ mod tests {
         assert!(html.contains(r#"id="revealDriveBackupToggle" checked"#));
         assert!(html.contains(r#"id="drivePassphraseReminderModal""#));
         assert!(html.contains("Google learns that you use 5day4cast"));
+        assert!(html.contains(RECOVERY_MIRROR_URL));
     }
 }
