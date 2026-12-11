@@ -187,6 +187,60 @@ impl Session {
         relays
     }
 
+    /// Verified signed recovery events (newest per `d` tag) loaded in this session, ready to be
+    /// re-published ("mirrored") to another Nostr relay.
+    pub fn mirror_events(&self) -> Vec<Event> {
+        let Ok(coordinator) = self.coordinator() else {
+            return Vec::new();
+        };
+        let blind = self.identity.blind_tag(&coordinator);
+        let wallet_d = spec::wallet_d(&blind);
+        let entry_prefix = spec::entry_d_prefix(&blind);
+        let comp_ids: std::collections::BTreeSet<String> = self
+            .entries
+            .values()
+            .map(|e| e.competition_id.to_string())
+            .collect();
+
+        let mut events: Vec<Event> = spec::newest_by_d(&self.events, &coordinator)
+            .into_iter()
+            .filter(|(d, event)| {
+                let is_player = spec::tag(event, "b") == Some(blind.as_str())
+                    && (*d == wallet_d || d.starts_with(&entry_prefix));
+                let is_comp = spec::tag(event, "c")
+                    .is_some_and(|cid| comp_ids.is_empty() || comp_ids.contains(cid));
+                is_player || is_comp
+            })
+            .map(|(_, event)| event)
+            .collect();
+        events.sort_by(|a, b| a.id.cmp(&b.id));
+        events
+    }
+}
+
+/// Extract verified signed recovery events from a v2 recovery file (`Kit`) without needing the
+/// player's `nsec`. Fails if the file is not v2 or carries no signed events.
+pub fn kit_mirror_events(kit: &Kit) -> Result<Vec<Event>> {
+    if kit.events.is_empty() {
+        return Err(Error::Invalid(
+            "this recovery file does not contain signed Nostr events (v2 recovery file required)"
+                .into(),
+        ));
+    }
+    let coordinator = kit.coordinator()?;
+    let mut events: Vec<Event> = spec::newest_by_d(&kit.events, &coordinator)
+        .into_values()
+        .collect();
+    if events.is_empty() {
+        return Err(Error::Invalid(
+            "no valid signed recovery events found in the recovery file".into(),
+        ));
+    }
+    events.sort_by(|a, b| a.id.cmp(&b.id));
+    Ok(events)
+}
+
+impl Session {
     /// The networks this player's wallet and entry records name, under the current coordinator
     /// key, from the relays' events and the recovery files: what the network is when nobody
     /// said. Records that do not decrypt are skipped; [`Session::load`] reports them.

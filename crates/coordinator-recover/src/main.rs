@@ -158,6 +158,17 @@ enum Command {
         #[arg(long)]
         dry_run: bool,
     },
+    /// Copy signed recovery records (from a v2 recovery file or loaded from relays) to another
+    /// Nostr relay. Pass destination relays with `--relays wss://...` (or `--to wss://...`).
+    Mirror {
+        /// Destination relays to publish records to, comma separated (optional alias for `--relays`
+        /// when `--from` is also used).
+        #[arg(long, value_delimiter = ',')]
+        to: Vec<String>,
+        /// Source relays to read records from when not mirroring directly from a v2 `--kit` file.
+        #[arg(long, value_delimiter = ',')]
+        from: Vec<String>,
+    },
 }
 
 #[tokio::main]
@@ -180,6 +191,27 @@ async fn run(cli: Cli) -> Result<(), String> {
         }
         None => None,
     };
+
+    // Fast path: mirroring from a v2 recovery file needs no nsec and no Esplora lookup.
+    if let Command::Mirror { ref to, ref from } = cli.command {
+        let targets = if !to.is_empty() {
+            to.clone()
+        } else {
+            cli.relays.clone()
+        };
+        if targets.is_empty() {
+            return Err(
+                "mirror requires at least one destination relay (--relays wss://...)".into(),
+            );
+        }
+        if let Some(ref kit) = kit {
+            if !kit.events.is_empty() && cli.nsec.is_none() && from.is_empty() {
+                let events =
+                    coordinator_recover::kit_mirror_events(kit).map_err(|e| e.to_string())?;
+                return run_mirror(&targets, &events).await;
+            }
+        }
+    }
     let explicit_network = cli
         .network
         .as_deref()
@@ -244,10 +276,22 @@ async fn run(cli: Cli) -> Result<(), String> {
         });
     }
 
-    let mut relays: Vec<String> = if cli.relays.is_empty() {
+    let source_override = match &cli.command {
+        Command::Mirror { to, from } => {
+            if !from.is_empty() {
+                from.clone()
+            } else if !to.is_empty() {
+                cli.relays.clone()
+            } else {
+                Vec::new()
+            }
+        }
+        _ => cli.relays.clone(),
+    };
+    let mut relays: Vec<String> = if source_override.is_empty() {
         built_in.relays.clone()
     } else {
-        cli.relays.clone()
+        source_override
     };
     relays.extend(session.kit_relays());
     relays.sort();
@@ -263,6 +307,15 @@ async fn run(cli: Cli) -> Result<(), String> {
     }
     for warning in native::load(&mut session, &relays).await? {
         eprintln!("Note: {warning}");
+    }
+    if let Command::Mirror { ref to, .. } = cli.command {
+        let targets = if !to.is_empty() {
+            to.clone()
+        } else {
+            cli.relays.clone()
+        };
+        let events = session.mirror_events();
+        return run_mirror(&targets, &events).await;
     }
     for warning in native::find_attestations(&mut session, &relays, cli.oracle.as_deref()).await {
         eprintln!("Note: {warning}");
@@ -394,7 +447,54 @@ async fn run(cli: Cli) -> Result<(), String> {
             }
             Ok(())
         }
+        Command::Mirror { .. } => unreachable!("handled before Esplora setup"),
     }
+}
+
+async fn run_mirror(
+    targets: &[String],
+    events: &[coordinator_recover::nostr_min::Event],
+) -> Result<(), String> {
+    if events.is_empty() {
+        return Err("no signed recovery records found to copy".into());
+    }
+    println!(
+        "Copying {} signed recovery record(s) to {} relay(s)...",
+        events.len(),
+        targets.len()
+    );
+    let reports = native::relays::publish(targets, events).await;
+    let mut any_accepted = false;
+    let mut any_problem = false;
+    for report in &reports {
+        if let Some(err) = &report.error {
+            any_problem = true;
+            println!("  {}: failed ({err})", report.relay);
+            continue;
+        }
+        if report.accepted > 0 {
+            any_accepted = true;
+        }
+        println!(
+            "  {}: accepted {}/{} event(s), refused {}",
+            report.relay,
+            report.accepted,
+            events.len(),
+            report.refused.len()
+        );
+        for item in &report.refused {
+            any_problem = true;
+            let label = item.d_tag.as_deref().unwrap_or(&item.id);
+            println!("    refused {label}: {}", item.reason);
+        }
+    }
+    if !any_accepted {
+        return Err("no relay accepted any recovery record".into());
+    }
+    if any_problem {
+        eprintln!("Note: some relays refused or failed one or more events (see report above).");
+    }
+    Ok(())
 }
 
 async fn inspect(
