@@ -32,10 +32,15 @@ pub fn payouts_page(
                         h2 class="striped-title" { "Leaderboard name" }
                         (display_name_panel(display_name, username))
                     }
-                    @if recovery_file {
+                    @if recovery_file || username.is_some() {
                         section class="wallet-card" {
                             h2 class="striped-title" { "Account safety" }
-                            (recovery_file_link())
+                            @if let Some(username) = username {
+                                (show_recovery_key_panel(username))
+                            }
+                            @if recovery_file {
+                                (recovery_file_link())
+                            }
                         }
                     }
                     section class="wallet-card avatar-card" {
@@ -237,6 +242,22 @@ fn satchel_address(satchel: &str) -> Markup {
     }
 }
 
+/// Re-enter password to unseal and save the recovery key (`modals.js`). Shown only for
+/// password accounts (`username.is_some()`).
+fn show_recovery_key_panel(username: &str) -> Markup {
+    html! {
+        div id="showRecoveryKeyPanel" class="mb-3" data-telemetry="off" {
+            button type="button" class="button is-light is-small" id="showRecoveryKeyButton"
+                   data-payout-action="show-recovery-key" data-username=(username) {
+                "Show my recovery key"
+            }
+            p class="help" {
+                "Re-enter your password to view or back up your recovery key (nsec). Your password and key stay in this browser."
+            }
+        }
+    }
+}
+
 /// The recovery file, downloaded with the player's signature (`payouts.js`).
 fn recovery_file_link() -> Markup {
     html! {
@@ -357,5 +378,17 @@ mod tests {
             );
             assert!(!html.contains("network fee"));
         }
+    }
+
+    #[test]
+    fn password_accounts_get_show_recovery_key_and_extension_accounts_do_not() {
+        let with_pw = payouts_page(&[], None, None, Some("alice"), None, false, None).into_string();
+        assert!(with_pw.contains(r#"id="showRecoveryKeyButton""#));
+        assert!(with_pw.contains(r#"data-payout-action="show-recovery-key""#));
+        assert!(with_pw.contains(r#"data-username="alice""#));
+
+        let extension = payouts_page(&[], None, None, None, None, true, None).into_string();
+        assert!(!extension.contains("showRecoveryKeyButton"));
+        assert!(extension.contains("Download recovery file"));
     }
 }

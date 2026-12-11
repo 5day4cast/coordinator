@@ -585,4 +585,54 @@ test.describe("Username/Password Authentication", () => {
     await expect(page.locator("#registerUsername")).toBeVisible();
     await expect(page.locator("#registerExtension")).not.toBeVisible();
   });
+
+  test("logged-in password account can show its recovery key after re-entering password; wrong password shows nothing and closing clears it", async ({
+    page,
+  }) => {
+    const username = uniqueUsername();
+    const password = "testPassword123!";
+    const nsec = await registerWithUsername(page, username, password);
+    expect(nsec).toMatch(/^nsec1/);
+
+    await page.locator("#payoutsNavClick").click();
+    await expect(page.locator("#payouts")).toBeVisible({ timeout: 10000 });
+    await expect(page.locator("#showRecoveryKeyButton")).toBeVisible();
+
+    const leakedRequests: string[] = [];
+    page.on("request", (req) => {
+      const body = req.postData() || "";
+      if (body.includes(password) || body.includes(nsec) || req.url().includes(nsec)) {
+        leakedRequests.push(req.url());
+      }
+    });
+
+    await page.locator("#showRecoveryKeyButton").click();
+    await expect(page.locator("#showRecoveryKeyModal")).toHaveClass(/is-active/);
+
+    // Wrong password reveals nothing.
+    await page.locator("#showRecoveryKeyPassword").fill("WrongPassword99!");
+    await page.locator("#showRecoveryKeySubmit").click();
+    await expect(page.locator("#showRecoveryKeyError")).toContainText(/invalid password/i, {
+      timeout: 10000,
+    });
+    await expect(page.locator("#showRecoveryKeyStep2")).toBeHidden();
+    await expect(page.locator("#revealNsecDisplay")).toHaveValue("");
+
+    // Correct password unseals the exact nsec and populates all three save controls.
+    await page.locator("#showRecoveryKeyPassword").fill(password);
+    await page.locator("#showRecoveryKeySubmit").click();
+    await expect(page.locator("#showRecoveryKeyStep2")).toBeVisible({ timeout: 10000 });
+    await expect(page.locator("#revealNsecDisplay")).toHaveValue(nsec);
+    await expect(page.locator("#revealManagerUsername")).toHaveValue(`${username} recovery key`);
+    await expect(page.locator("#revealManagerPassword")).toHaveValue(nsec);
+    await expect(page.locator("#showRecoveryKeyPassword")).toHaveValue("");
+
+    // Closing clears every field.
+    await page.locator("#doneShowRecoveryKey").click();
+    await expect(page.locator("#showRecoveryKeyModal")).not.toHaveClass(/is-active/);
+    await expect(page.locator("#revealNsecDisplay")).toHaveValue("");
+    await expect(page.locator("#revealManagerPassword")).toHaveValue("");
+    await expect(page.locator("#showRecoveryKeyPassword")).toHaveValue("");
+    expect(leakedRequests).toEqual([]);
+  });
 });

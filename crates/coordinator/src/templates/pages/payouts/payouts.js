@@ -569,6 +569,9 @@ function setupPayoutModal() {
       case "recovery-file":
         downloadRecoveryFile();
         break;
+      case "show-recovery-key":
+        activeAuthManager?.openShowRecoveryKeyModal(button.dataset.username, button);
+        break;
     }
   });
 }
