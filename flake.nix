@@ -407,9 +407,9 @@
             Env = [ "COORDINATOR_LNURL_RELAY_PORT=8101" "TRANSPORT_MODE=vsock" ];
           };
         };
-        build-coordinator-eif = pkgs.writeShellScriptBin "build-coordinator-eif" ''
-          exec ${pkgs.bash}/bin/bash ${./scripts/build-coordinator-verifier-enclave-eif.sh} "$@"
-        '';
+        build-coordinator-eif = pkgs.writeShellScriptBin "build-coordinator-eif" (
+          builtins.readFile ./scripts/build-coordinator-verifier-enclave-eif.sh
+        );
 
         # Python environment with moto for AWS S3 mocking
         moto-env = pkgs.python3.withPackages (ps: with ps; [
@@ -1026,6 +1026,11 @@
         # Script: Start all services
         start-all = pkgs.writeShellScriptBin "start-all" ''
           set -e
+          if ! command -v run-keymeld >/dev/null 2>&1; then
+            echo "run-keymeld is not in this dev shell; enter the e2e shell with: nix develop .#e2e" >&2
+            exit 1
+          fi
+
           echo "Starting all development services..."
           echo ""
 
@@ -1078,9 +1083,13 @@
         '';
 
         # ============================================
-        # Development Shell
+        # Development Shells
         # ============================================
-        devShell = pkgs.mkShell {
+        # Keep the default shell free of workspace Crane packages so editing
+        # Rust/JS/HTML sources in a dirty tree never triggers release rebuilds
+        # of the enclave binaries. Use `nix develop .#e2e` when running the
+        # local simulated Keymeld enclave stack (`start-all` / `run-keymeld`).
+        mkDevShell = { includeEnclaves ? false }: pkgs.mkShell {
           buildInputs = commonBuildInputs ++ [
             rustToolchain
 
@@ -1118,11 +1127,8 @@
             pkgs.awscli2
             pkgs.litestream
 
-            # Keymeld binaries for e2e testing
+            # Keymeld gateway + EIF helper
             keymeld-gateway
-            coordinator-verifier-enclave-simulation
-            coordinator-payout-witness
-            coordinator-lnurl-relay
             build-coordinator-eif
 
             # Helper scripts
@@ -1132,7 +1138,6 @@
             setup-lnd
             setup-channels
             stop-lnd
-            run-keymeld
             stop-keymeld
             run-moto
             stop-moto
@@ -1141,6 +1146,12 @@
             start-all
             stop-all
             clean-data
+          ] ++ pkgs.lib.optionals includeEnclaves [
+            # Workspace-built Keymeld binaries for local e2e enclave simulation
+            coordinator-verifier-enclave-simulation
+            coordinator-payout-witness
+            coordinator-lnurl-relay
+            run-keymeld
           ];
 
           nativeBuildInputs = commonNativeBuildInputs;
@@ -1152,19 +1163,24 @@
             export LOGS_DIR="$PWD/logs"
             mkdir -p "$DATA_DIR" "$LOGS_DIR"
 
-            # Clear nix eval cache to prevent SQLite conflicts
-            rm -rf ~/.cache/nix/eval-cache-* 2>/dev/null || true
+            # sccache prohibits CARGO_INCREMENTAL=1; disable incremental builds
+            # when a rustc wrapper is active so sccache can cache compilations.
+            if [ -n "''${RUSTC_WRAPPER:-}" ]; then
+              export CARGO_INCREMENTAL=0
+            elif [ -z "''${CARGO_INCREMENTAL+x}" ]; then
+              export CARGO_INCREMENTAL=1
+            fi
 
             # Playwright browser path from Nix
             export PLAYWRIGHT_BROWSERS_PATH="${pkgs.playwright-driver.browsers}"
             export PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1
 
             echo ""
-            echo "Coordinator Development Environment"
+            echo "Coordinator Development Environment${pkgs.lib.optionalString includeEnclaves " (e2e + simulated enclaves)"}"
             echo "===================================="
             echo ""
             echo "Quick start:"
-            echo "  just start    - Start all services (bitcoin, lnd, keymeld)"
+            echo "  just start    - Start all services (requires: nix develop .#e2e)"
             echo "  just stop     - Stop all services"
             echo "  just test     - Run tests"
             echo "  just build    - Build the project"
@@ -1173,7 +1189,7 @@
             echo "  start-regtest   - Start bitcoind in regtest mode"
             echo "  setup-lnd       - Start LND nodes"
             echo "  setup-channels  - Create channels between LND nodes"
-            echo "  run-keymeld     - Start keymeld gateway + enclaves"
+            echo "  run-keymeld     - Start keymeld gateway + enclaves (nix develop .#e2e)"
             echo "  mine-blocks N   - Mine N blocks"
             echo ""
             echo "Litestream (database backup):"
@@ -1190,8 +1206,11 @@
             echo ""
           '';
 
-          inherit (commonEnvs) SQLX_OFFLINE RUST_LOG CARGO_INCREMENTAL OPENSSL_NO_VENDOR;
+          inherit (commonEnvs) SQLX_OFFLINE RUST_LOG OPENSSL_NO_VENDOR;
         };
+
+        devShell = mkDevShell { includeEnclaves = false; };
+        e2eDevShell = mkDevShell { includeEnclaves = true; };
 
 
         # Docker image for k8s deployment
@@ -1302,7 +1321,10 @@
           inherit start-all stop-all clean-data;
         };
 
-        devShells.default = devShell;
+        devShells = {
+          default = devShell;
+          e2e = e2eDevShell;
+        };
 
         # For CI: expose checks
         checks = {

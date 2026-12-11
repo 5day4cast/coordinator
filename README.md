@@ -32,17 +32,20 @@ This exercises the coordinator's full funding, signing, and invoice flow without
 ### Development Setup
 
 ```bash
-# Enter nix development shell
+# Enter fast nix development shell (Rust, WASM, Node/Playwright, Bitcoin/LND)
 nix develop
 
-# Start all local services (bitcoin, lnd, moto, keymeld)
+# Or enter the e2e shell with workspace-built simulated Keymeld enclaves
+nix develop .#e2e
+
+# Start all local services (bitcoin, lnd, moto, keymeld; requires .#e2e)
 start-all
 
 # Or start individual services
 start-regtest      # Bitcoin regtest
 setup-lnd          # LND nodes
 setup-channels     # Open channels
-run-keymeld        # Moto KMS + simulated Keymeld enclaves + gateway
+run-keymeld        # Moto KMS + simulated Keymeld enclaves + gateway (nix develop .#e2e)
 
 # Run the coordinator
 just admin-token
@@ -72,14 +75,14 @@ cargo run --bin coordinator -- --config ./config/local.toml
 ### Services
 | Command | Description |
 |---------|-------------|
-| `start-all` | Start bitcoin, lnd, and keymeld |
+| `start-all` | Start bitcoin, lnd, and keymeld (requires `nix develop .#e2e`) |
 | `stop-all` | Stop all services |
 | `start-regtest` | Start bitcoind regtest |
 | `stop-regtest` | Stop bitcoind |
 | `setup-lnd` | Start LND nodes |
 | `setup-channels` | Open channels between LND nodes |
 | `stop-lnd` | Stop LND nodes |
-| `run-keymeld` | Start keymeld gateway + enclaves |
+| `run-keymeld` | Start keymeld gateway + enclaves (requires `nix develop .#e2e`) |
 | `stop-keymeld` | Stop keymeld |
 | `mine-blocks N` | Mine N blocks |
 
