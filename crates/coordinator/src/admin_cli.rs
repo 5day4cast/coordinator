@@ -232,7 +232,7 @@ pub struct CreateArgs {
     /// How picks score: `showdown` (DFS Showdown on calibrated lines, 10.0–15.0 pts with 2×
     /// Captain), `lines` (calibrated Par band, 10 pts a right pick), or `fixed` (exact Par 20,
     /// Over or Under 10).
-    #[arg(long, default_value = "lines", value_parser = parse_scoring_rules)]
+    #[arg(long, default_value = "showdown", value_parser = parse_scoring_rules)]
     pub scoring_rules: ScoringRules,
     /// Make a single competition with a fixed seat count (--max-entries) instead. By default
     /// a competition queues entries without a seat count and splits them into pools when

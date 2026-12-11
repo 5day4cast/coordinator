@@ -371,17 +371,17 @@ pub(super) async fn register_entry(
         config.window_shape(),
         config.values_per_entry(),
     );
-    let is_showdown = client
-        .get_competition(competition_id)
-        .await
-        .ok()
-        .and_then(|c| {
-            c.event_submission
-                .get("scoring_rules")
-                .and_then(serde_json::Value::as_str)
-                .map(|rules| rules == "showdown")
-        })
-        .unwrap_or(false);
+    let is_showdown = match consent.and_then(|c| c.is_showdown) {
+        Some(showdown) => showdown,
+        None => client
+            .get_competition(competition_id)
+            .await
+            .context("Failed to read competition scoring rules before submitting entry")?
+            .event_submission
+            .get("scoring_rules")
+            .and_then(serde_json::Value::as_str)
+            .is_some_and(|rules| rules == "showdown"),
+    };
     let captain = if is_showdown {
         pick_captain(&expected_observations, config.seed, user_index)
     } else {
@@ -751,6 +751,33 @@ mod tests {
         assert_eq!(
             held_payment_budget("not an invoice", at(0)),
             Duration::from_secs(HELD_PAYMENT_DEFAULT_SECS) + grace
+        );
+    }
+
+    #[test]
+    fn pick_captain_selects_valid_picked_metric_and_varies_across_users() {
+        let stations = vec!["KDEN".to_string(), "KJFK".to_string(), "KORD".to_string()];
+        let mut captains = std::collections::BTreeSet::new();
+        for user_index in 0..20 {
+            let picks =
+                generate_predictions(&stations, Some(42), user_index, WindowShape::FullDay, 9);
+            let captain = pick_captain(&picks, Some(42), user_index)
+                .expect("every non-empty Showdown card must get a Captain");
+            let matches = picks.iter().any(|choice| {
+                choice.stations == captain.target
+                    && match captain.metric.as_str() {
+                        "temp_high" => choice.temp_high.is_some(),
+                        "temp_low" => choice.temp_low.is_some(),
+                        "wind_speed" => choice.wind_speed.is_some(),
+                        _ => false,
+                    }
+            });
+            assert!(matches, "captain {captain:?} not in picks");
+            captains.insert((captain.target, captain.metric));
+        }
+        assert!(
+            captains.len() > 1,
+            "simulated players should spread captains across picks"
         );
     }
 }

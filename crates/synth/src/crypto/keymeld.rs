@@ -1,6 +1,7 @@
 use anyhow::{ensure, Context, Result};
 use coordinator_core::{
     keymeld::{
+        oracle_statement::ScoringRules,
         prepare_payout_registration, prepare_registration,
         queued::{deposit_scope, EntryConsent},
         PayoutPolicy, PreparedRegistration,
@@ -16,6 +17,8 @@ pub struct Consent {
     pub entry_id: Uuid,
     /// The entry waits in a queued competition until its pool forms.
     pub queued: bool,
+    /// When the verified policy carries queued observation terms, whether they score as Showdown.
+    pub is_showdown: Option<bool>,
 }
 
 /// A ticket's sealed Keymeld registration, and what its policy consents to.
@@ -67,6 +70,7 @@ pub async fn prepare_for_ticket(
             consent: Consent {
                 entry_id: choice.entry_id,
                 queued: false,
+                is_showdown: None,
             },
         })
     }
@@ -122,6 +126,7 @@ pub fn check_ticket_policy(
         return Ok(Consent {
             entry_id: choice.entry_id,
             queued: false,
+            is_showdown: None,
         });
     };
     ensure!(
@@ -141,6 +146,7 @@ pub fn check_ticket_policy(
     Ok(Consent {
         entry_id: ticket_id,
         queued: true,
+        is_showdown: Some(entry.terms.observation.scoring_rules == ScoringRules::Showdown),
     })
 }
 
@@ -321,7 +327,8 @@ mod tests {
             fixture.check().unwrap(),
             Consent {
                 entry_id: fixture.ticket,
-                queued: true
+                queued: true,
+                is_showdown: Some(false),
             }
         );
     }
@@ -375,5 +382,17 @@ mod tests {
         let mut other_user = Fixture::new();
         other_user.assignment.user_id = Uuid::now_v7();
         assert!(other_user.check().is_err());
+    }
+
+    #[test]
+    fn showdown_queued_policy_is_verified_and_flagged() {
+        let mut fixture = Fixture::new();
+        fixture.entry.terms.observation.scoring_rules = ScoringRules::Showdown;
+        let (session, digest) = deposit_scope(&fixture.entry.terms).unwrap();
+        fixture.assignment.session_id = session.uuid().to_string();
+        fixture.assignment.manifest_hash = digest.to_vec();
+        let consent = fixture.check().unwrap();
+        assert!(consent.queued);
+        assert_eq!(consent.is_showdown, Some(true));
     }
 }

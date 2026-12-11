@@ -125,7 +125,7 @@ pub fn discovery(
                                     p.note { "Fixed-size terms apply when pool formation is unchecked." }
                                     div.form-grid {
                                         label { "Fixed-size seats" input type="number" name="total_allowed_entries" value="3" min="2" required; }
-                                        label { "Scoring" select name="scoring_rules" { option value="lines" selected { "Lines" } option value="showdown" { "Showdown (10–15 pts + 2× Captain)" } option value="fixed" { "Fixed" } } }
+                                        label { "Scoring" select name="scoring_rules" { option value="showdown" selected { "Showdown (10–15 pts + 2× Captain)" } option value="lines" { "Lines" } option value="fixed" { "Fixed" } } }
                                         label { "Blocks between settlement stages" input type="number" name="relative_locktime_block_delta" value=(block_delta) min="1" required; }
                                     }
                                 }

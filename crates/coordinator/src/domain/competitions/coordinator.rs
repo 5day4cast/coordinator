@@ -3657,10 +3657,10 @@ impl Coordinator {
     ) -> Result<Competition, Error> {
         self.require_new_money_allowed()?;
         self.require_winning_places_allowed(create_event.number_of_places_win)?;
-        // New competitions score against the oracle's lines unless they ask for showdown or fixed rules.
+        // New competitions use Showdown scoring unless they ask for lines or fixed rules.
         create_event
             .scoring_rules
-            .get_or_insert(crate::infra::oracle::ScoringRules::Lines);
+            .get_or_insert(crate::infra::oracle::ScoringRules::Showdown);
         // New competitions bind splits to their outcome and carry anchors unless they ask
         // otherwise. The options are fixed now, so the contract is built with them later.
         create_event

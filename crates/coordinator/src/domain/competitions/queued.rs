@@ -191,7 +191,7 @@ pub struct CreateQueuedCompetition {
     /// 20. One if unset.
     #[serde(default = "one_place")]
     pub number_of_places_win: usize,
-    /// Scoring rules for every pool (`lines` by default; `showdown` also supported).
+    /// Scoring rules for every pool (`showdown` by default; `lines` also supported).
     #[serde(default)]
     pub scoring_rules: Option<ScoringRules>,
 }
@@ -245,7 +245,7 @@ impl CreateQueuedCompetition {
     /// oracle's public list, and as many entries as its largest pool can hold. It never gets
     /// entries; it freezes the lines every pool copies.
     pub fn reference_event(&self) -> Result<CreateEvent, String> {
-        let scoring_rules = self.scoring_rules.unwrap_or(ScoringRules::Lines);
+        let scoring_rules = self.scoring_rules.unwrap_or(ScoringRules::Showdown);
         if !scoring_rules.uses_lines() {
             return Err("queued competitions require showdown or lines scoring rules".into());
         }
