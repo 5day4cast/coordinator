@@ -131,6 +131,10 @@ impl Session {
         self.network
     }
 
+    pub fn pubkey(&self) -> PublicKey {
+        self.identity.pubkey()
+    }
+
     /// Change the network, before [`Session::load`]: entry keys are derived for it, and records
     /// for another network are refused.
     pub fn set_network(&mut self, network: Network) {
@@ -181,13 +185,16 @@ impl Session {
 
     /// Relays named by the recovery files.
     pub fn kit_relays(&self) -> Vec<String> {
-        let mut relays: Vec<String> = self
-            .kits
-            .iter()
-            .flat_map(|kit| kit.relays.clone())
-            .collect();
-        relays.sort();
-        relays.dedup();
+        let mut seen = std::collections::HashSet::new();
+        let mut relays = Vec::new();
+        for kit in &self.kits {
+            for raw in kit.relays.iter().chain(kit.player_relays.iter()) {
+                let url = crate::nip65::normalize_relay_url(raw);
+                if !url.is_empty() && seen.insert(url.clone()) {
+                    relays.push(url);
+                }
+            }
+        }
         relays
     }
 

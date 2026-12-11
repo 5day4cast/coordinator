@@ -214,6 +214,13 @@ fn recover_body() -> Markup {
             div id="recover-warnings" {}
             div id="recover-entries" {}
         }
+        section class="panel" id="recover-relay-report-section" hidden aria-labelledby="relay-report-heading" {
+            h2 id="relay-report-heading" { "Relays tried" }
+            p class="hint" {
+                "Discovery order: built-in relays, relays in your recovery file, your NIP-65 relay list (kind 10002), then relays you typed."
+            }
+            div id="recover-relay-report" class="status" aria-live="polite" {}
+        }
         section class="panel" id="recover-mirror-section" aria-labelledby="mirror-heading" {
             details id="recover-mirror-details" {
                 summary id="mirror-heading" { "Copy my records to another relay" }

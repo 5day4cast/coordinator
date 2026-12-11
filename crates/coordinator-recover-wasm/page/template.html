@@ -124,6 +124,14 @@
         <div id="recover-entries"></div>
       </section>
 
+      <section class="panel" id="recover-relay-report-section" hidden aria-labelledby="relay-report-heading">
+        <h2 id="relay-report-heading">Relays tried</h2>
+        <p class="hint">
+          Discovery order: built-in relays, relays in your recovery file, your NIP-65 relay list (kind 10002), then relays you typed.
+        </p>
+        <div id="recover-relay-report" class="status" aria-live="polite"></div>
+      </section>
+
       <section class="panel" id="recover-mirror-section" aria-labelledby="mirror-heading">
         <details id="recover-mirror-details">
           <summary id="mirror-heading">Copy my records to another relay</summary>

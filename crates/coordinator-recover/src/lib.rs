@@ -29,6 +29,7 @@ pub mod fees;
 mod identity;
 pub mod inspect;
 mod keys;
+pub mod nip65;
 pub mod nostr_min;
 mod session;
 pub mod spec;

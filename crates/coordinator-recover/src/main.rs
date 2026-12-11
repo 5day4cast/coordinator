@@ -65,10 +65,14 @@ struct Cli {
     /// The recovery file downloaded from the account page.
     #[arg(long, global = true)]
     kit: Option<PathBuf>,
-    /// Relays to read records from, comma separated. They replace this build's default relays;
-    /// the recovery file's relays are read as well.
+    /// Extra relays to read records from, comma separated. Queried after built-in relays, the
+    /// recovery file's relays, and the player's NIP-65 relay list.
     #[arg(long, value_delimiter = ',', global = true)]
     relays: Vec<String>,
+    /// Index relays queried for the player's NIP-65 relay list (kind 10002), comma separated.
+    /// Defaults to well-known public index relays; pass an empty value to skip NIP-65 lookup.
+    #[arg(long, value_delimiter = ',', global = true)]
+    index_relays: Option<Vec<String>>,
     /// The coordinator's recovery pubkey (hex or npub). By default the recovery file's, or the
     /// one this build has for the network.
     #[arg(long, global = true)]
@@ -276,7 +280,7 @@ async fn run(cli: Cli) -> Result<(), String> {
         });
     }
 
-    let source_override = match &cli.command {
+    let user_relays = match &cli.command {
         Command::Mirror { to, from } => {
             if !from.is_empty() {
                 from.clone()
@@ -288,16 +292,50 @@ async fn run(cli: Cli) -> Result<(), String> {
         }
         _ => cli.relays.clone(),
     };
-    let mut relays: Vec<String> = if source_override.is_empty() {
-        built_in.relays.clone()
-    } else {
-        source_override
+    let index_relays: Vec<String> = match &cli.index_relays {
+        Some(list) => list
+            .iter()
+            .map(|s| s.trim().to_owned())
+            .filter(|s| !s.is_empty())
+            .collect(),
+        None => coordinator_recover::nip65::DEFAULT_INDEX_RELAYS
+            .iter()
+            .map(|s| (*s).to_owned())
+            .collect(),
     };
-    relays.extend(session.kit_relays());
-    relays.sort();
-    relays.dedup();
+    let (nip65, nip65_reports) =
+        native::relays::discover_nip65_relays(&session.pubkey(), &index_relays, false).await;
+    if nip65.found_list {
+        eprintln!(
+            "NIP-65 relay list found ({} relay(s)): {}",
+            nip65.relays.len(),
+            if nip65.relays.is_empty() {
+                "(none)".to_owned()
+            } else {
+                nip65.relays.join(", ")
+            }
+        );
+    } else if !index_relays.is_empty() {
+        let failed = nip65_reports.iter().filter(|r| r.error.is_some()).count();
+        eprintln!(
+            "Checked {} index relay(s) for NIP-65 relay list (none found; {} failed)",
+            index_relays.len(),
+            failed
+        );
+    }
 
-    eprintln!("Reading records from {} relays", relays.len());
+    let discovered = coordinator_recover::nip65::merge_relays_in_order(
+        &built_in.relays,
+        &session.kit_relays(),
+        &nip65.relays,
+        &user_relays,
+    );
+    let relays: Vec<String> = discovered.iter().map(|r| r.url.clone()).collect();
+
+    eprintln!("Reading records from {} relay(s):", discovered.len());
+    for d in &discovered {
+        eprintln!("  {} ({:?})", d.url, d.source);
+    }
     for warning in native::find_player(&mut session, &relays, &candidates).await? {
         eprintln!("Note: {warning}");
     }

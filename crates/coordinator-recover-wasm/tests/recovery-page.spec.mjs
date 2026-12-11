@@ -1131,6 +1131,116 @@ try {
   await anchoredPage.close();
   console.log('OK: file:// anchored outcome transaction CPFP fee-bump + package broadcast verified');
 
+  // Step 6c: FCAST-23 NIP-65 relay discovery with nsec alone when records live ONLY on the
+  // player's own relay (built-in relays return 0 events; index relay serves kind 10002).
+  const nip65Page = await context.newPage();
+  const nip65Errors = [];
+  const queriedRelayUrls = [];
+  nip65Page.on('pageerror', (err) => nip65Errors.push(String(err)));
+
+  const validNip65Event = signNostrEvent(bundle.player_secret_hex, {
+    kind: 10002,
+    created_at: 1750000500,
+    tags: [['r', 'wss://player-own-relay.example']],
+    content: '',
+  });
+  const forgedNip65Event = {
+    ...validNip65Event,
+    id: 'ff'.repeat(32),
+    created_at: 1750000900,
+    tags: [['r', 'wss://evil-forged.example']],
+    sig: '00'.repeat(64),
+  };
+
+  await nip65Page.routeWebSocket(/wss:\/\/.*/, (ws) => {
+    const relayUrl = ws.url().replace(/\/+$/, '');
+    queriedRelayUrls.push(relayUrl);
+    ws.onMessage((raw) => {
+      let msg;
+      try { msg = JSON.parse(String(raw)); } catch (_) { return; }
+      if (!Array.isArray(msg) || msg[0] !== 'REQ') return;
+      const subId = msg[1];
+      const filters = msg.slice(2);
+      if (relayUrl === 'wss://purplepag.es') {
+        for (const ev of [forgedNip65Event, validNip65Event]) {
+          if (filters.some((f) => f.kinds && f.kinds.includes(10002))) {
+            ws.send(JSON.stringify(['EVENT', subId, ev]));
+          }
+        }
+        ws.send(JSON.stringify(['EOSE', subId]));
+        return;
+      }
+      if (relayUrl === 'wss://player-own-relay.example') {
+        for (const ev of bundle.events) {
+          const matches = filters.some((f) => {
+            if (f.kinds && !f.kinds.includes(ev.kind)) return false;
+            if (f.authors && !f.authors.includes(ev.pubkey)) return false;
+            if (f['#b']) {
+              const bTag = ev.tags.find((t) => t[0] === 'b');
+              if (!bTag || !f['#b'].includes(bTag[1])) return false;
+            }
+            if (f['#c']) {
+              const cTag = ev.tags.find((t) => t[0] === 'c');
+              if (!cTag || !f['#c'].includes(cTag[1])) return false;
+            }
+            return true;
+          });
+          if (matches) ws.send(JSON.stringify(['EVENT', subId, ev]));
+        }
+        ws.send(JSON.stringify(['EOSE', subId]));
+        return;
+      }
+      // Every built-in relay returns ZERO recovery records!
+      ws.send(JSON.stringify(['EOSE', subId]));
+    });
+  });
+
+  await nip65Page.route(/^https:\/\/.*/, async (route) => {
+    const url = route.request().url();
+    if (url.startsWith('https://mutinynet.com/api')) {
+      const apiPath = url.slice('https://mutinynet.com/api'.length);
+      if (apiPath === '/blocks/tip/hash') return route.fulfill({ status: 200, contentType: 'text/plain', body: '00'.repeat(32) });
+      if (apiPath === `/block/${'00'.repeat(32)}`) return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ height: 1000, mediantime: 1899990000 }) });
+      if (apiPath.startsWith('/block-height/')) return route.fulfill({ status: 200, contentType: 'text/plain', body: '11'.repeat(32) });
+      if (apiPath === `/block/${'11'.repeat(32)}`) return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ height: 856, mediantime: 1899985680 }) });
+      const statusMatch = apiPath.match(/^\/tx\/([0-9a-f]{64})\/status$/);
+      if (statusMatch && knownFundingTxids.has(statusMatch[1])) {
+        return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ confirmed: true, block_height: 900 }) });
+      }
+      if (/^\/tx\/([0-9a-f]{64})\/outspend\/(\d+)$/.test(apiPath)) {
+        return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ spent: false }) });
+      }
+    }
+    return route.fulfill({ status: 404, body: 'not mocked' });
+  });
+
+  await nip65Page.goto(fileUrl, { waitUntil: 'load' });
+  await nip65Page.fill('#recover-nsec', bundle.player_secret_hex);
+  await nip65Page.locator('details.settings summary').click();
+  await nip65Page.fill('#recover-coordinator', bundle.coordinator_pubkey);
+  // Note: NO recovery file and NO typed relays — only nsec!
+  await nip65Page.click('#recover-start');
+  await nip65Page.waitForSelector('.entry-card', { timeout: 15000 });
+  assert.equal(await nip65Page.locator('.entry-card').count(), 1 + bundle.won_entries.length);
+
+  assert.equal(await nip65Page.locator('#recover-relay-report-section').isVisible(), true);
+  const relayReportText = await nip65Page.textContent('#recover-relay-report');
+  assert.ok(
+    relayReportText.includes('wss://player-own-relay.example (NIP-65):'),
+    `relay report must list NIP-65 relay, got: ${relayReportText}`,
+  );
+  assert.ok(
+    relayReportText.includes('wss://5day4cast.com/relay (built-in): 0 events'),
+    `relay report must show built-in relay returned 0 events, got: ${relayReportText}`,
+  );
+  assert.ok(
+    !queriedRelayUrls.includes('wss://evil-forged.example'),
+    'forged NIP-65 event must be rejected',
+  );
+  assert.deepEqual(nip65Errors, [], `unexpected NIP-65 page errors: ${nip65Errors.join('; ')}`);
+  await nip65Page.close();
+  console.log('OK: file:// NIP-65 relay discovery with nsec alone verified');
+
   // Step 7: Hosted-origin sign-in with a NIP-07 Nostr extension (`window.nostr.nip44.decrypt`)
   // and hosted Google Drive backup fetch (`Load backup from Google Drive`).
   let hostedPort = 0;

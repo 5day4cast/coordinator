@@ -20,32 +20,91 @@ pub const DEFAULT_RELAYS: [&str; 4] = [
 
 const RELAY_TIMEOUT: Duration = Duration::from_secs(20);
 
-/// Every event matching `filters` on any of `relays`, without duplicates, and the relays that
-/// failed. Signatures are not checked here; the caller checks what it uses.
-pub async fn fetch(relays: &[String], filters: &[Value]) -> (Vec<Event>, Vec<String>) {
+/// Per-relay summary returned by [`fetch_detailed`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct RelayQueryReport {
+    pub relay: String,
+    pub events_found: usize,
+    pub error: Option<String>,
+}
+
+/// Every event matching `filters` on any of `relays`, without duplicates, and per-relay outcomes.
+/// Signatures are not checked here; the caller checks what it uses.
+pub async fn fetch_detailed(
+    relays: &[String],
+    filters: &[Value],
+) -> (Vec<Event>, Vec<RelayQueryReport>) {
     let results = join_all(relays.iter().map(|relay| async move {
         let fetched = tokio::time::timeout(RELAY_TIMEOUT, fetch_one(relay, filters)).await;
         match fetched {
-            Ok(result) => result.map_err(|e| format!("{relay}: {e}")),
-            Err(_) => Err(format!("{relay}: timed out")),
+            Ok(Ok(found)) => (relay.clone(), Ok(found)),
+            Ok(Err(e)) => (relay.clone(), Err(e)),
+            Err(_) => (relay.clone(), Err("timed out".into())),
         }
     }))
     .await;
     let mut events: Vec<Event> = Vec::new();
-    let mut failures = Vec::new();
-    for result in results {
+    let mut reports = Vec::with_capacity(results.len());
+    for (relay, result) in results {
         match result {
             Ok(found) => {
+                let events_found = found.len();
                 for event in found {
-                    if !events.iter().any(|known| known.id == event.id) {
+                    if !events
+                        .iter()
+                        .any(|known| known.id == event.id && known.sig == event.sig)
+                    {
                         events.push(event);
                     }
                 }
+                reports.push(RelayQueryReport {
+                    relay,
+                    events_found,
+                    error: None,
+                });
             }
-            Err(e) => failures.push(e),
+            Err(e) => reports.push(RelayQueryReport {
+                relay,
+                events_found: 0,
+                error: Some(e),
+            }),
         }
     }
+    (events, reports)
+}
+
+/// Every event matching `filters` on any of `relays`, without duplicates, and the relays that
+/// failed. Signatures are not checked here; the caller checks what it uses.
+pub async fn fetch(relays: &[String], filters: &[Value]) -> (Vec<Event>, Vec<String>) {
+    let (events, reports) = fetch_detailed(relays, filters).await;
+    let failures = reports
+        .into_iter()
+        .filter_map(|r| r.error.map(|e| format!("{}: {e}", r.relay)))
+        .collect();
     (events, failures)
+}
+
+/// Discover a player's NIP-65 relays (kind `10002`) from `index_relays`, verifying event
+/// signatures and author before trusting any returned URL.
+pub async fn discover_nip65_relays(
+    author: &crate::nostr_min::PublicKey,
+    index_relays: &[String],
+    allow_loopback_ws: bool,
+) -> (crate::nip65::Nip65Result, Vec<RelayQueryReport>) {
+    if index_relays.is_empty() {
+        return (
+            crate::nip65::Nip65Result {
+                relays: Vec::new(),
+                found_list: false,
+                created_at: None,
+            },
+            Vec::new(),
+        );
+    }
+    let filter = crate::nip65::relay_list_filter(author);
+    let (events, reports) = fetch_detailed(index_relays, &[filter]).await;
+    let parsed = crate::nip65::extract_relays_with_policy(&events, author, allow_loopback_ws);
+    (parsed, reports)
 }
 
 async fn fetch_one(relay: &str, filters: &[Value]) -> Result<Vec<Event>, String> {
@@ -316,6 +375,22 @@ mod tests {
                                         .iter()
                                         .filter(|ev| {
                                             filters.iter().any(|f| {
+                                                if let Some(kinds) = f["kinds"].as_array() {
+                                                    if !kinds.iter().any(|k| {
+                                                        k.as_u64() == Some(u64::from(ev.kind))
+                                                    }) {
+                                                        return false;
+                                                    }
+                                                }
+                                                if let Some(authors) = f["authors"].as_array() {
+                                                    let pk = ev.pubkey.to_hex();
+                                                    if !authors
+                                                        .iter()
+                                                        .any(|a| a.as_str() == Some(pk.as_str()))
+                                                    {
+                                                        return false;
+                                                    }
+                                                }
                                                 if let Some(bs) = f["#b"].as_array() {
                                                     let b = spec::tag(ev, "b");
                                                     if !bs.iter().any(|v| v.as_str() == b) {
@@ -399,6 +474,105 @@ mod tests {
             session.add_events(comp_events);
             session.load().unwrap();
         }
+        assert!(session.entries().count() >= 1);
+        assert!(session.warnings.is_empty(), "{:?}", session.warnings);
+    }
+
+    #[tokio::test]
+    async fn recovers_with_nsec_alone_via_nip65_when_records_exist_only_on_players_own_relay() {
+        use bitcoin::hashes::{sha256, Hash};
+        use bitcoin::key::{Keypair, Secp256k1};
+        use bitcoin::secp256k1::Message;
+
+        let kit_json = include_str!("../../tests/fixtures/v2/kit.json");
+        let kit = crate::spec::Kit::parse(kit_json).unwrap();
+        let events = crate::session::kit_mirror_events(&kit).unwrap();
+
+        let bundle: serde_json::Value =
+            serde_json::from_str(include_str!("../../tests/fixtures/v1/events.json")).unwrap();
+        let secret_hex = bundle["player_secret_hex"].as_str().unwrap();
+        let identity = crate::Identity::from_nsec(secret_hex).unwrap();
+        let player_pk = identity.pubkey();
+
+        // 1. Built-in relay has ZERO records for the player.
+        let (built_in_relay, _built_in_store) = spawn_mock_relay(None).await;
+        // 2. Player's own relay holds ALL recovery records.
+        let (own_relay, _own_store) = spawn_mock_relay(None).await;
+        let pub_reports = publish(std::slice::from_ref(&own_relay), &events).await;
+        assert_eq!(pub_reports[0].accepted, events.len());
+
+        // 3. Index relay holds the player's signed NIP-65 kind 10002 list pointing to `own_relay`,
+        //    plus a forged kind 10002 event pointing to a bogus relay.
+        let (index_relay, index_store) = spawn_mock_relay(None).await;
+        let sk_bytes = hex::decode(secret_hex).unwrap();
+        let secp = Secp256k1::new();
+        let kp = Keypair::from_seckey_slice(&secp, &sk_bytes).unwrap();
+        let tags = vec![vec!["r".to_string(), own_relay.clone()]];
+        let created_at = 1_750_000_500u64;
+        let preimage = serde_json::to_string(&json!([
+            0,
+            player_pk.to_hex(),
+            created_at,
+            crate::nip65::KIND_RELAY_LIST,
+            tags,
+            ""
+        ]))
+        .unwrap();
+        let digest = sha256::Hash::hash(preimage.as_bytes());
+        let sig = secp.sign_schnorr_no_aux_rand(&Message::from_digest(digest.to_byte_array()), &kp);
+        let valid_nip65 = Event {
+            id: hex::encode(digest.to_byte_array()),
+            pubkey: player_pk,
+            created_at,
+            kind: crate::nip65::KIND_RELAY_LIST,
+            tags,
+            content: String::new(),
+            sig: hex::encode(sig.serialize()),
+        };
+        let mut forged_nip65 = valid_nip65.clone();
+        forged_nip65.id = "ff".repeat(32);
+        forged_nip65.created_at += 100;
+        forged_nip65.tags = vec![vec!["r".into(), "ws://127.0.0.1:1".into()]];
+        forged_nip65.sig = "00".repeat(64);
+        {
+            let mut guard = index_store.lock().unwrap();
+            guard.push(forged_nip65);
+            guard.push(valid_nip65);
+        }
+
+        // 4. Discover relays in FCAST-23 order using ONLY the player's nsec + built-in + index relays.
+        let (nip65, idx_reports) =
+            discover_nip65_relays(&player_pk, std::slice::from_ref(&index_relay), true).await;
+        assert!(nip65.found_list);
+        assert_eq!(nip65.relays, vec![own_relay.clone()]);
+        assert_eq!(idx_reports.len(), 1);
+        assert!(idx_reports[0].error.is_none());
+
+        let ordered = crate::nip65::merge_relays_in_order(
+            std::slice::from_ref(&built_in_relay),
+            &[],
+            &nip65.relays,
+            &[],
+        );
+        assert_eq!(ordered[0].url, built_in_relay);
+        assert_eq!(ordered[1].url, own_relay);
+        assert_eq!(ordered[1].source, crate::nip65::RelaySource::Nip65);
+        let relay_urls: Vec<String> = ordered.into_iter().map(|r| r.url).collect();
+
+        let mut session = crate::Session::new(identity, bitcoin::Network::Signet);
+        let coord = kit.coordinator().unwrap();
+        let warnings = crate::native::find_player(
+            &mut session,
+            &relay_urls,
+            &[(coord, Some(bitcoin::Network::Signet))],
+        )
+        .await
+        .unwrap();
+        assert!(warnings.is_empty(), "{warnings:?}");
+        let load_warnings = crate::native::load(&mut session, &relay_urls)
+            .await
+            .unwrap();
+        assert!(load_warnings.is_empty(), "{load_warnings:?}");
         assert!(session.entries().count() >= 1);
         assert!(session.warnings.is_empty(), "{:?}", session.warnings);
     }
