@@ -46,14 +46,33 @@ async function satchelName(signer) {
   }
 }
 
+// The current page URL, passed to Satchel so it can offer a "Return to ..." link back here.
+function satchelReturnUrl() {
+  const href = window.location?.href || "";
+  return /^https?:\/\//i.test(href) ? href : "";
+}
+
+function satchelHrefWithReturnTo(href, returnTo) {
+  if (!href || !returnTo) return href;
+  try {
+    const url = new URL(href);
+    url.searchParams.set("return_to", returnTo);
+    return url.toString();
+  } catch {
+    return href;
+  }
+}
+
 // A top-level form POST of the signed event to Satchel's handoff, into its tab.
-function postHandoff(origin, signedEvent, next, target = SATCHEL_TAB) {
+function postHandoff(origin, signedEvent, next, target = SATCHEL_TAB, returnTo = satchelReturnUrl()) {
   const form = document.createElement("form");
   form.method = "post";
   form.action = `${origin}/auth/nostr/handoff`;
   form.target = target;
   form.hidden = true;
-  for (const [name, value] of [["event", signedEvent], ["next", next]]) {
+  const fields = [["event", signedEvent], ["next", next]];
+  if (returnTo) fields.push(["return_to", returnTo]);
+  for (const [name, value] of fields) {
     const input = document.createElement("input");
     input.type = "hidden";
     input.name = name;
@@ -74,10 +93,14 @@ async function handOffToSatchel(event) {
   if (!link || !origin || !next) return;
   const signup = link.dataset.signupSatchel !== undefined;
   const status = signup ? link.parentElement?.querySelector("[data-satchel-status]") : null;
+  const returnTo = satchelReturnUrl();
+  const fallbackHref = satchelHrefWithReturnTo(link.href, returnTo);
   if (!signer) {
     if (signup) {
       event.preventDefault();
       if (status) status.textContent = "Your signup session ended. Start signup again to connect this wallet.";
+    } else if (fallbackHref !== link.href) {
+      link.href = fallbackHref;
     }
     return;
   }
@@ -99,7 +122,7 @@ async function handOffToSatchel(event) {
     // Popup blocking must not leave a dead button. Same-tab navigation still
     // opens the checked invoice, and the entry can be resumed on return.
     window.fdcMark?.("satchel_handoff");
-    postHandoff(origin, signed, next, tab && !tab.closed ? SATCHEL_TAB : "_self");
+    postHandoff(origin, signed, next, tab && !tab.closed ? SATCHEL_TAB : "_self", returnTo);
   } catch (error) {
     window.fdcMark?.("satchel_fail");
     if (signup) {
@@ -109,8 +132,8 @@ async function handOffToSatchel(event) {
     }
     // The extension refused to sign, say: Satchel's own sign-in, then the same page.
     console.warn("Satchel sign-in failed; opening its sign-in page:", error);
-    if (tab && !tab.closed) tab.location.href = link.href;
-    else window.location.href = link.href;
+    if (tab && !tab.closed) tab.location.href = fallbackHref;
+    else window.location.href = fallbackHref;
   }
 }
 
