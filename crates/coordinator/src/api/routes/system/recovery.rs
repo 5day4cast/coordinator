@@ -11,15 +11,79 @@ use axum::{
     Json,
 };
 use log::error;
-use nostr::ToBech32;
-use std::sync::Arc;
+use nostr::{ToBech32, Url};
+use serde::{Deserialize, Serialize};
+use std::{future::Future, pin::Pin, sync::Arc, time::Duration};
 use time::OffsetDateTime;
 
 use crate::{
-    api::{extractors::NostrAuth, routes::ApiError},
-    domain::{self, recovery::kit_file_name},
+    api::{
+        extractors::{AuthedJson, NostrAuth},
+        routes::ApiError,
+    },
+    domain::{
+        self,
+        recovery::{
+            kit_file_name, publish_and_read_back, validate_player_relay_url, MAX_PLAYER_RELAYS,
+        },
+        PlayerRecoveryRelay,
+    },
     startup::AppState,
 };
+
+/// Timeout for a player-initiated relay test (`POST /api/v1/recovery/destinations/test`).
+const PLAYER_RELAY_TEST_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// Publishes one wallet record event to a player-chosen relay and reads it back.
+pub trait PlayerRelayTester: Send + Sync {
+    fn test_relay(
+        &self,
+        url: String,
+        event_id: String,
+        event_json: String,
+        own_hosts: Vec<String>,
+    ) -> Pin<Box<dyn Future<Output = Result<(), String>> + Send>>;
+}
+
+/// Production tester that resolves public addresses, checks SSRF rules, publishes via NIP-01
+/// `EVENT`, waits for `OK`, and reads the event back via `REQ`.
+pub struct LivePlayerRelayTester;
+
+impl PlayerRelayTester for LivePlayerRelayTester {
+    fn test_relay(
+        &self,
+        url: String,
+        event_id: String,
+        event_json: String,
+        own_hosts: Vec<String>,
+    ) -> Pin<Box<dyn Future<Output = Result<(), String>> + Send>> {
+        Box::pin(async move {
+            publish_and_read_back(
+                &url,
+                &event_id,
+                &event_json,
+                PLAYER_RELAY_TEST_TIMEOUT,
+                &own_hosts,
+            )
+            .await
+        })
+    }
+}
+
+fn own_hosts(state: &AppState) -> Vec<String> {
+    let mut hosts = Vec::new();
+    for raw in [&state.remote_url, &state.private_url, &state.oracle_url] {
+        if let Ok(url) = Url::parse(raw) {
+            if let Some(host) = url.host_str() {
+                let lower = host.trim_end_matches('.').to_ascii_lowercase();
+                if !lower.is_empty() && !hosts.contains(&lower) {
+                    hosts.push(lower);
+                }
+            }
+        }
+    }
+    hosts
+}
 
 /// The recovery key, network and relays, so a recovery tool can find the records. Not found
 /// while recovery records are off.
@@ -41,7 +105,7 @@ pub async fn get_recovery_kit(
     };
     let npub = pubkey.to_bech32().unwrap_or_else(|never| match never {});
     let user_pubkey = pubkey.to_hex();
-    let (user, events, summary) = tokio::join!(
+    let (user, events, summary, player_relays) = tokio::join!(
         state.users_info.login(npub.clone()),
         state
             .coordinator
@@ -51,12 +115,27 @@ pub async fn get_recovery_kit(
             .coordinator
             .competition_store
             .recovery_record_summary(&user_pubkey),
+        state
+            .coordinator
+            .competition_store
+            .player_recovery_relays(&user_pubkey),
     );
     let wallet_blob = user.ok().map(|user| user.encrypted_bitcoin_private_key);
     let events = events.map_err(domain::Error::from)?;
+    let player_relay_urls: Vec<String> = player_relays
+        .map_err(domain::Error::from)?
+        .into_iter()
+        .map(|r| r.url)
+        .collect();
     let now = OffsetDateTime::now_utc().unix_timestamp().max(0) as u64;
     let kit = recovery
-        .kit(&pubkey, wallet_blob.as_deref(), &events, now)
+        .kit_with_player_relays(
+            &pubkey,
+            wallet_blob.as_deref(),
+            &events,
+            &player_relay_urls,
+            now,
+        )
         .map_err(|e| {
             error!("Cannot build a recovery file: {e:#}");
             ApiError::Status(StatusCode::INTERNAL_SERVER_ERROR)
@@ -86,4 +165,174 @@ pub async fn get_recovery_kit(
         body,
     )
         .into_response())
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RecoveryDestinationsResponse {
+    pub max_relays: usize,
+    pub relays: Vec<PlayerRecoveryRelay>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PutRecoveryDestinationsRequest {
+    pub relays: Vec<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TestRecoveryDestinationRequest {
+    pub url: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TestRecoveryDestinationResponse {
+    pub url: String,
+    pub ok: bool,
+    pub last_accepted_at: Option<i64>,
+    pub last_error: Option<String>,
+}
+
+/// `GET /api/v1/recovery/destinations` — list the signed-in player's chosen recovery relays.
+pub async fn get_recovery_destinations(
+    NostrAuth { pubkey, .. }: NostrAuth,
+    State(state): State<Arc<AppState>>,
+) -> Result<Json<RecoveryDestinationsResponse>, ApiError> {
+    if state.recovery.is_none() {
+        return Err(ApiError::Status(StatusCode::NOT_FOUND));
+    }
+    let user_pubkey = pubkey.to_hex();
+    let relays = state
+        .coordinator
+        .competition_store
+        .player_recovery_relays(&user_pubkey)
+        .await
+        .map_err(domain::Error::from)?;
+    Ok(Json(RecoveryDestinationsResponse {
+        max_relays: MAX_PLAYER_RELAYS,
+        relays,
+    }))
+}
+
+/// `PUT /api/v1/recovery/destinations` — replace the signed-in player's chosen recovery relays.
+pub async fn put_recovery_destinations(
+    State(state): State<Arc<AppState>>,
+    AuthedJson {
+        auth: NostrAuth { pubkey, .. },
+        body,
+    }: AuthedJson<PutRecoveryDestinationsRequest>,
+) -> Result<Json<RecoveryDestinationsResponse>, ApiError> {
+    if state.recovery.is_none() {
+        return Err(ApiError::Status(StatusCode::NOT_FOUND));
+    }
+    let hosts = own_hosts(&state);
+    let mut normalized = Vec::new();
+    for raw in &body.relays {
+        let url = validate_player_relay_url(raw, &hosts).map_err(domain::Error::BadRequest)?;
+        if !normalized.contains(&url) {
+            normalized.push(url);
+        }
+    }
+    if normalized.len() > MAX_PLAYER_RELAYS {
+        return Err(ApiError::from(domain::Error::BadRequest(format!(
+            "You can add at most {MAX_PLAYER_RELAYS} recovery relays"
+        ))));
+    }
+    let user_pubkey = pubkey.to_hex();
+    let now = OffsetDateTime::now_utc().unix_timestamp();
+    let relays = state
+        .coordinator
+        .competition_store
+        .set_player_recovery_relays(user_pubkey, normalized, now)
+        .await
+        .map_err(domain::Error::from)?;
+    Ok(Json(RecoveryDestinationsResponse {
+        max_relays: MAX_PLAYER_RELAYS,
+        relays,
+    }))
+}
+
+/// `POST /api/v1/recovery/destinations/test` — publish the player's wallet record to one of their
+/// saved relays and read it back, recording the acceptance timestamp or refusal reason.
+pub async fn test_recovery_destination(
+    State(state): State<Arc<AppState>>,
+    AuthedJson {
+        auth: NostrAuth { pubkey, .. },
+        body,
+    }: AuthedJson<TestRecoveryDestinationRequest>,
+) -> Result<Json<TestRecoveryDestinationResponse>, ApiError> {
+    let Some(recovery) = &state.recovery else {
+        return Err(ApiError::Status(StatusCode::NOT_FOUND));
+    };
+    let hosts = own_hosts(&state);
+    let normalized =
+        validate_player_relay_url(&body.url, &hosts).map_err(domain::Error::BadRequest)?;
+    let user_pubkey = pubkey.to_hex();
+    let saved = state
+        .coordinator
+        .competition_store
+        .player_recovery_relays(&user_pubkey)
+        .await
+        .map_err(domain::Error::from)?;
+    let Some(existing) = saved.into_iter().find(|r| r.url == normalized) else {
+        return Err(ApiError::from(domain::Error::NotFound(
+            "relay is not in your recovery destinations".into(),
+        )));
+    };
+    let npub = pubkey.to_bech32().unwrap_or_else(|never| match never {});
+    let user = state
+        .users_info
+        .login(npub)
+        .await
+        .map_err(|_| domain::Error::BadRequest("Account wallet backup not found".into()))?;
+    let now = OffsetDateTime::now_utc().unix_timestamp();
+    let wallet_record = recovery.wallet_record(&user.encrypted_bitcoin_private_key);
+    let event = recovery
+        .wallet_event(&pubkey, &wallet_record, now)
+        .map_err(|e| {
+            error!("Cannot build wallet record for relay test: {e:#}");
+            ApiError::Status(StatusCode::INTERNAL_SERVER_ERROR)
+        })?;
+    let event_id = event.id.to_hex();
+    let event_json = serde_json::to_string(&event).map_err(domain::Error::from)?;
+
+    match state
+        .player_relay_tester
+        .test_relay(normalized.clone(), event_id, event_json, hosts)
+        .await
+    {
+        Ok(()) => {
+            state
+                .coordinator
+                .competition_store
+                .record_player_relay_result(user_pubkey, normalized.clone(), Some(now), None)
+                .await
+                .map_err(domain::Error::from)?;
+            Ok(Json(TestRecoveryDestinationResponse {
+                url: normalized,
+                ok: true,
+                last_accepted_at: Some(now),
+                last_error: None,
+            }))
+        }
+        Err(reason) => {
+            state
+                .coordinator
+                .competition_store
+                .record_player_relay_result(
+                    user_pubkey,
+                    normalized.clone(),
+                    None,
+                    Some(reason.clone()),
+                )
+                .await
+                .map_err(domain::Error::from)?;
+            Ok(Json(TestRecoveryDestinationResponse {
+                url: normalized,
+                ok: false,
+                last_accepted_at: existing.last_accepted_at,
+                last_error: Some(reason),
+            }))
+        }
+    }
 }

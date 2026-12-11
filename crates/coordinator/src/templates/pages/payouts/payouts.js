@@ -545,6 +545,273 @@ async function downloadRecoveryFile() {
   }
 }
 
+function recoveryClientAndBase() {
+  const apiBase =
+    payoutsInstance?.coordinator_url || document.body?.dataset?.apiBase || "";
+  const client =
+    payoutsInstance?.client ||
+    (session?.nostrClient?.isSignerReady?.()
+      ? new AuthorizedClient(session.nostrClient, apiBase)
+      : null);
+  return { apiBase, client };
+}
+
+function currentPlayerRecoveryRelayUrls() {
+  const list = document.getElementById("playerRecoveryRelaysList");
+  if (!list) return [];
+  return Array.from(list.querySelectorAll("li[data-relay-url]"))
+    .map((li) => li.dataset.relayUrl || "")
+    .filter(Boolean);
+}
+
+function setPlayerRelaysFeedback({ status = "", error = "" }) {
+  const statusEl = document.getElementById("playerRecoveryRelaysStatus");
+  const errorEl = document.getElementById("playerRecoveryRelaysError");
+  if (statusEl) {
+    statusEl.textContent = status;
+    statusEl.classList.toggle("is-hidden", !status);
+  }
+  if (errorEl) {
+    errorEl.textContent = error;
+  }
+}
+
+function formatRelayUnixTime(unixSecs) {
+  if (!Number.isFinite(unixSecs)) return "";
+  try {
+    return new Date(unixSecs * 1000).toISOString();
+  } catch (_) {
+    return String(unixSecs);
+  }
+}
+
+function renderPlayerRecoveryRelays(relays) {
+  const list = document.getElementById("playerRecoveryRelaysList");
+  if (!list) return;
+  list.textContent = "";
+  for (const relay of relays || []) {
+    const li = document.createElement("li");
+    li.className = "mb-2";
+    li.dataset.relayUrl = relay.url;
+
+    const row = document.createElement("div");
+    row.className = "buttons are-small is-align-items-center mb-1";
+
+    const code = document.createElement("code");
+    code.className = "mr-2";
+    code.textContent = relay.url;
+    row.appendChild(code);
+
+    const testBtn = document.createElement("button");
+    testBtn.type = "button";
+    testBtn.className = "button is-light is-small";
+    testBtn.dataset.payoutAction = "test-recovery-relay";
+    testBtn.dataset.relayUrl = relay.url;
+    testBtn.textContent = "Test";
+    row.appendChild(testBtn);
+
+    const removeBtn = document.createElement("button");
+    removeBtn.type = "button";
+    removeBtn.className = "button is-light is-small";
+    removeBtn.dataset.payoutAction = "remove-recovery-relay";
+    removeBtn.dataset.relayUrl = relay.url;
+    removeBtn.textContent = "Remove";
+    row.appendChild(removeBtn);
+
+    const statusP = document.createElement("p");
+    statusP.className = "help recovery-relay-status";
+    if (relay.last_error) {
+      const span = document.createElement("span");
+      span.className = "has-text-danger";
+      span.textContent = `Refused: ${relay.last_error}`;
+      statusP.appendChild(span);
+      if (relay.last_accepted_at) {
+        statusP.appendChild(
+          document.createTextNode(
+            ` (last accepted ${formatRelayUnixTime(relay.last_accepted_at)})`,
+          ),
+        );
+      }
+    } else if (relay.last_accepted_at) {
+      const span = document.createElement("span");
+      span.className = "has-text-success";
+      span.textContent = `Last accepted ${formatRelayUnixTime(relay.last_accepted_at)}`;
+      statusP.appendChild(span);
+    } else {
+      statusP.textContent = "Not tested yet";
+    }
+
+    li.appendChild(row);
+    li.appendChild(statusP);
+    list.appendChild(li);
+  }
+}
+
+async function savePlayerRecoveryRelays(relays, successMessage) {
+  const { apiBase, client } = recoveryClientAndBase();
+  if (!client) {
+    setPlayerRelaysFeedback({ error: "Please log in again." });
+    return null;
+  }
+  const response = await client.put(`${apiBase}/api/v1/recovery/destinations`, {
+    relays,
+  });
+  const data = await response.json();
+  renderPlayerRecoveryRelays(data.relays || []);
+  setPlayerRelaysFeedback({ status: successMessage || "Recovery relays saved." });
+  return data;
+}
+
+async function addPlayerRecoveryRelay(button) {
+  const input = document.getElementById("playerRecoveryRelayInput");
+  const raw = (input?.value || "").trim();
+  setPlayerRelaysFeedback({});
+  if (!raw) {
+    setPlayerRelaysFeedback({ error: "Enter a wss:// relay URL." });
+    return;
+  }
+  if (!raw.toLowerCase().startsWith("wss://")) {
+    setPlayerRelaysFeedback({ error: "Only wss:// relay URLs are allowed." });
+    return;
+  }
+  const existing = currentPlayerRecoveryRelayUrls();
+  const maxRelays = Number(
+    document.getElementById("playerRecoveryRelays")?.dataset?.maxRelays || 3,
+  );
+  if (existing.length >= maxRelays && !existing.includes(raw)) {
+    setPlayerRelaysFeedback({
+      error: `You can add at most ${maxRelays} recovery relays.`,
+    });
+    return;
+  }
+  if (button) {
+    button.disabled = true;
+    button.classList.add("is-loading");
+  }
+  try {
+    const next = existing.includes(raw) ? existing : [...existing, raw];
+    await savePlayerRecoveryRelays(next, `Added ${raw}. Click Test to verify it.`);
+    if (input) input.value = "";
+  } catch (error) {
+    setPlayerRelaysFeedback({
+      error: await requestErrorMessage(error, "Could not add recovery relay"),
+    });
+  } finally {
+    if (button) {
+      button.disabled = false;
+      button.classList.remove("is-loading");
+    }
+  }
+}
+
+async function removePlayerRecoveryRelay(url, button) {
+  setPlayerRelaysFeedback({});
+  const next = currentPlayerRecoveryRelayUrls().filter((item) => item !== url);
+  if (button) {
+    button.disabled = true;
+    button.classList.add("is-loading");
+  }
+  try {
+    await savePlayerRecoveryRelays(next, `Removed ${url}.`);
+  } catch (error) {
+    setPlayerRelaysFeedback({
+      error: await requestErrorMessage(error, "Could not remove recovery relay"),
+    });
+  } finally {
+    if (button) {
+      button.disabled = false;
+      button.classList.remove("is-loading");
+    }
+  }
+}
+
+async function testPlayerRecoveryRelay(url, button) {
+  setPlayerRelaysFeedback({});
+  const { apiBase, client } = recoveryClientAndBase();
+  if (!client) {
+    setPlayerRelaysFeedback({ error: "Please log in again." });
+    return;
+  }
+  if (button) {
+    button.disabled = true;
+    button.classList.add("is-loading");
+  }
+  try {
+    const testResp = await client.post(`${apiBase}/api/v1/recovery/destinations/test`, {
+      url,
+    });
+    const result = await testResp.json();
+    const listResp = await client.get(`${apiBase}/api/v1/recovery/destinations`);
+    const listData = await listResp.json();
+    renderPlayerRecoveryRelays(listData.relays || []);
+    if (result.ok) {
+      setPlayerRelaysFeedback({
+        status: `${result.url} accepted and returned your encrypted wallet record.`,
+      });
+    } else {
+      setPlayerRelaysFeedback({
+        error: `${result.url} refused: ${result.last_error || "test failed"}`,
+      });
+    }
+  } catch (error) {
+    setPlayerRelaysFeedback({
+      error: await requestErrorMessage(error, "Could not test recovery relay"),
+    });
+  } finally {
+    if (button) {
+      button.disabled = false;
+      button.classList.remove("is-loading");
+    }
+  }
+}
+
+async function importNip65RecoveryRelays(button) {
+  setPlayerRelaysFeedback({});
+  if (typeof readPlayerNip65Relays !== "function") {
+    setPlayerRelaysFeedback({ error: "Nostr relay lookup is unavailable." });
+    return;
+  }
+  const pubkeyHex = session?.nostrClient?.getPublicKeyHex?.();
+  if (!pubkeyHex) {
+    setPlayerRelaysFeedback({ error: "Please log in again." });
+    return;
+  }
+  const maxRelays = Number(
+    document.getElementById("playerRecoveryRelays")?.dataset?.maxRelays || 3,
+  );
+  if (button) {
+    button.disabled = true;
+    button.classList.add("is-loading");
+  }
+  try {
+    const found = await readPlayerNip65Relays(pubkeyHex);
+    if (!found || found.length === 0) {
+      setPlayerRelaysFeedback({
+        error: "No wss:// relays were found in your NIP-65 (kind 10002) relay list.",
+      });
+      return;
+    }
+    const merged = [...currentPlayerRecoveryRelayUrls()];
+    for (const url of found) {
+      if (merged.length >= maxRelays) break;
+      if (!merged.includes(url)) merged.push(url);
+    }
+    await savePlayerRecoveryRelays(
+      merged,
+      `Imported ${merged.length} relay(s) from your Nostr relay list.`,
+    );
+  } catch (error) {
+    setPlayerRelaysFeedback({
+      error: await requestErrorMessage(error, "Could not import your Nostr relays"),
+    });
+  } finally {
+    if (button) {
+      button.disabled = false;
+      button.classList.remove("is-loading");
+    }
+  }
+}
+
 /**
  * Set up the payout dialog, and the payouts page's buttons. The page is
  * swapped in by htmx, so its buttons are handled by one listener here.
@@ -591,6 +858,18 @@ function setupPayoutModal() {
         activeAuthManager?.openShowRecoveryKeyModal(username, button);
         break;
       }
+      case "add-recovery-relay":
+        addPlayerRecoveryRelay(button);
+        break;
+      case "remove-recovery-relay":
+        removePlayerRecoveryRelay(button.dataset.relayUrl || "", button);
+        break;
+      case "test-recovery-relay":
+        testPlayerRecoveryRelay(button.dataset.relayUrl || "", button);
+        break;
+      case "import-nip65-relays":
+        importNip65RecoveryRelays(button);
+        break;
     }
   });
 }

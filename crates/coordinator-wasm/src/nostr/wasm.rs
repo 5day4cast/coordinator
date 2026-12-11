@@ -177,6 +177,15 @@ pub fn read_profile_name(json: &str, pubkey: &str) -> Result<Option<String>, JsV
     Ok(super::read_profile_name(json, pubkey)?)
 }
 
+/// The `wss://` relays in a signed NIP-65 relay list (kind 10002) for `pubkey`.
+#[wasm_bindgen(js_name = "readNip65Relays")]
+pub fn read_nip65_relays(json: &str, pubkey: &str) -> Result<JsValue, JsValue> {
+    let relays = super::read_nip65_relays(json, pubkey)?;
+    relays
+        .serialize(&serde_wasm_bindgen::Serializer::json_compatible())
+        .map_err(|error| JsValue::from_str(&error.to_string()))
+}
+
 /// The chat message kind, so the page's relay subscription asks for the kind
 /// `readChatMessage` accepts and the two cannot drift apart.
 #[wasm_bindgen(js_name = "chatMessageKind")]

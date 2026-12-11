@@ -55,6 +55,7 @@ function initWasm() {
           chatMessageKind: wasm.chatMessageKind,
           // A Nostr-extension sign-up's own profile name (shared/nostr_profile.js).
           readProfileName: wasm.readProfileName,
+          readNip65Relays: wasm.readNip65Relays,
           // Browser-only encrypted Google Drive recovery key backup (shared/drive_backup.js).
           checkBackupPassphrase: wasm.checkBackupPassphrase,
           stretchDrivePassphrase: wasm.stretchDrivePassphrase,

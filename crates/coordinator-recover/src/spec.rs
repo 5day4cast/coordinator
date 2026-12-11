@@ -178,6 +178,9 @@ pub struct Kit {
     pub user_pubkey: String,
     #[serde(default)]
     pub relays: Vec<String>,
+    /// Player-chosen recovery relays (FCAST-21; also included in `relays`).
+    #[serde(default)]
+    pub player_relays: Vec<String>,
     /// v1: NIP-44 ciphertext of the wallet record.
     #[serde(default)]
     pub wallet: Option<String>,

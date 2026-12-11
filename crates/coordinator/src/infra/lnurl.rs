@@ -603,7 +603,7 @@ async fn public_addrs(host: &str, port: u16) -> Result<Vec<SocketAddr>, LnurlErr
     Ok(addresses)
 }
 
-fn is_public(ip: IpAddr) -> bool {
+pub(crate) fn is_public(ip: IpAddr) -> bool {
     match ip {
         IpAddr::V4(ip) => {
             let [a, b, c, _] = ip.octets();
