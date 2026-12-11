@@ -22,6 +22,13 @@ use zeroize::Zeroize;
 /// without end.
 const MAX_QUERIES: usize = 64;
 
+#[derive(Deserialize)]
+struct DecryptedItem {
+    peer_pubkey: String,
+    ciphertext: String,
+    plaintext: String,
+}
+
 /// JSON command accepted by [`Core::dispatch`] and the exported WASM `call` entry point.
 #[derive(Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case")]
@@ -30,6 +37,13 @@ enum Request {
     Defaults { network: String },
     /// Create (or replace) the active recovery session from `nsec` and `network`.
     Init { nsec: String, network: String },
+    /// Create (or replace) the active recovery session from a public key (hex or npub) for
+    /// external NIP-44 decryption via a browser NIP-07 extension.
+    InitPubkey { pubkey: String, network: String },
+    /// Ciphertexts awaiting external NIP-44 decryption (e.g. `window.nostr.nip44.decrypt`).
+    PendingDecryptions,
+    /// Supply externally decrypted NIP-44 plaintexts for the active public-key session.
+    ProvideDecryptions { items: Vec<DecryptedItem> },
     /// Drop and zeroize the active session.
     Reset,
     /// Change the session's network before `load`.
@@ -174,6 +188,37 @@ impl Core {
                     "pubkey": pubkey,
                     "network": network.to_string(),
                 }))
+            }
+            Request::InitPubkey { pubkey, network } => {
+                verify_host_rng()?;
+                let network = parse_network(&network).map_err(|e| e.to_string())?;
+                let pk = coordinator_recover::spec::parse_pubkey(&pubkey, "user pubkey")
+                    .map_err(|e| e.to_string())?;
+                let pubkey_hex = pk.to_hex();
+                self.session = Some(Session::new(Identity::from_pubkey(pk), network));
+                self.active_batch = None;
+                Ok(json!({
+                    "pubkey": pubkey_hex,
+                    "network": network.to_string(),
+                }))
+            }
+            Request::PendingDecryptions => {
+                let requests = self.session()?.pending_decryptions();
+                Ok(json!({ "requests": requests }))
+            }
+            Request::ProvideDecryptions { items } => {
+                let session = self.session_mut()?;
+                let mut accepted = 0usize;
+                for mut item in items {
+                    let peer =
+                        coordinator_recover::spec::parse_pubkey(&item.peer_pubkey, "peer pubkey")
+                            .map_err(|e| e.to_string())?;
+                    let plaintext = std::mem::take(&mut item.plaintext);
+                    session.provide_decrypted(peer, item.ciphertext, plaintext);
+                    item.plaintext.zeroize();
+                    accepted += 1;
+                }
+                Ok(json!({ "accepted": accepted }))
             }
             Request::Reset => {
                 self.session = None;
@@ -1086,5 +1131,100 @@ mod tests {
                 .unwrap();
         assert_eq!(proof.inputs[0].tap_script_sigs.len(), 1);
         assert_eq!(proof.inputs[1].tap_script_sigs.len(), 1);
+    }
+
+    #[test]
+    fn v1_fixture_recovers_via_external_nip44_extension_interface() {
+        let bundle: EventsBundle = serde_json::from_str(include_str!(
+            "../../coordinator-recover/tests/fixtures/v1/events.json"
+        ))
+        .unwrap();
+        let sk =
+            coordinator_recover::nostr_min::SecretKey::parse(&bundle.player_secret_hex).unwrap();
+        let pk_hex = sk.public_key().to_hex();
+
+        let mut core = Core::new();
+        let init = call(
+            &mut core,
+            json!({"op": "init_pubkey", "pubkey": pk_hex, "network": bundle.network}),
+        )
+        .unwrap();
+        assert_eq!(init["pubkey"], pk_hex);
+        call(
+            &mut core,
+            json!({"op": "set_coordinator", "pubkey": bundle.coordinator_pubkey}),
+        )
+        .unwrap();
+        call(
+            &mut core,
+            json!({"op": "add_events", "events": bundle.events}),
+        )
+        .unwrap();
+
+        // Simulate `window.nostr.nip44.decrypt` across rounds:
+        // round 1 = coordinator-encrypted wallet + entry records; round 2 = self-encrypted wallet_blob.
+        let mut rounds = 0;
+        loop {
+            let pending = call(&mut core, json!({"op": "pending_decryptions"})).unwrap();
+            let reqs = pending["requests"].as_array().unwrap();
+            if reqs.is_empty() {
+                break;
+            }
+            rounds += 1;
+            assert!(rounds <= 3, "external decrypt loop did not converge");
+            let mut items = Vec::new();
+            for req in reqs {
+                let peer_hex = req["peer_pubkey"].as_str().unwrap();
+                let ct = req["ciphertext"].as_str().unwrap();
+                let peer = coordinator_recover::PublicKey::parse(peer_hex).unwrap();
+                let pt = coordinator_recover::nostr_min::nip44::decrypt(&sk, &peer, ct).unwrap();
+                items.push(json!({
+                    "peer_pubkey": peer_hex,
+                    "ciphertext": ct,
+                    "plaintext": pt,
+                }));
+            }
+            call(
+                &mut core,
+                json!({"op": "provide_decryptions", "items": items}),
+            )
+            .unwrap();
+        }
+        assert_eq!(rounds, 2);
+
+        let loaded = call(&mut core, json!({"op": "load"})).unwrap();
+        assert_eq!(loaded["entries"], 1 + bundle.won_entries.len());
+        assert_eq!(loaded["warnings"], json!([]));
+
+        let dest = signet_destination();
+        let won = &bundle.won_entries[0];
+        let funding: OutPoint = won.funding_outpoint.parse().unwrap();
+        call(
+            &mut core,
+            json!({
+                "op": "add_chain",
+                "answers": [
+                    { "tx": { "txid": funding.txid.to_string(), "status": { "confirmed_height": 900 } } },
+                    { "outspend": { "outpoint": funding.to_string(), "outspend": { "spent_by": null, "confirmed_height": null } } },
+                ]
+            }),
+        )
+        .unwrap();
+        call(
+            &mut core,
+            json!({"op": "set_tip", "height": 1000, "median_time_past": 1_899_990_000}),
+        )
+        .unwrap();
+        let claimed = call(
+            &mut core,
+            json!({
+                "op": "claim",
+                "entry_id": won.entry_id,
+                "address": dest,
+                "fee_rate_sat_vb": 2.0,
+            }),
+        )
+        .unwrap();
+        assert_eq!(claimed["plan"]["steps"][0]["label"], "outcome");
     }
 }

@@ -1030,8 +1030,78 @@ function renderEntryCard(wasm, esplora, text, report, escrowTarget, defaultArkdU
   return card;
 }
 
+async function resolveExternalDecryptions(wasm) {
+  for (let round = 0; round < 4; round += 1) {
+    const { requests } = wasm.call({ op: "pending_decryptions" });
+    if (!Array.isArray(requests) || requests.length === 0) {
+      return;
+    }
+    if (!window.nostr || !window.nostr.nip44 || typeof window.nostr.nip44.decrypt !== "function") {
+      throw new Error(
+        "Your Nostr extension does not support NIP-44 decryption (window.nostr.nip44.decrypt).",
+      );
+    }
+    setStatus(`Asking your Nostr extension to decrypt ${requests.length} record(s)…`);
+    const items = [];
+    for (const req of requests) {
+      try {
+        const plaintext = await window.nostr.nip44.decrypt(req.peer_pubkey, req.ciphertext);
+        items.push({
+          peer_pubkey: req.peer_pubkey,
+          ciphertext: req.ciphertext,
+          plaintext: String(plaintext),
+        });
+      } catch (_) {
+        // Skip records the extension cannot decrypt; load() will report warnings.
+      }
+    }
+    if (items.length === 0) return;
+    wasm.call({ op: "provide_decryptions", items });
+  }
+}
+
 async function handleSubmit(ev) {
   ev.preventDefault();
+  const nsecInput = byId("recover-nsec");
+  const nsec = nsecInput.value.trim();
+  if (!nsec) {
+    setStatus("Please enter your recovery key (nsec), choose your key file, or sign in with your Nostr extension.");
+    return;
+  }
+  await runRecovery({ mode: "nsec", nsec });
+}
+
+async function handleExtensionSignIn() {
+  const statusHint = byId("recover-extension-status");
+  if (!window.nostr || typeof window.nostr.getPublicKey !== "function") {
+    const msg =
+      window.location.protocol === "file:"
+        ? "Browser Nostr extensions do not inject into local file:// pages by default. Open the hosted recovery page (for example https://5day4cast.com/recover) to sign in with an extension, or paste your nsec above."
+        : "No Nostr extension (window.nostr) was found in this browser.";
+    if (statusHint) statusHint.textContent = msg;
+    setStatus(msg);
+    return;
+  }
+  if (!window.nostr.nip44 || typeof window.nostr.nip44.decrypt !== "function") {
+    const msg =
+      "Your Nostr extension does not expose window.nostr.nip44.decrypt. Update your extension or paste your nsec above.";
+    if (statusHint) statusHint.textContent = msg;
+    setStatus(msg);
+    return;
+  }
+  try {
+    setStatus("Requesting public key from your Nostr extension…");
+    const pubkey = String(await window.nostr.getPublicKey()).trim();
+    if (!pubkey) {
+      throw new Error("Nostr extension returned an empty public key");
+    }
+    await runRecovery({ mode: "extension", pubkey });
+  } catch (err) {
+    setStatus(`Stopped: ${err && err.message ? err.message : String(err)}`);
+  }
+}
+
+async function runRecovery(auth) {
   const nsecInput = byId("recover-nsec");
   const entriesSection = byId("recover-entries-section");
   const entriesEl = byId("recover-entries");
@@ -1039,12 +1109,6 @@ async function handleSubmit(ev) {
   entriesEl.replaceChildren();
   warningsEl.replaceChildren();
   entriesSection.hidden = true;
-
-  const nsec = nsecInput.value.trim();
-  if (!nsec) {
-    setStatus("Please enter your recovery key (nsec) or choose your key file.");
-    return;
-  }
 
   try {
     setStatus("Loading recovery WASM module…");
@@ -1069,9 +1133,13 @@ async function handleSubmit(ev) {
       }
     }
 
-    wasm.call({ op: "init", nsec, network: activeNetwork });
-    // Wipe the input field immediately; the key now stays inside WASM.
-    nsecInput.value = "";
+    if (auth.mode === "extension") {
+      wasm.call({ op: "init_pubkey", pubkey: auth.pubkey, network: activeNetwork });
+    } else {
+      wasm.call({ op: "init", nsec: auth.nsec, network: activeNetwork });
+      // Wipe the input field immediately; the key now stays inside WASM.
+      nsecInput.value = "";
+    }
 
     const coordinatorOverride = byId("recover-coordinator").value.trim();
     const extraRelays = parseLines(byId("recover-relays").value);
@@ -1110,6 +1178,10 @@ async function handleSubmit(ev) {
       const playerFilter = wasm.call({ op: "player_filter" });
       const playerEvents = await queryRelays(relays, [playerFilter], "Read player recovery records");
       wasm.call({ op: "add_events", events: playerEvents });
+    }
+
+    if (auth.mode === "extension") {
+      await resolveExternalDecryptions(wasm);
     }
 
     if (networkSetting === "auto") {
@@ -1196,7 +1268,7 @@ async function handleSubmit(ev) {
             op: "set_escrow_state",
             entry_id: target.entry_id,
             state: {
-              state: "unreachable",
+              kind: "unreachable",
               reason: `cannot reach arkd at ${arkdBase}: ${err && err.message ? err.message : String(err)}`,
             },
           });
@@ -1318,6 +1390,14 @@ document.addEventListener("DOMContentLoaded", () => {
       }
     });
   }
+
+  const extBtn = byId("recover-extension-btn");
+  const extStatus = byId("recover-extension-status");
+  if (extStatus && window.location.protocol === "file:") {
+    extStatus.textContent =
+      "Extensions do not inject into local file:// pages by default. Use the hosted recovery page (https://5day4cast.com/recover) to sign in with a Nostr extension, or paste your nsec above.";
+  }
+  if (extBtn) extBtn.addEventListener("click", handleExtensionSignIn);
 
   const form = byId("recover-form");
   if (form) form.addEventListener("submit", handleSubmit);

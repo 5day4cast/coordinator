@@ -92,6 +92,14 @@ fn recover_body() -> Markup {
                         "Read locally in this page; never uploaded."
                     }
                 }
+                div class="field" {
+                    button type="button" id="recover-extension-btn" class="btn btn-secondary" {
+                        "Sign in with Nostr extension"
+                    }
+                    p class="hint" id="recover-extension-status" {
+                        "For accounts created with a NIP-07 Nostr extension that supports NIP-44 decryption."
+                    }
+                }
                 hr class="divider";
                 h2 id="step2-heading" {
                     span class="step-badge" { "2" }
