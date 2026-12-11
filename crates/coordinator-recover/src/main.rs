@@ -20,8 +20,9 @@ use coordinator_recover::inspect::utc;
 use coordinator_recover::native::esplora::{Esplora, FeeEstimates};
 use coordinator_recover::native::{self, ark};
 use coordinator_recover::spec::{parse_pubkey, Kit};
-use coordinator_recover::{defaults, parse_network, ClaimPlan, ClaimTx, Identity, Session};
-use nostr::PublicKey;
+use coordinator_recover::{
+    defaults, parse_network, ClaimPlan, ClaimTx, Identity, PublicKey, Session,
+};
 use uuid::Uuid;
 use zeroize::Zeroizing;
 

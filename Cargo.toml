@@ -13,12 +13,14 @@ members = [
     "crates/coordinator-ark",
     "crates/coordinator-ark-swap",
     "crates/coordinator-recover",
+    "crates/coordinator-recover-wasm",
 ]
 # Nitro enclave and VSock relay binaries build only when selected explicitly.
 default-members = [
     "crates/coordinator", "crates/coordinator-core", "crates/coordinator-wasm",
     "crates/synth", "crates/coordinator-escrow", "crates/coordinator-ark-escrow",
     "crates/coordinator-ark", "crates/coordinator-ark-swap", "crates/coordinator-recover",
+    "crates/coordinator-recover-wasm",
 ]
 resolver = "2"
 

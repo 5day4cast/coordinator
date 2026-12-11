@@ -6,7 +6,7 @@ use bitcoin::absolute::LockTime;
 use bitcoin::{OutPoint, Txid};
 use dlctix::secp::MaybeScalar;
 use dlctix::Outcome;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::chain::ChainView;
@@ -319,7 +319,7 @@ pub fn utc(time: u64) -> String {
 }
 
 /// What Arkade says about an escrow VTXO, when the CLI could ask it.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum EscrowState {
     /// Unspent, and spendable offchain until `expires_at` (unix seconds).

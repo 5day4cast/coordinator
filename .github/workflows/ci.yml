@@ -287,6 +287,13 @@ jobs:
           # Workaround for secp256k1-sys WASM build with clang 16+
           CFLAGS_wasm32_unknown_unknown: "-Wno-error=implicit-function-declaration"
 
+      - name: Build and verify recovery-only WASM module
+        run: |
+          scripts/build-recover-wasm.sh target/recover-wasm
+          node crates/coordinator-recover-wasm/tests/verify-wasm.mjs target/recover-wasm/coordinator_recover_wasm.wasm
+        env:
+          CFLAGS_wasm32_unknown_unknown: "-Wno-error=implicit-function-declaration"
+
       - name: Upload UI assets
         uses: actions/upload-artifact@v4
         with:

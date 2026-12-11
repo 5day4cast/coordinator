@@ -7,8 +7,8 @@ mod ws;
 
 use std::time::Duration;
 
+use crate::nostr_min::PublicKey;
 use bitcoin::Network;
-use nostr::PublicKey;
 use serde_json::Value;
 
 use crate::attestation;

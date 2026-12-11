@@ -7,7 +7,6 @@ use bitcoin::{Amount, FeeRate, Network, ScriptBuf, Transaction};
 use dlctix::hashlock::Preimage;
 use dlctix::secp::MaybeScalar;
 use dlctix::Outcome;
-use nostr::{Event, PublicKey};
 use serde::Serialize;
 use serde_json::Value;
 use uuid::Uuid;
@@ -18,6 +17,7 @@ use crate::contract::{parse_preimage, EntryContract};
 use crate::escrow::Escrow;
 use crate::fees::{bump_status, BumpStatus};
 use crate::inspect::{self, EntryReport, EscrowState, Location, Stage};
+use crate::nostr_min::{Event, PublicKey};
 use crate::spec::{self, CompetitionRecord, EntryRecord, Kit, WalletRecord};
 use crate::{EntryKey, Error, Identity, Result, WalletSeed};
 

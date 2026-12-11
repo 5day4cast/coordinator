@@ -1,28 +1,27 @@
 //! The player's Nostr key: it finds the records (the blind tag) and decrypts them.
 
-use nostr::nips::nip44;
-use nostr::{Keys, PublicKey};
 use sha2::{Digest, Sha256};
 use zeroize::Zeroizing;
 
+use crate::nostr_min::{nip44, PublicKey, SecretKey};
 use crate::{Error, Result};
 
 const BLIND_DOMAIN: &[u8] = b"coordinator-recovery/v1";
 
 /// The player's Nostr key pair. Neither `Clone` nor `Debug`, so it is never printed.
 pub struct Identity {
-    keys: Keys,
+    secret: SecretKey,
 }
 
 impl Identity {
     /// From an `nsec1…` or hex secret key.
     pub fn from_nsec(nsec: &str) -> Result<Self> {
-        let keys = Keys::parse(nsec.trim()).map_err(|_| Error::Nsec)?;
-        Ok(Self { keys })
+        let secret = SecretKey::parse(nsec.trim()).map_err(|_| Error::Nsec)?;
+        Ok(Self { secret })
     }
 
     pub fn pubkey(&self) -> PublicKey {
-        self.keys.public_key()
+        self.secret.public_key()
     }
 
     /// The tag the coordinator puts on this player's records, so relays can serve them without
@@ -38,7 +37,7 @@ impl Identity {
         payload: &str,
         what: &'static str,
     ) -> Result<Zeroizing<String>> {
-        nip44::decrypt(self.keys.secret_key(), sender, payload)
+        nip44::decrypt(&self.secret, sender, payload)
             .map(Zeroizing::new)
             .map_err(|_| Error::Decrypt(what))
     }
@@ -64,7 +63,7 @@ mod tests {
 
     #[test]
     fn blind_tag_hashes_domain_coordinator_and_user() {
-        let coordinator = Keys::parse(&"02".repeat(32)).unwrap().public_key();
+        let coordinator = SecretKey::parse(&"02".repeat(32)).unwrap().public_key();
         let user = Identity::from_nsec(&"01".repeat(32)).unwrap();
         let mut preimage = BLIND_DOMAIN.to_vec();
         preimage.extend_from_slice(&coordinator.to_bytes());
@@ -74,14 +73,16 @@ mod tests {
             hex::encode(Sha256::digest(&preimage))
         );
         // Another coordinator gives the same player another tag.
-        let other = Keys::parse(&"03".repeat(32)).unwrap().public_key();
+        let other = SecretKey::parse(&"03".repeat(32)).unwrap().public_key();
         assert_ne!(user.blind_tag(&coordinator), user.blind_tag(&other));
     }
 
     /// The shared spec's vector: coordinator secret key 1, player secret key 2.
     #[test]
     fn blind_tag_matches_the_spec_vector() {
-        let coordinator = Keys::parse(&format!("{:064x}", 1)).unwrap().public_key();
+        let coordinator = SecretKey::parse(&format!("{:064x}", 1))
+            .unwrap()
+            .public_key();
         let player = Identity::from_nsec(&format!("{:064x}", 2)).unwrap();
         assert_eq!(
             coordinator.to_hex(),

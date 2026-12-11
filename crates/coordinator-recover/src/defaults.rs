@@ -25,9 +25,9 @@ use std::collections::BTreeMap;
 use std::sync::OnceLock;
 
 use bitcoin::Network;
-use nostr::PublicKey;
 use serde::Deserialize;
 
+use crate::nostr_min::{is_valid_wss_relay_url, PublicKey};
 use crate::{Error, Result};
 
 const DEFAULTS_JSON: &str = include_str!("../recovery-defaults.json");
@@ -68,7 +68,7 @@ impl Defaults {
         let mut relays: Vec<String> = Vec::new();
         for relay in file.relays {
             let relay = relay.trim().to_owned();
-            if nostr::RelayUrl::parse(&relay).is_err() || !relay.starts_with("wss://") {
+            if !is_valid_wss_relay_url(&relay) {
                 return Err(invalid(format!("relay {relay} must be a wss:// URL")));
             }
             if !relays.contains(&relay) {

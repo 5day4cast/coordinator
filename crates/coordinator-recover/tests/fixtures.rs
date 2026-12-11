@@ -11,8 +11,7 @@ use bitcoin::{Amount, FeeRate, Network, OutPoint, ScriptBuf, Txid};
 use coordinator_recover::chain::{Outspend, TxStatus};
 use coordinator_recover::inspect::{Action, EscrowState, Location};
 use coordinator_recover::spec::Kit;
-use coordinator_recover::{Identity, Session};
-use nostr::{Event, PublicKey};
+use coordinator_recover::{Event, Identity, PublicKey, Session};
 use serde::Deserialize;
 use uuid::Uuid;
 
