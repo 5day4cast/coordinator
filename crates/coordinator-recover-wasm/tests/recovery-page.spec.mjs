@@ -13,7 +13,16 @@
 // 6. Request log lists outbound hosts and purposes.
 
 import assert from 'node:assert/strict';
-import { createDecipheriv, createECDH, createHash, createHmac, timingSafeEqual } from 'node:crypto';
+import {
+  createCipheriv,
+  createDecipheriv,
+  createECDH,
+  createHash,
+  createHmac,
+  randomBytes,
+  scryptSync,
+  timingSafeEqual,
+} from 'node:crypto';
 import { readFileSync, writeFileSync, mkdtempSync, rmSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
@@ -61,6 +70,97 @@ function xOnlyPubkeyFromSecret(secretHex) {
   const ecdh = createECDH('secp256k1');
   ecdh.setPrivateKey(Buffer.from(secretHex, 'hex'));
   return ecdh.getPublicKey('hex', 'compressed').slice(2);
+}
+
+const BECH32_CHARSET = 'qpzry9x8gf2tvdw0s3jn54khce6mua7l';
+function bech32Polymod(values) {
+  let chk = 1;
+  const gen = [0x3b6a57b2, 0x26508e6d, 0x1ea119fa, 0x3d4233dd, 0x2a1462b3];
+  for (const v of values) {
+    const top = chk >> 25;
+    chk = ((chk & 0x1ffffff) << 5) ^ v;
+    for (let i = 0; i < 5; i += 1) {
+      if ((top >> i) & 1) chk ^= gen[i];
+    }
+  }
+  return chk;
+}
+function bech32Encode(hrp, bytes) {
+  const data = [];
+  let acc = 0;
+  let bits = 0;
+  for (const b of bytes) {
+    acc = (acc << 8) | b;
+    bits += 8;
+    while (bits >= 5) {
+      bits -= 5;
+      data.push((acc >> bits) & 31);
+    }
+  }
+  if (bits > 0) data.push((acc << (5 - bits)) & 31);
+  const hrpExp = [...hrp].map((c) => c.charCodeAt(0) >> 5).concat([0], [...hrp].map((c) => c.charCodeAt(0) & 31));
+  const polymod = bech32Polymod(hrpExp.concat(data, [0, 0, 0, 0, 0, 0])) ^ 1;
+  const checksum = Array.from({ length: 6 }, (_, i) => (polymod >> (5 * (5 - i))) & 31);
+  return `${hrp}1${data.concat(checksum).map((d) => BECH32_CHARSET[d]).join('')}`;
+}
+
+function rotl32(v, c) {
+  return ((v << c) | (v >>> (32 - c))) >>> 0;
+}
+function quarterRound(s, a, b, c, d) {
+  s[a] = (s[a] + s[b]) >>> 0; s[d] = rotl32(s[d] ^ s[a], 16);
+  s[c] = (s[c] + s[d]) >>> 0; s[b] = rotl32(s[b] ^ s[c], 12);
+  s[a] = (s[a] + s[b]) >>> 0; s[d] = rotl32(s[d] ^ s[a], 8);
+  s[c] = (s[c] + s[d]) >>> 0; s[b] = rotl32(s[b] ^ s[c], 7);
+}
+function hchacha20(key, nonce16) {
+  const s = new Uint32Array(16);
+  s[0] = 0x61707865; s[1] = 0x3320646e; s[2] = 0x79622d32; s[3] = 0x6b206574;
+  for (let i = 0; i < 8; i += 1) s[4 + i] = key.readUInt32LE(i * 4);
+  for (let i = 0; i < 4; i += 1) s[12 + i] = nonce16.readUInt32LE(i * 4);
+  for (let i = 0; i < 10; i += 1) {
+    quarterRound(s, 0, 4, 8, 12); quarterRound(s, 1, 5, 9, 13);
+    quarterRound(s, 2, 6, 10, 14); quarterRound(s, 3, 7, 11, 15);
+    quarterRound(s, 0, 5, 10, 15); quarterRound(s, 1, 6, 11, 12);
+    quarterRound(s, 2, 7, 8, 13); quarterRound(s, 3, 4, 9, 14);
+  }
+  const out = Buffer.alloc(32);
+  for (let i = 0; i < 4; i += 1) out.writeUInt32LE(s[i], i * 4);
+  for (let i = 0; i < 4; i += 1) out.writeUInt32LE(s[12 + i], (4 + i) * 4);
+  return out;
+}
+
+function sealDriveBackupForTest(secretHex, passphrase, { logN = 12, r = 1, p = 1 } = {}) {
+  const sk = Buffer.from(secretHex, 'hex');
+  const pkHex = xOnlyPubkeyFromSecret(secretHex);
+  const npub = bech32Encode('npub', Buffer.from(pkHex, 'hex'));
+  const salt = randomBytes(32);
+  const nonce = randomBytes(24);
+  const key = scryptSync(Buffer.from(passphrase, 'utf8'), salt, 32, {
+    N: 1 << logN,
+    r,
+    p,
+    maxmem: 256 * 1024 * 1024,
+  });
+  const subkey = hchacha20(key, nonce.subarray(0, 16));
+  const chachaNonce = Buffer.concat([Buffer.alloc(4), nonce.subarray(16, 24)]);
+  const aad = Buffer.from(`5day4cast/drive-backup/v1|${npub}|scrypt:${logN}:${r}:${p}`, 'utf8');
+  const cipher = createCipheriv('chacha20-poly1305', subkey, chachaNonce, { authTagLength: 16 });
+  cipher.setAAD(aad);
+  const ct = Buffer.concat([cipher.update(sk), cipher.final(), cipher.getAuthTag()]);
+  return JSON.stringify({
+    v: 1,
+    kdf: 'scrypt',
+    log_n: logN,
+    r,
+    p,
+    salt: salt.toString('base64'),
+    cipher: 'xchacha20poly1305',
+    nonce: nonce.toString('base64'),
+    ciphertext: ct.toString('base64'),
+    npub,
+    note: 'Encrypted 5day4cast recovery key (nsec). Open with your backup passphrase at https://5day4cast.com/recover or with 5day4cast-recovery.html.',
+  });
 }
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -405,13 +505,34 @@ try {
 
   console.log('OK: file:// 5day4cast-recovery.html Mutinynet inspect + preview + broadcast + Arkade refund verified');
 
-  // Step 7: Hosted-origin sign-in with a NIP-07 Nostr extension (`window.nostr.nip44.decrypt`).
+  // Step 7: Hosted-origin sign-in with a NIP-07 Nostr extension (`window.nostr.nip44.decrypt`)
+  // and hosted Google Drive backup fetch (`Load backup from Google Drive`).
+  let hostedPort = 0;
   const httpServer = createServer((req, res) => {
+    const reqUrl = new URL(req.url || '/', `http://127.0.0.1:${hostedPort || 80}`);
+    if (reqUrl.pathname === '/oauth') {
+      const redirectUri = reqUrl.searchParams.get('redirect_uri') || '';
+      const state = reqUrl.searchParams.get('state') || '';
+      res.writeHead(302, {
+        Location: `${redirectUri}#access_token=ya29.stub-recover-token&state=${encodeURIComponent(state)}`,
+      });
+      res.end();
+      return;
+    }
     res.setHeader('Content-Type', 'text/html; charset=utf-8');
+    if (reqUrl.pathname === '/drive-recover') {
+      const configuredHtml = html.replace(
+        '<body ',
+        `<body data-google-drive-client-id="stub-client-id" data-google-drive-oauth-url="http://127.0.0.1:${hostedPort}/oauth" data-google-drive-api-url="https://drive.stub.example" `,
+      );
+      res.end(configuredHtml);
+      return;
+    }
     res.end(html);
   });
   await new Promise((resolve) => httpServer.listen(0, '127.0.0.1', resolve));
-  const hostedUrl = `http://127.0.0.1:${httpServer.address().port}/`;
+  hostedPort = httpServer.address().port;
+  const hostedUrl = `http://127.0.0.1:${hostedPort}/`;
   try {
     const extPage = await context.newPage();
     const extErrors = [];
@@ -539,6 +660,175 @@ try {
     assert.deepEqual(extErrors, [], `unexpected extension page errors: ${extErrors.join('; ')}`);
     await extPage.close();
     console.log('OK: NIP-07 window.nostr.nip44.decrypt extension recovery verified');
+
+    // 7. Encrypted Google Drive backup recovery (file:// downloaded file + passphrase, and hosted OAuth fetch).
+    const drivePassphrase = 'cedar-harbor-compass-849';
+    const driveBackupJson1 = sealDriveBackupForTest(bundle.player_secret_hex, drivePassphrase, { logN: 12, r: 1, p: 1 });
+    const driveBackupJson2 = sealDriveBackupForTest(bundle.player_secret_hex, drivePassphrase, { logN: 12, r: 1, p: 1 });
+    assert.notEqual(driveBackupJson1, driveBackupJson2, 'two backups of one key under one passphrase must differ (random salt)');
+    assert.ok(!driveBackupJson1.includes('username'), 'Drive backup file must not contain username');
+    assert.ok(!driveBackupJson1.includes(bundle.player_nsec), 'Drive backup file must not contain plaintext nsec');
+    const driveBackupPath = path.join(scratchDir, '5day4cast recovery key (encrypted).json');
+    writeFileSync(driveBackupPath, driveBackupJson1);
+
+    // 7a. file:// hides Google sign-in button with manual-download guidance, and unseals local JSON backup inside WASM.
+    const driveFilePage = await browser.newPage();
+    const driveFileErrors = [];
+    driveFilePage.on('pageerror', (err) => driveFileErrors.push(String(err)));
+    await driveFilePage.routeWebSocket(/wss:\/\/.*/, (ws) => {
+      ws.onMessage((raw) => {
+        let msg;
+        try { msg = JSON.parse(String(raw)); } catch (_) { return; }
+        if (!Array.isArray(msg) || msg[0] !== 'REQ') return;
+        const subId = msg[1];
+        const filters = msg.slice(2);
+        for (const ev of bundle.events) {
+          const matches = filters.some((f) => {
+            if (f.kinds && !f.kinds.includes(ev.kind)) return false;
+            if (f.authors && !f.authors.includes(ev.pubkey)) return false;
+            if (f['#b']) {
+              const bTag = ev.tags.find((t) => t[0] === 'b');
+              if (!bTag || !f['#b'].includes(bTag[1])) return false;
+            }
+            if (f['#c']) {
+              const cTag = ev.tags.find((t) => t[0] === 'c');
+              if (!cTag || !f['#c'].includes(cTag[1])) return false;
+            }
+            return true;
+          });
+          if (matches) ws.send(JSON.stringify(['EVENT', subId, ev]));
+        }
+        ws.send(JSON.stringify(['EOSE', subId]));
+      });
+    });
+    await driveFilePage.route(/^https:\/\/.*/, async (route) => {
+      const url = route.request().url();
+      if (url.startsWith('https://mutinynet.com/api')) {
+        const apiPath = url.slice('https://mutinynet.com/api'.length);
+        if (apiPath === '/blocks/tip/hash') return route.fulfill({ status: 200, contentType: 'text/plain', body: '00'.repeat(32) });
+        if (apiPath === `/block/${'00'.repeat(32)}`) return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ height: 1000, mediantime: 1899990000 }) });
+        if (apiPath.startsWith('/block-height/')) return route.fulfill({ status: 200, contentType: 'text/plain', body: '11'.repeat(32) });
+        if (apiPath === `/block/${'11'.repeat(32)}`) return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ height: 856, mediantime: 1899990000 - 144 * 30 }) });
+        const statusMatch = apiPath.match(/^\/tx\/([0-9a-f]{64})\/status$/);
+        if (statusMatch && knownFundingTxids.has(statusMatch[1])) return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ confirmed: true, block_height: 900 }) });
+        if (/^\/tx\/([0-9a-f]{64})\/outspend\/(\d+)$/.test(apiPath)) return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ spent: false }) });
+      }
+      return route.fulfill({ status: 404, body: 'not mocked' });
+    });
+
+    await driveFilePage.goto(pathToFileURL(htmlPath).href, { waitUntil: 'load' });
+    assert.equal(await driveFilePage.locator('#recover-drive-load-btn').isVisible(), false, 'file:// must hide Google Drive OAuth button');
+    const fileGuidance = await driveFilePage.locator('#recover-drive-load-status').textContent();
+    assert.match(fileGuidance, /Download 5day4cast recovery key \(encrypted\)\.json/);
+
+    await driveFilePage.setInputFiles('#recover-drive-file', driveBackupPath);
+    await driveFilePage.locator('#recover-drive-passphrase-wrap').waitFor({ state: 'visible' });
+    await driveFilePage.locator('details.settings summary').click();
+    await driveFilePage.fill('#recover-coordinator', bundle.coordinator_pubkey);
+
+    // Wrong passphrase fails cleanly and clears input.
+    await driveFilePage.fill('#recover-drive-passphrase', 'wrong-backup-passphrase-999');
+    await driveFilePage.click('#recover-start');
+    await driveFilePage.waitForFunction(() => {
+      const s = document.getElementById('recover-status')?.textContent || '';
+      return s.includes('wrong backup passphrase');
+    }, { timeout: 10000 });
+    assert.equal(await driveFilePage.inputValue('#recover-drive-passphrase'), '');
+
+    // Right passphrase unseals inside WASM and recovers entries.
+    await driveFilePage.fill('#recover-drive-passphrase', drivePassphrase);
+    await driveFilePage.click('#recover-start');
+    await driveFilePage.waitForSelector('.entry-card', { timeout: 15000 });
+    assert.equal(await driveFilePage.inputValue('#recover-drive-passphrase'), '');
+    assert.equal(await driveFilePage.locator('.entry-card').count(), 1 + bundle.won_entries.length);
+    assert.deepEqual(driveFileErrors, [], `unexpected file:// drive backup page errors: ${driveFileErrors.join('; ')}`);
+    await driveFilePage.close();
+    console.log('OK: file:// encrypted Google Drive backup + passphrase recovery verified');
+
+    // 7b. Hosted origin fetches 5day4cast recovery key (encrypted).json from Google Drive via
+    // hand-written OAuth redirect popup + Drive REST API (zero third-party scripts) and recovers.
+    const driveHostedPage = await browser.newPage();
+    const driveHostedErrors = [];
+    const driveApiCalls = [];
+    driveHostedPage.on('pageerror', (err) => driveHostedErrors.push(String(err)));
+    await driveHostedPage.routeWebSocket(/wss:\/\/.*/, (ws) => {
+      ws.onMessage((raw) => {
+        let msg;
+        try { msg = JSON.parse(String(raw)); } catch (_) { return; }
+        if (!Array.isArray(msg) || msg[0] !== 'REQ') return;
+        const subId = msg[1];
+        const filters = msg.slice(2);
+        for (const ev of bundle.events) {
+          const matches = filters.some((f) => {
+            if (f.kinds && !f.kinds.includes(ev.kind)) return false;
+            if (f.authors && !f.authors.includes(ev.pubkey)) return false;
+            if (f['#b']) {
+              const bTag = ev.tags.find((t) => t[0] === 'b');
+              if (!bTag || !f['#b'].includes(bTag[1])) return false;
+            }
+            if (f['#c']) {
+              const cTag = ev.tags.find((t) => t[0] === 'c');
+              if (!cTag || !f['#c'].includes(cTag[1])) return false;
+            }
+            return true;
+          });
+          if (matches) ws.send(JSON.stringify(['EVENT', subId, ev]));
+        }
+        ws.send(JSON.stringify(['EOSE', subId]));
+      });
+    });
+    await driveHostedPage.route(/^https:\/\/.*/, async (route) => {
+      const req = route.request();
+      const url = req.url();
+      if (url.startsWith('https://drive.stub.example/')) {
+        driveApiCalls.push({ url, auth: req.headers()['authorization'] || '' });
+        if (url.includes('/drive/v3/files?')) {
+          return route.fulfill({
+            status: 200,
+            contentType: 'application/json',
+            body: JSON.stringify({ files: [{ id: 'drive-file-42', name: '5day4cast recovery key (encrypted).json' }] }),
+          });
+        }
+        if (url.includes('/drive/v3/files/drive-file-42?alt=media')) {
+          return route.fulfill({
+            status: 200,
+            contentType: 'application/json',
+            body: driveBackupJson2,
+          });
+        }
+      }
+      if (url.startsWith('https://mutinynet.com/api')) {
+        const apiPath = url.slice('https://mutinynet.com/api'.length);
+        if (apiPath === '/blocks/tip/hash') return route.fulfill({ status: 200, contentType: 'text/plain', body: '00'.repeat(32) });
+        if (apiPath === `/block/${'00'.repeat(32)}`) return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ height: 1000, mediantime: 1899990000 }) });
+        if (apiPath.startsWith('/block-height/')) return route.fulfill({ status: 200, contentType: 'text/plain', body: '11'.repeat(32) });
+        if (apiPath === `/block/${'11'.repeat(32)}`) return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ height: 856, mediantime: 1899990000 - 144 * 30 }) });
+        const statusMatch = apiPath.match(/^\/tx\/([0-9a-f]{64})\/status$/);
+        if (statusMatch && knownFundingTxids.has(statusMatch[1])) return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ confirmed: true, block_height: 900 }) });
+        if (/^\/tx\/([0-9a-f]{64})\/outspend\/(\d+)$/.test(apiPath)) return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ spent: false }) });
+      }
+      return route.fulfill({ status: 404, body: 'not mocked' });
+    });
+
+    await driveHostedPage.goto(`http://127.0.0.1:${hostedPort}/drive-recover`, { waitUntil: 'load' });
+    assert.equal(await driveHostedPage.locator('#recover-drive-load-btn').isVisible(), true);
+    await driveHostedPage.click('#recover-drive-load-btn');
+    await driveHostedPage.locator('#recover-drive-passphrase-wrap').waitFor({ state: 'visible', timeout: 10000 });
+    assert.equal(driveApiCalls.length, 2);
+    assert.equal(driveApiCalls[0].auth, 'Bearer ya29.stub-recover-token');
+    assert.equal(driveApiCalls[1].auth, 'Bearer ya29.stub-recover-token');
+
+    await driveHostedPage.locator('details.settings summary').click();
+    await driveHostedPage.fill('#recover-coordinator', bundle.coordinator_pubkey);
+    await driveHostedPage.fill('#recover-drive-passphrase', drivePassphrase);
+    await driveHostedPage.click('#recover-start');
+    await driveHostedPage.waitForSelector('.entry-card', { timeout: 15000 });
+    assert.equal(await driveHostedPage.locator('.entry-card').count(), 1 + bundle.won_entries.length);
+    const hostedLog = await driveHostedPage.textContent('#recover-request-log');
+    assert.ok(hostedLog.includes('drive.stub.example'), 'request log should list Drive API host');
+    assert.deepEqual(driveHostedErrors, [], `unexpected hosted drive recovery errors: ${driveHostedErrors.join('; ')}`);
+    await driveHostedPage.close();
+    console.log('OK: hosted Google Drive OAuth + Drive API backup recovery verified');
   } finally {
     await new Promise((resolve) => httpServer.close(resolve));
   }

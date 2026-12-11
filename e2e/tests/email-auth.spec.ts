@@ -119,7 +119,7 @@ test.describe("Username/Password Authentication", () => {
 
     // Verify all three save methods appear in order.
     const saveOrder = await page
-      .locator("[data-recovery-save-group='username'] [data-recovery-save]")
+      .locator("[data-recovery-save-group='username'] [data-recovery-save]:not(.is-hidden)")
       .evaluateAll((els) => els.map((el) => el.getAttribute("data-recovery-save")));
     expect(saveOrder).toEqual(["manager", "download", "copy"]);
 

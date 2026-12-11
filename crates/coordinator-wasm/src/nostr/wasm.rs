@@ -199,3 +199,156 @@ pub fn stretch_login_password(username: &str, password: &str) -> Result<Vec<u8>,
     let stretched = stretch(username, password).map_err(NostrError::from)?;
     Ok(stretched.to_vec())
 }
+
+/// Check backup passphrase strength (minimum length, common-password list, forbidden terms).
+/// Returns `null` when acceptable or an error message string when weak.
+#[wasm_bindgen(js_name = "checkBackupPassphrase")]
+pub fn check_backup_passphrase(passphrase: &str, username: Option<String>) -> Option<String> {
+    let mut terms: Vec<&str> = Vec::new();
+    if let Some(ref u) = username {
+        if !u.trim().is_empty() {
+            terms.push(u.as_str());
+        }
+    }
+    coordinator_recover::drive_backup::validate_passphrase(passphrase, &terms).err()
+}
+
+/// Stretch a backup passphrase under `salt` and explicit scrypt parameters.
+/// Called by the log-in Web Worker so the page stays responsive while keeping `nsec` out of the
+/// worker.
+#[wasm_bindgen(js_name = "stretchDrivePassphrase")]
+pub fn stretch_drive_passphrase(
+    passphrase: &str,
+    salt: &[u8],
+    log_n: u8,
+    r: u32,
+    p: u32,
+) -> Result<Vec<u8>, JsValue> {
+    let stretched =
+        coordinator_recover::drive_backup::stretch_passphrase(passphrase, salt, log_n, r, p)
+            .map_err(|e| JsValue::from_str(&e))?;
+    Ok(stretched.to_vec())
+}
+
+/// Seal a recovery key (`nsec`) with an already-stretched 32-byte key from `stretchDrivePassphrase`.
+#[wasm_bindgen(js_name = "sealDriveBackupWithKey")]
+#[allow(clippy::too_many_arguments)]
+pub fn seal_drive_backup_with_key(
+    nsec: &str,
+    stretched_key: &[u8],
+    salt: &[u8],
+    nonce: &[u8],
+    log_n: u8,
+    r: u32,
+    p: u32,
+) -> Result<String, JsValue> {
+    use zeroize::Zeroizing;
+    let key: Zeroizing<[u8; 32]> = Zeroizing::new(
+        stretched_key
+            .try_into()
+            .map_err(|_| JsValue::from_str("stretched key must be 32 bytes"))?,
+    );
+    let salt_arr: [u8; 32] = salt
+        .try_into()
+        .map_err(|_| JsValue::from_str("salt must be 32 bytes"))?;
+    let nonce_arr: [u8; 24] = nonce
+        .try_into()
+        .map_err(|_| JsValue::from_str("nonce must be 24 bytes"))?;
+    let file = coordinator_recover::drive_backup::seal_with_stretched_key(
+        nsec, &key, salt_arr, nonce_arr, log_n, r, p,
+    )
+    .map_err(|e| JsValue::from_str(&e))?;
+    serde_json::to_string_pretty(&file).map_err(|e| JsValue::from_str(&e.to_string()))
+}
+
+/// Seal a recovery key (`nsec`) with a backup passphrase under a fresh random salt and nonce
+/// for visible Google Drive storage (`5day4cast recovery key (encrypted).json`).
+#[wasm_bindgen(js_name = "sealDriveBackup")]
+pub fn seal_drive_backup(
+    nsec: &str,
+    passphrase: &str,
+    username: Option<String>,
+) -> Result<String, JsValue> {
+    use rand::RngCore;
+    let mut salt = [0u8; 32];
+    let mut nonce = [0u8; 24];
+    rand::rng().fill_bytes(&mut salt);
+    rand::rng().fill_bytes(&mut nonce);
+    let mut terms: Vec<&str> = Vec::new();
+    if let Some(ref u) = username {
+        if !u.trim().is_empty() {
+            terms.push(u.as_str());
+        }
+    }
+    let file = coordinator_recover::drive_backup::seal(nsec, passphrase, &terms, salt, nonce)
+        .map_err(|e| JsValue::from_str(&e))?;
+    serde_json::to_string_pretty(&file).map_err(|e| JsValue::from_str(&e.to_string()))
+}
+
+/// Build a salted local verifier JSON string from an already-stretched 32-byte key.
+#[wasm_bindgen(js_name = "makePassphraseVerifierWithKey")]
+pub fn make_passphrase_verifier_with_key(
+    stretched_key: &[u8],
+    salt: &[u8],
+    log_n: u8,
+    r: u32,
+    p: u32,
+) -> Result<String, JsValue> {
+    use zeroize::Zeroizing;
+    let key: Zeroizing<[u8; 32]> = Zeroizing::new(
+        stretched_key
+            .try_into()
+            .map_err(|_| JsValue::from_str("stretched key must be 32 bytes"))?,
+    );
+    let salt_arr: [u8; 32] = salt
+        .try_into()
+        .map_err(|_| JsValue::from_str("salt must be 32 bytes"))?;
+    let verifier = coordinator_recover::drive_backup::make_verifier_from_stretched(
+        &key, salt_arr, log_n, r, p,
+    );
+    serde_json::to_string(&verifier).map_err(|e| JsValue::from_str(&e.to_string()))
+}
+
+/// Build a salted local verifier JSON string for periodic backup passphrase reminders.
+#[wasm_bindgen(js_name = "makePassphraseVerifier")]
+pub fn make_passphrase_verifier(passphrase: &str) -> Result<String, JsValue> {
+    use rand::RngCore;
+    let mut salt = [0u8; 32];
+    rand::rng().fill_bytes(&mut salt);
+    let verifier = coordinator_recover::drive_backup::make_verifier(
+        passphrase,
+        salt,
+        coordinator_recover::drive_backup::VERIFIER_LOG_N,
+        coordinator_recover::drive_backup::VERIFIER_R,
+        coordinator_recover::drive_backup::VERIFIER_P,
+    )
+    .map_err(|e| JsValue::from_str(&e))?;
+    serde_json::to_string(&verifier).map_err(|e| JsValue::from_str(&e.to_string()))
+}
+
+/// Verify an already-stretched 32-byte key against a locally stored verifier JSON string.
+#[wasm_bindgen(js_name = "verifyPassphraseVerifierWithKey")]
+pub fn verify_passphrase_verifier_with_key(
+    stretched_key: &[u8],
+    verifier_json: &str,
+) -> Result<bool, JsValue> {
+    use zeroize::Zeroizing;
+    let key: Zeroizing<[u8; 32]> = Zeroizing::new(
+        stretched_key
+            .try_into()
+            .map_err(|_| JsValue::from_str("stretched key must be 32 bytes"))?,
+    );
+    let verifier: coordinator_recover::drive_backup::PassphraseVerifier =
+        serde_json::from_str(verifier_json).map_err(|e| JsValue::from_str(&e.to_string()))?;
+    coordinator_recover::drive_backup::check_verifier_from_stretched(&key, &verifier)
+        .map_err(|e| JsValue::from_str(&e))
+}
+
+/// Verify a passphrase against a locally stored verifier JSON string.
+#[wasm_bindgen(js_name = "verifyPassphraseVerifier")]
+pub fn verify_passphrase_verifier(passphrase: &str, verifier_json: &str) -> Result<bool, JsValue> {
+    let verifier: coordinator_recover::drive_backup::PassphraseVerifier =
+        serde_json::from_str(verifier_json).map_err(|e| JsValue::from_str(&e.to_string()))?;
+    coordinator_recover::drive_backup::check_verifier(passphrase, &verifier)
+        .map_err(|e| JsValue::from_str(&e))
+}

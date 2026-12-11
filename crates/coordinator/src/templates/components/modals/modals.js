@@ -5,6 +5,8 @@ function resetLoginModal() {
   const extensionError = document.querySelector("#extensionLoginError");
   if (extensionError) extensionError.textContent = "";
 
+  document.getElementById("drivePasswordChangeNotice")?.classList.add("is-hidden");
+
   const usernameInput = document.getElementById("loginUsername");
   if (usernameInput) usernameInput.value = "";
 
@@ -84,6 +86,27 @@ function populateRecoveryKeyControls(prefix, displayId, username, nsec) {
   if (mgrPass) mgrPass.value = nsec || "";
   const status = document.getElementById(`${prefix}SaveStatus`);
   if (status) status.textContent = "";
+
+  const driveOpt = document.getElementById(`${prefix}DriveBackupOption`);
+  const driveToggle = document.getElementById(`${prefix}DriveBackupToggle`);
+  const driveFields = document.getElementById(`${prefix}DriveBackupFields`);
+  const driveSkip = document.getElementById(`${prefix}DriveBackupSkippedNote`);
+  const drivePass = document.getElementById(`${prefix}DrivePassphrase`);
+  const driveConfirm = document.getElementById(`${prefix}DrivePassphraseConfirm`);
+  const driveHelp = document.getElementById(`${prefix}DrivePassphraseHelp`);
+  const driveErr = document.getElementById(`${prefix}DriveBackupError`);
+  if (drivePass) drivePass.value = "";
+  if (driveConfirm) driveConfirm.value = "";
+  if (driveHelp) driveHelp.textContent = "";
+  if (driveErr) driveErr.textContent = "";
+  const driveOn =
+    Boolean(nsec) &&
+    typeof isDriveBackupConfigured === "function" &&
+    isDriveBackupConfigured();
+  driveOpt?.classList.toggle("is-hidden", !driveOn);
+  if (driveToggle) driveToggle.checked = true;
+  driveFields?.classList.remove("is-hidden");
+  driveSkip?.classList.add("is-hidden");
 }
 
 function clearRecoveryKeyControls(prefix, displayId) {
@@ -182,6 +205,104 @@ function attachRecoveryKeySaveControls(prefix, displayId, copyId, getUsername, o
     if (status) status.textContent = msg;
     onSaved?.(msg);
   });
+
+  const driveToggle = document.getElementById(`${prefix}DriveBackupToggle`);
+  driveToggle?.addEventListener("change", () => {
+    const ticked = Boolean(driveToggle.checked);
+    document
+      .getElementById(`${prefix}DriveBackupFields`)
+      ?.classList.toggle("is-hidden", !ticked);
+    document
+      .getElementById(`${prefix}DriveBackupSkippedNote`)
+      ?.classList.toggle("is-hidden", ticked);
+    const err = document.getElementById(`${prefix}DriveBackupError`);
+    if (err) err.textContent = "";
+  });
+
+  document
+    .getElementById(`${prefix}DrivePassphrase`)
+    ?.addEventListener("input", (e) => {
+      const help = document.getElementById(`${prefix}DrivePassphraseHelp`);
+      if (!help) return;
+      const val = e.target.value || "";
+      if (!val) {
+        help.textContent = "";
+        help.classList.remove("is-danger", "is-success");
+        return;
+      }
+      const err =
+        typeof checkDrivePassphrase === "function"
+          ? checkDrivePassphrase(val, getUsername() || "")
+          : null;
+      if (err) {
+        help.textContent = err;
+        help.classList.remove("is-success");
+        help.classList.add("is-danger");
+      } else {
+        help.textContent = "Passphrase strength looks good.";
+        help.classList.remove("is-danger");
+        help.classList.add("is-success");
+      }
+    });
+
+  document
+    .getElementById(`${prefix}DriveBackupButton`)
+    ?.addEventListener("click", async () => {
+      const errEl = document.getElementById(`${prefix}DriveBackupError`);
+      const btn = document.getElementById(`${prefix}DriveBackupButton`);
+      const passInput = document.getElementById(`${prefix}DrivePassphrase`);
+      const confirmInput = document.getElementById(`${prefix}DrivePassphraseConfirm`);
+      const nsec = document.getElementById(displayId)?.value;
+      const username = getUsername() || "";
+      if (errEl) errEl.textContent = "";
+      if (!nsec) return;
+      const passphrase = passInput?.value || "";
+      const confirm = confirmInput?.value || "";
+      if (!passphrase) {
+        if (errEl) errEl.textContent = "Please choose a backup passphrase.";
+        return;
+      }
+      if (passphrase !== confirm) {
+        if (errEl) errEl.textContent = "Backup passphrases do not match.";
+        return;
+      }
+      if (typeof checkDrivePassphrase === "function") {
+        const weak = checkDrivePassphrase(passphrase, username);
+        if (weak) {
+          if (errEl) errEl.textContent = weak;
+          return;
+        }
+      }
+      if (btn) {
+        btn.disabled = true;
+        btn.classList.add("is-loading");
+      }
+      try {
+        const token = await requestGoogleDriveToken();
+        const { backupJson, npub } = await sealKeyForDrive(nsec, passphrase, username);
+        await uploadDriveBackupFile(token, backupJson);
+        const verifierJson = await createLocalPassphraseVerifier(passphrase);
+        saveDriveBackupReminder(npub, verifierJson);
+        if (passInput) passInput.value = "";
+        if (confirmInput) confirmInput.value = "";
+        const help = document.getElementById(`${prefix}DrivePassphraseHelp`);
+        if (help) help.textContent = "";
+        const msg = `Encrypted backup saved to your Google Drive as ${DRIVE_BACKUP_FILENAME}.`;
+        const status = document.getElementById(`${prefix}SaveStatus`);
+        if (status) status.textContent = msg;
+        onSaved?.(msg);
+      } catch (error) {
+        if (errEl) {
+          errEl.textContent =
+            error?.message || "Could not save encrypted backup to Google Drive.";
+        }
+      } finally {
+        if (btn) {
+          btn.disabled = false;
+          btn.classList.remove("is-loading");
+        }
+      }
+    });
 }
 
 let activeAuthManager = null;
@@ -466,6 +587,28 @@ class AuthManager {
       ?.addEventListener("click", () =>
         closeModal(document.getElementById("showRecoveryKeyModal")),
       );
+
+    document
+      .getElementById("driveReminderCheckButton")
+      ?.addEventListener("click", () => this.handleDriveReminderCheck());
+    document
+      .getElementById("driveReminderForgotButton")
+      ?.addEventListener("click", () => this.handleDriveReminderForgot());
+    document
+      .getElementById("driveReminderCloseButton")
+      ?.addEventListener("click", () =>
+        closeModal(document.getElementById("drivePassphraseReminderModal")),
+      );
+    document
+      .getElementById("drivePassphraseReminderModal")
+      ?.addEventListener("fw:modal-closed", () => {
+        const input = document.getElementById("driveReminderPassphrase");
+        if (input) input.value = "";
+        const err = document.getElementById("driveReminderError");
+        if (err) err.textContent = "";
+        const st = document.getElementById("driveReminderStatus");
+        if (st) st.textContent = "";
+      });
 
     document
       .getElementById("logoutNavClick")
@@ -1148,6 +1291,7 @@ class AuthManager {
         },
       );
 
+      const resetNpub = await session.nostrClient.getPublicKey?.().catch(() => null);
       this.forgotChallenge = null;
       this.forgotUsername = null;
       this.forgotSignedChallenge = null;
@@ -1157,6 +1301,14 @@ class AuthManager {
       closeModal(document.getElementById("forgotPasswordModal"));
       resetLoginModal();
       openModal(document.getElementById("loginModal"));
+
+      const hasDriveBackup =
+        (typeof getDriveBackupReminder === "function" &&
+          Boolean(resetNpub && getDriveBackupReminder(resetNpub))) ||
+        (typeof hasAnyDriveBackupReminder === "function" && hasAnyDriveBackupReminder());
+      if (hasDriveBackup) {
+        document.getElementById("drivePasswordChangeNotice")?.classList.remove("is-hidden");
+      }
 
       const loginError = document.querySelector("#usernameLoginError");
       if (loginError) {
@@ -1275,8 +1427,84 @@ class AuthManager {
     document.body.dispatchEvent(new CustomEvent("fw:login"));
     session.nostrClient
       ?.getPublicKey?.()
-      .then((npub) => setOwnerTag(npub))
+      .then((npub) => {
+        setOwnerTag(npub);
+        this.maybeShowDriveBackupReminder(npub);
+      })
       .catch(() => {});
+  }
+
+  maybeShowDriveBackupReminder(npub) {
+    if (
+      typeof isDriveBackupReminderDue !== "function" ||
+      !isDriveBackupReminderDue(npub)
+    ) {
+      return;
+    }
+    this.driveReminderNpub = npub;
+    const modal = document.getElementById("drivePassphraseReminderModal");
+    if (modal) openModal(modal);
+  }
+
+  async handleDriveReminderCheck() {
+    const input = document.getElementById("driveReminderPassphrase");
+    const errEl = document.getElementById("driveReminderError");
+    const statusEl = document.getElementById("driveReminderStatus");
+    const btn = document.getElementById("driveReminderCheckButton");
+    if (errEl) errEl.textContent = "";
+    if (statusEl) statusEl.textContent = "";
+    const passphrase = input?.value || "";
+    if (!passphrase) {
+      if (errEl) errEl.textContent = "Please enter your backup passphrase.";
+      return;
+    }
+    const npub =
+      this.driveReminderNpub ||
+      (await session.nostrClient?.getPublicKey?.().catch(() => null));
+    const entry =
+      typeof getDriveBackupReminder === "function" ? getDriveBackupReminder(npub) : null;
+    if (!entry?.verifier) {
+      closeModal(document.getElementById("drivePassphraseReminderModal"));
+      return;
+    }
+    if (btn) {
+      btn.disabled = true;
+      btn.classList.add("is-loading");
+    }
+    try {
+      const ok = await verifyLocalPassphrase(passphrase, entry.verifier);
+      if (input) input.value = "";
+      if (ok) {
+        markDriveBackupReminderChecked(npub);
+        if (statusEl) {
+          statusEl.textContent =
+            "Passphrase confirmed! Checked locally with no server request.";
+        }
+      } else if (errEl) {
+        errEl.textContent =
+          "That passphrase does not match your backup. Try again or make a new backup below.";
+      }
+    } catch (error) {
+      if (errEl) {
+        errEl.textContent = error?.message || "Could not verify backup passphrase.";
+      }
+    } finally {
+      if (btn) {
+        btn.disabled = false;
+        btn.classList.remove("is-loading");
+      }
+    }
+  }
+
+  handleDriveReminderForgot() {
+    closeModal(document.getElementById("drivePassphraseReminderModal"));
+    const showKeyBtn = document.getElementById("showRecoveryKeyButton");
+    if (showKeyBtn?.dataset?.username) {
+      this.openShowRecoveryKeyModal(showKeyBtn.dataset.username);
+      return;
+    }
+    // Navigate to the Wallet page where "Show my recovery key" lives.
+    document.querySelector('[hx-get="/payouts"]')?.click();
   }
 
   // Keeps this login for reloads and other tabs, then tells those tabs.

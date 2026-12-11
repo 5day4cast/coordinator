@@ -40,6 +40,13 @@ enum Request {
     /// Create (or replace) the active recovery session from a public key (hex or npub) for
     /// external NIP-44 decryption via a browser NIP-07 extension.
     InitPubkey { pubkey: String, network: String },
+    /// Unseal an encrypted Google Drive backup JSON with `passphrase` inside WASM and initialize
+    /// the recovery session without exposing the decrypted `nsec` to JS.
+    InitDriveBackup {
+        backup: Value,
+        passphrase: String,
+        network: String,
+    },
     /// Ciphertexts awaiting external NIP-44 decryption (e.g. `window.nostr.nip44.decrypt`).
     PendingDecryptions,
     /// Supply externally decrypted NIP-44 plaintexts for the active public-key session.
@@ -199,6 +206,31 @@ impl Core {
                 self.active_batch = None;
                 Ok(json!({
                     "pubkey": pubkey_hex,
+                    "network": network.to_string(),
+                }))
+            }
+            Request::InitDriveBackup {
+                backup,
+                mut passphrase,
+                network,
+            } => {
+                verify_host_rng()?;
+                let network = parse_network(&network).map_err(|e| e.to_string())?;
+                let file: coordinator_recover::drive_backup::DriveBackupFile = match backup {
+                    Value::String(s) => coordinator_recover::drive_backup::parse_json(&s)?,
+                    other => serde_json::from_value(other)
+                        .map_err(|e| format!("invalid encrypted backup JSON: {e}"))?,
+                };
+                let unsealed = coordinator_recover::drive_backup::unseal(&file, &passphrase);
+                passphrase.zeroize();
+                let nsec = unsealed?;
+                let identity = Identity::from_nsec(&nsec).map_err(|e| e.to_string())?;
+                let pubkey_hex = identity.pubkey().to_hex();
+                self.session = Some(Session::new(identity, network));
+                self.active_batch = None;
+                Ok(json!({
+                    "pubkey": pubkey_hex,
+                    "npub": file.npub,
                     "network": network.to_string(),
                 }))
             }
@@ -1226,5 +1258,65 @@ mod tests {
         )
         .unwrap();
         assert_eq!(claimed["plan"]["steps"][0]["label"], "outcome");
+    }
+
+    #[test]
+    fn init_drive_backup_unseals_inside_wasm_and_recovers_entry() {
+        let bundle: EventsBundle = serde_json::from_str(include_str!(
+            "../../coordinator-recover/tests/fixtures/v1/events.json"
+        ))
+        .unwrap();
+        let passphrase = "cedar-compass-harbor-831";
+        let backup = coordinator_recover::drive_backup::seal_with_params(
+            &bundle.player_secret_hex,
+            passphrase,
+            &[],
+            [7u8; 32],
+            [8u8; 24],
+            10,
+            1,
+            1,
+        )
+        .unwrap();
+        let backup_json = serde_json::to_string(&backup).unwrap();
+
+        let mut core = Core::new();
+        assert!(call(
+            &mut core,
+            json!({
+                "op": "init_drive_backup",
+                "backup": backup_json,
+                "passphrase": "wrong-passphrase-1234",
+                "network": "signet",
+            })
+        )
+        .is_err());
+
+        let init = call(
+            &mut core,
+            json!({
+                "op": "init_drive_backup",
+                "backup": backup_json,
+                "passphrase": passphrase,
+                "network": "signet",
+            }),
+        )
+        .unwrap();
+        assert_eq!(init["npub"], backup.npub);
+        assert!(init.get("nsec").is_none());
+
+        call(
+            &mut core,
+            json!({"op": "set_coordinator", "pubkey": bundle.coordinator_pubkey}),
+        )
+        .unwrap();
+        call(
+            &mut core,
+            json!({"op": "add_events", "events": bundle.events}),
+        )
+        .unwrap();
+        let loaded = call(&mut core, json!({"op": "load"})).unwrap();
+        assert_eq!(loaded["entries"], 1 + bundle.won_entries.len());
+        assert_eq!(loaded["warnings"], json!([]));
     }
 }

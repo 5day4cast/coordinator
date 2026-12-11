@@ -244,9 +244,21 @@ max_fee_percent = 10       # no child pays more than this share of what its pare
 
 ### The recovery page
 
-The page does the DLC flows of the CLI (find records, inspect, build and broadcast the outcome or expiry, split and win transactions) in the browser, with the same step timing. Without a coordinator key or relays in its form or the recovery file, it uses the ones the release was built with. Escrow refunds and unrolls need arkd's gRPC API and stay in the CLI. The page's script only fetches what the WASM module asks for and shows its answers; the nsec goes into the module and the form field is cleared.
+The page does the DLC flows of the CLI (find records, inspect, build and broadcast the outcome or expiry, split and win transactions) and Arkade escrow refunds in the browser, with the same step timing. Without a coordinator key or relays in its form or the recovery file, it uses the ones the release was built with. The page's script only fetches what the WASM module asks for and shows its answers; the nsec goes into the module and the form field is cleared.
 
-On the coordinator, `/recover` is a server-rendered shell around `templates/static/recover.js` and the WASM package the site already serves. Its Content-Security-Policy is the public pages' own, except that it may connect to any `https:` or `wss:` origin, for the relays and Esplora the player chooses.
+On the coordinator, `/recover` is a server-rendered shell around `recover.js` and the minimal recovery-only WASM module. Its Content-Security-Policy is the public pages' own, except that it may connect to any `https:` or `wss:` origin, for the relays, Esplora, Arkade server, and Google Drive API the player chooses.
+
+### Google Drive encrypted recovery key backup
+
+Players may optionally back up their recovery key (`nsec`) to their own Google Drive as a visible file named `5day4cast recovery key (encrypted).json`.
+
+- **Browser-only, zero third-party script.** The browser opens a hand-written Google OAuth 2.0 redirect flow with scope `https://www.googleapis.com/auth/drive.file` (touching only files created by this app) and calls the Google Drive REST API directly with `fetch`. The coordinator never receives the Google identity, OAuth token, backup passphrase, or recovery key, and stores nothing new.
+- **Fresh seal.** Inside WebAssembly, the recovery key is encrypted with `XChaCha20-Poly1305` under a key derived from the player's backup passphrase via `scrypt` (`N=2^20`, `r=2`, `p=1`, 256 MiB memory) with a fresh 32-byte random salt and 24-byte random nonce on every backup. The file stores format version, scrypt parameters, salt, nonce, ciphertext, `npub`, and a short recovery note; it never carries a username or reuses the login vault blob.
+- **Threat model.** This backup is as strong as the player's Google account and backup passphrase together. An attacker needs both access to the Google Drive file and the backup passphrase. A player who picks a weak passphrase and loses control of their Google account loses their recovery key; the browser therefore checks passphrase length and refuses common passwords, and password manager / local download / copy remain available for players who do not want Google Drive.
+- **Privacy.** Google learns which Google accounts authorize the 5day4cast OAuth client and when the encrypted file is written or read, though Google cannot decrypt the recovery key without the backup passphrase.
+- **Account password changes.** The Google Drive backup does not follow account password changes. If a password-account player reused their account password as their backup passphrase, the Drive file still opens with the old passphrase until they write a new backup.
+- **Recovery.** Both `5day4cast-recovery.html` (and `/recover`) and `coordinator-recover --drive-backup <file>` unseal `5day4cast recovery key (encrypted).json` locally with the backup passphrase. Hosted origins can fetch the file from Google Drive after Google sign-in; opened from disk (`file://`), the player downloads the file from Google Drive and selects it locally.
+
 
 #### Hosting it anywhere
 

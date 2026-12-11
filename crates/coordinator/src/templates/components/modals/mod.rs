@@ -47,6 +47,9 @@ pub fn auth_modals(recovery: RecoveryHelp, satchel: Option<&str>) -> Markup {
         // Show Recovery Key Modal (password accounts)
         (show_recovery_key_modal(recovery))
 
+        // Periodic Google Drive Backup Passphrase Reminder Modal
+        (drive_passphrase_reminder_modal())
+
         // Payment Modal (for entry ticket payments)
         (payment_modal(satchel.is_some()))
 
@@ -101,6 +104,15 @@ pub fn recovery_key_save_controls(
     copy_id: &str,
     recovery_text: &str,
 ) -> Markup {
+    let drive_opt_id = format!("{prefix}DriveBackupOption");
+    let drive_toggle_id = format!("{prefix}DriveBackupToggle");
+    let drive_fields_id = format!("{prefix}DriveBackupFields");
+    let drive_pass_id = format!("{prefix}DrivePassphrase");
+    let drive_pass_help_id = format!("{prefix}DrivePassphraseHelp");
+    let drive_confirm_id = format!("{prefix}DrivePassphraseConfirm");
+    let drive_btn_id = format!("{prefix}DriveBackupButton");
+    let drive_err_id = format!("{prefix}DriveBackupError");
+    let drive_skip_id = format!("{prefix}DriveBackupSkippedNote");
     let form_id = format!("{prefix}PasswordManagerForm");
     let mgr_user_id = format!("{prefix}ManagerUsername");
     let mgr_pass_id = format!("{prefix}ManagerPassword");
@@ -109,7 +121,50 @@ pub fn recovery_key_save_controls(
     let status_id = format!("{prefix}SaveStatus");
     html! {
         div class="recovery-save-group mt-4" data-recovery-save-group=(prefix) {
-            div class="recovery-default-slot" data-recovery-default-slot=(prefix) {}
+            div class="recovery-default-slot" data-recovery-default-slot=(prefix) {
+                div id=(drive_opt_id) class="recovery-save-option is-hidden"
+                    data-recovery-save="google-drive" {
+                    label class="checkbox recovery-save-heading" {
+                        input type="checkbox" id=(drive_toggle_id) checked;
+                        " Back up encrypted recovery key to Google Drive (recommended)"
+                    }
+                    div id=(drive_fields_id) class="mt-2" {
+                        p class="help mb-2" {
+                            "Choose a backup passphrase used only to open this encrypted file. "
+                            "You need both your Google account and this passphrase to recover."
+                        }
+                        div class="field" {
+                            label class="label is-small" for=(drive_pass_id) { "Backup passphrase" }
+                            div class="control" {
+                                input class="input is-small" type="password" id=(drive_pass_id)
+                                      autocomplete="new-password" spellcheck="false"
+                                      placeholder="At least 12 characters, not a common password";
+                            }
+                            p class="help" id=(drive_pass_help_id) {}
+                        }
+                        div class="field" {
+                            label class="label is-small" for=(drive_confirm_id) { "Confirm backup passphrase" }
+                            div class="control" {
+                                input class="input is-small" type="password" id=(drive_confirm_id)
+                                      autocomplete="new-password" spellcheck="false"
+                                      placeholder="Re-enter backup passphrase";
+                            }
+                        }
+                        p class="help is-danger" id=(drive_err_id) role="alert" {}
+                        button type="button" class="button is-primary is-fullwidth mt-2" id=(drive_btn_id) {
+                            "Save encrypted backup to Google Drive"
+                        }
+                        p class="help mt-2" {
+                            "Google learns that you use 5day4cast, though it cannot read your recovery key "
+                            "without your backup passphrase. Written directly from your browser as a visible "
+                            "file (" code { "5day4cast recovery key (encrypted).json" } "); never sent to 5day4cast."
+                        }
+                    }
+                    p class="help is-warning is-hidden mt-2" id=(drive_skip_id) {
+                        "Google Drive backup skipped — save your recovery key using one of the options below before continuing."
+                    }
+                }
+            }
 
             form id=(form_id) class="recovery-save-option" data-recovery-save="manager"
                  method="post" {
@@ -189,6 +244,14 @@ fn login_modal() -> Markup {
                     button id="closeLoginModal" class="delete" aria-label="close" {}
                 }
                 section class="modal-card-body" {
+                    div id="drivePasswordChangeNotice" class="notification is-warning is-light is-hidden mb-3" {
+                        p {
+                            strong { "Google Drive backup note: " }
+                            "Your encrypted Google Drive backup does not follow your account password. "
+                            "If you used your old password as your backup passphrase, it still opens with the old one. "
+                            "After logging in, open Wallet → Show my recovery key to write a new backup."
+                        }
+                    }
                     (session_note())
                     (auth_tabs("usernameLogin", "extensionLogin"))
 
@@ -633,6 +696,50 @@ fn show_recovery_key_modal(recovery: RecoveryHelp) -> Markup {
     }
 }
 
+fn drive_passphrase_reminder_modal() -> Markup {
+    html! {
+        div id="drivePassphraseReminderModal" class="modal auth-modal" role="dialog" aria-modal="true"
+            aria-labelledby="drivePassphraseReminderTitle" tabindex="-1" data-telemetry="off" {
+            div class="modal-background" {}
+            div class="modal-card" {
+                header class="modal-card-head" {
+                    p id="drivePassphraseReminderTitle" class="modal-card-title" {
+                        "Check Your Google Drive Backup Passphrase"
+                    }
+                    button class="delete" aria-label="close" id="closeDriveReminderModal" {}
+                }
+                section class="modal-card-body" {
+                    p class="mb-4" {
+                        "It has been a while since you checked your encrypted Google Drive backup passphrase. "
+                        "Enter it below to confirm you still remember it — checked locally in this browser with no network request."
+                    }
+                    div class="field" {
+                        label class="label" for="driveReminderPassphrase" { "Backup passphrase" }
+                        div class="control" {
+                            input class="input" type="password" id="driveReminderPassphrase"
+                                  autocomplete="off" spellcheck="false"
+                                  placeholder="Enter your backup passphrase" data-initial-focus;
+                        }
+                    }
+                    p class="help is-danger" id="driveReminderError" role="alert" {}
+                    p class="help is-success" id="driveReminderStatus" aria-live="polite" {}
+                    div class="buttons mt-4" {
+                        button type="button" class="button is-primary is-fullwidth" id="driveReminderCheckButton" {
+                            "Check passphrase"
+                        }
+                        button type="button" class="button is-warning is-light is-fullwidth" id="driveReminderForgotButton" {
+                            "I forgot it: make a new backup"
+                        }
+                        button type="button" class="button is-light is-fullwidth" id="driveReminderCloseButton" {
+                            "Remind me later"
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 fn payout_modal() -> Markup {
     html! {
         div id="payoutModal" class="modal" role="dialog" aria-modal="true" aria-labelledby="payoutModalTitle" tabindex="-1" {
@@ -788,5 +895,9 @@ mod tests {
         assert!(html.contains(r#"id="revealManagerPassword" autocomplete="new-password""#));
         assert!(html.contains(r#"id="revealDownloadButton""#));
         assert!(html.contains(r#"id="copyRevealNsec""#));
+        assert!(html.contains(r#"id="usernameDriveBackupToggle" checked"#));
+        assert!(html.contains(r#"id="revealDriveBackupToggle" checked"#));
+        assert!(html.contains(r#"id="drivePassphraseReminderModal""#));
+        assert!(html.contains("Google learns that you use 5day4cast"));
     }
 }

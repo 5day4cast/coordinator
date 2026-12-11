@@ -55,6 +55,15 @@ function initWasm() {
           chatMessageKind: wasm.chatMessageKind,
           // A Nostr-extension sign-up's own profile name (shared/nostr_profile.js).
           readProfileName: wasm.readProfileName,
+          // Browser-only encrypted Google Drive recovery key backup (shared/drive_backup.js).
+          checkBackupPassphrase: wasm.checkBackupPassphrase,
+          stretchDrivePassphrase: wasm.stretchDrivePassphrase,
+          sealDriveBackup: wasm.sealDriveBackup,
+          sealDriveBackupWithKey: wasm.sealDriveBackupWithKey,
+          makePassphraseVerifier: wasm.makePassphraseVerifier,
+          makePassphraseVerifierWithKey: wasm.makePassphraseVerifierWithKey,
+          verifyPassphraseVerifier: wasm.verifyPassphraseVerifier,
+          verifyPassphraseVerifierWithKey: wasm.verifyPassphraseVerifierWithKey,
         };
         session.nostrClient = new wasm.NostrClientWrapper();
       })
@@ -127,6 +136,46 @@ async function deriveLoginCredentials(username, password) {
     return session.wasm.LoginCredentials.derive(username, password);
   }
   return session.wasm.LoginCredentials.fromStretched(stretched);
+}
+
+// Stretch a Drive backup passphrase off the page's thread; falls back to page WASM.
+async function stretchDrivePassphrase(passphrase, salt, logN, r, p) {
+  await initWasm();
+  const url = document.body.dataset.loginWorker;
+  if (url && wasmModule && typeof Worker !== "undefined") {
+    try {
+      return await new Promise((resolve, reject) => {
+        const worker = new Worker(
+          loginWorkerPolicy ? loginWorkerPolicy.createScriptURL(url) : url,
+        );
+        const done = (settle) => (value) => {
+          worker.terminate();
+          settle(value);
+        };
+        worker.onmessage = (event) =>
+          event.data?.stretched instanceof Uint8Array
+            ? done(resolve)(event.data.stretched)
+            : done(reject)(new Error(event.data?.error || "drive stretch worker failed"));
+        worker.onerror = (event) => {
+          event.preventDefault?.();
+          done(reject)(new Error(event.message || "drive stretch worker failed"));
+        };
+        worker.postMessage({
+          module: wasmModule,
+          glue: new URL(wasmUrls().glue, location.origin).href,
+          op: "drive_stretch",
+          passphrase,
+          salt,
+          logN,
+          r,
+          p,
+        });
+      });
+    } catch (error) {
+      console.warn("Stretching backup passphrase on the page:", error.message);
+    }
+  }
+  return session.wasm.stretchDrivePassphrase(passphrase, salt, logN, r, p);
 }
 
 // Whether someone is logged in, with a signer and a wallet.

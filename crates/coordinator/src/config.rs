@@ -1798,6 +1798,20 @@ pub struct UISettings {
     /// still loading, pages fall back to `/satellite.mp4` and `/satellite/{sector}/{view}`.
     #[serde(default)]
     pub satellite: Option<MediaFolderSettings>,
+    /// Optional Google Cloud OAuth 2.0 Web Client ID for backing up passphrase-sealed recovery
+    /// keys directly from the player's browser to their Google Drive (`drive.file` scope).
+    /// The coordinator never receives the OAuth token, Google identity, passphrase, or key.
+    #[serde(default)]
+    pub google_drive_client_id: Option<String>,
+    /// Optional override for the Google OAuth 2.0 authorization endpoint (defaults to
+    /// `https://accounts.google.com/o/oauth2/v2/auth`). Loopback `http://` is permitted off mainnet
+    /// for stubbed browser tests.
+    #[serde(default)]
+    pub google_drive_oauth_url: Option<String>,
+    /// Optional override for the Google Drive API origin (defaults to `https://www.googleapis.com`).
+    /// Added to CSP `connect-src` when `google_drive_client_id` is set.
+    #[serde(default)]
+    pub google_drive_api_url: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -1840,6 +1854,9 @@ impl Default for UISettings {
             music: None,
             loops: None,
             satellite: None,
+            google_drive_client_id: None,
+            google_drive_oauth_url: None,
+            google_drive_api_url: None,
         }
     }
 }
@@ -1862,6 +1879,17 @@ impl UISettings {
         }
         for url in &self.profile_relays {
             relay_address("ui_settings.profile_relays", url)?;
+        }
+        if let Some(id) = &self.google_drive_client_id {
+            if id.trim().is_empty() {
+                anyhow::bail!("ui_settings.google_drive_client_id must not be empty");
+            }
+        }
+        if let Some(url) = &self.google_drive_oauth_url {
+            google_drive_endpoint("ui_settings.google_drive_oauth_url", url, network)?;
+        }
+        if let Some(url) = &self.google_drive_api_url {
+            google_drive_endpoint("ui_settings.google_drive_api_url", url, network)?;
         }
         let Some(url) = &self.satchel_url else {
             return Ok(());
@@ -1896,6 +1924,53 @@ impl UISettings {
             .filter_map(|url| relay_address("ui_settings.profile_relays", url).ok())
             .collect()
     }
+
+    pub fn google_drive_client_id(&self) -> Option<String> {
+        self.google_drive_client_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned)
+    }
+
+    /// The Drive REST API origin added to CSP `connect-src` whenever Google Drive backup is on.
+    pub fn google_drive_connect_origin(&self) -> Option<String> {
+        self.google_drive_client_id()?;
+        Some(
+            self.google_drive_api_url
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or("https://www.googleapis.com")
+                .trim_end_matches('/')
+                .to_owned(),
+        )
+    }
+}
+
+fn google_drive_endpoint(
+    setting: &str,
+    url: &str,
+    network: Network,
+) -> Result<String, anyhow::Error> {
+    let parsed = reqwest::Url::parse(url)
+        .map_err(|error| anyhow!("{setting} {url:?} is not a URL: {error}"))?;
+    let loopback = parsed
+        .host_str()
+        .is_some_and(|host| host == "localhost" || host == "127.0.0.1" || host == "[::1]");
+    let allowed = parsed.scheme() == "https"
+        || (network != Network::Bitcoin && parsed.scheme() == "http" && loopback);
+    if !allowed || parsed.host_str().is_none() {
+        anyhow::bail!("{setting} must be https:// (or loopback http:// off mainnet), not {url:?}");
+    }
+    if !parsed.username().is_empty()
+        || parsed.password().is_some()
+        || parsed.query().is_some()
+        || parsed.fragment().is_some()
+    {
+        anyhow::bail!("{setting} must carry no credentials, query or fragment: {url:?}");
+    }
+    Ok(parsed.as_str().trim_end_matches('/').to_owned())
 }
 
 /// `url` as the browser opens the chat relay (see [`relay_address`]).

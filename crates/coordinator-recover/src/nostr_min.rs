@@ -110,6 +110,10 @@ impl SecretKey {
         self.pubkey
     }
 
+    pub(crate) fn secret_bytes(&self) -> &[u8; 32] {
+        &self.bytes
+    }
+
     fn as_secp(&self) -> Result<SecpSecretKey, &'static str> {
         SecpSecretKey::from_slice(&*self.bytes).map_err(|_| "invalid secret key")
     }

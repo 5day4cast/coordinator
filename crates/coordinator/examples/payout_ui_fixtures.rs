@@ -74,6 +74,9 @@ fn main() -> Result<(), Box<dyn Error>> {
         mainnet_signup: true,
         songs: &[],
         satellite_url: "/satellite.mp4",
+        google_drive_client_id: None,
+        google_drive_oauth_url: None,
+        google_drive_api_url: None,
     };
     for (name, rows, default_address) in [
         ("payouts", payouts.as_slice(), Some(address)),

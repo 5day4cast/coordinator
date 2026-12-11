@@ -22,6 +22,7 @@ pub mod attestation;
 pub mod chain;
 pub mod contract;
 pub mod defaults;
+pub mod drive_backup;
 pub mod escrow;
 pub mod fees;
 mod identity;

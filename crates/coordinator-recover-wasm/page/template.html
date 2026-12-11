@@ -41,6 +41,22 @@
           </div>
 
           <div class="field">
+            <label for="recover-drive-file">Or choose your encrypted Google Drive backup (<code>5day4cast recovery key (encrypted).json</code>)</label>
+            <input id="recover-drive-file" type="file" accept=".json,application/json">
+            <p class="hint" id="recover-drive-file-status">Unsealed locally inside WebAssembly with your backup passphrase; never uploaded.</p>
+          </div>
+
+          <div class="field" id="recover-drive-passphrase-wrap" hidden>
+            <label for="recover-drive-passphrase">Backup passphrase</label>
+            <input id="recover-drive-passphrase" type="password" autocomplete="off" spellcheck="false" placeholder="Passphrase used when saving to Google Drive">
+          </div>
+
+          <div class="field">
+            <button type="button" id="recover-drive-load-btn" class="btn btn-secondary">Load backup from Google Drive</button>
+            <p class="hint" id="recover-drive-load-status">Signs in to Google in your browser to download <code>5day4cast recovery key (encrypted).json</code>; Google learns that you use 5day4cast, though it cannot read your key without your passphrase.</p>
+          </div>
+
+          <div class="field">
             <button type="button" id="recover-extension-btn" class="btn btn-secondary">Sign in with Nostr extension</button>
             <p class="hint" id="recover-extension-status">For accounts created with a NIP-07 Nostr extension that supports NIP-44 decryption.</p>
           </div>
