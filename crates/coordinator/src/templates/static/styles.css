@@ -756,18 +756,6 @@ tr.is-clickable:hover {
     /* Signing cards */
     
 
-    /* QR code container */
-    #qrContainer {
-        max-width: 100%;
-        overflow: hidden;
-    }
-
-    #qrContainer bitcoin-qr {
-        max-width: 280px;
-        margin: 0 auto;
-        display: block;
-    }
-
     /* Checkbox improvements */
     .checkbox {
         display: flex;
@@ -829,11 +817,6 @@ tr.is-clickable:hover {
 
     .modal-card-title {
         font-size: 1.1rem;
-    }
-
-    /* QR code smaller */
-    #qrContainer bitcoin-qr {
-        max-width: 240px;
     }
 }
 

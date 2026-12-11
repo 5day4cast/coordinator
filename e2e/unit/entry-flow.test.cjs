@@ -604,7 +604,8 @@ function payingPlayer({ ticket = () => ({ ok: true, json: async () => ({ ticket_
   payment_request: "lnbc53000n1ticket", ...price(), keymeld_session_id: "session",
   keymeld_registration: { user_id: "ticket", session_id: "session", payout_policy: "policy" } }) }),
   entry = () => ({ ok: true, json: async () => ({ id: "entry" }) }), sessionStorage,
-  unpaid = null, listed = [], timers = null, paid = null, satchel = null, navigator = {} } = {}) {
+  unpaid = null, listed = [], timers = null, paid = null, satchel = null, navigator = {},
+  matchMedia = null, execCommand = () => false } = {}) {
   const { elements, document } = entryPage();
   // The Satchel wallet this site offers beside Zeus, when it names one.
   if (satchel) {
@@ -621,6 +622,7 @@ function payingPlayer({ ticket = () => ({ ok: true, json: async () => ({ ticket_
     copyFeedback: element(),
     ticketPaymentError: element({ classes: ["is-hidden"] }),
     qrContainer: element(),
+    copyInvoiceButton: element(),
     walletLinkLightning: element(),
     walletLinkZeus: element(),
     walletLinkCashApp: element(),
@@ -633,7 +635,10 @@ function payingPlayer({ ticket = () => ({ ok: true, json: async () => ({ ticket_
   Object.assign(document, {
     createElement: () => element({
       replaceWith() {},
+      select() {},
+      remove() {},
     }),
+    execCommand,
     querySelectorAll: () => [],
     addEventListener: (type, listener) => (documentListeners[type] ??= new Set()).add(listener),
     removeEventListener: (type, listener) => documentListeners[type]?.delete(listener),
@@ -645,6 +650,7 @@ function payingPlayer({ ticket = () => ({ ok: true, json: async () => ({ ticket_
   const requests = [];
   const page = loggedIn({
     navigator,
+    ...(matchMedia ? { matchMedia } : {}),
     sessionStorage,
     htmx: { process: () => {} },
     openModal: (dialog) => dialog.classList.add("is-active"),
@@ -779,6 +785,70 @@ test("mobile payments retain app links, while Cash App remains limited to mainne
     assert.ok(signet.elements.walletLinkCashApp.classList.contains("is-hidden"));
     assert.ok(!signet.elements.walletLinkZeus.classList.contains("is-hidden"));
   }
+});
+
+test("mobile-sized screens copy via the Copy invoice button without QR-code wording", async () => {
+  const copied = [];
+  let matches = true;
+  const listeners = new Set();
+  const matchMedia = (query) => {
+    assert.equal(query, "(max-width: 768px)");
+    return {
+      get matches() { return matches; },
+      addEventListener: (_type, listener) => listeners.add(listener),
+      removeEventListener: (_type, listener) => listeners.delete(listener),
+    };
+  };
+  const phone = payingPlayer({
+    navigator: {
+      userAgent: "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X)",
+      clipboard: { writeText: async (text) => copied.push(text) },
+    },
+    matchMedia,
+  });
+  const { done } = await phone.pay();
+  assert.equal(phone.elements.copyFeedback.textContent, "Open a wallet below, or copy the invoice");
+  assert.doesNotMatch(phone.elements.copyFeedback.textContent, /QR/);
+
+  await phone.elements.copyInvoiceButton.onclick();
+  assert.deepEqual(copied, ["lnbc53000n1ticket"]);
+  assert.equal(phone.elements.copyFeedback.textContent, "✓ Invoice copied");
+
+  // Growing past mobile restores the tablet/QR hint once the modal finishes or resizes.
+  phone.announce("fw:ticket-paid");
+  await done;
+  assert.equal(phone.elements.copyInvoiceButton.onclick, null);
+  assert.equal(listeners.size, 0);
+
+  // Copy failure on a mobile-sized screen never tells the player to scan a hidden QR code.
+  const failing = payingPlayer({
+    navigator: {
+      userAgent: "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X)",
+      clipboard: { writeText: async () => { throw new Error("denied"); } },
+    },
+    matchMedia,
+    execCommand: () => false,
+  });
+  await failing.pay();
+  await failing.elements.copyInvoiceButton.onclick();
+  assert.equal(failing.elements.copyFeedback.textContent, "Could not copy. Open a wallet below instead.");
+
+  // A narrow desktop window with no wallet links still prompts to copy the invoice.
+  const narrowDesktop = payingPlayer({ matchMedia });
+  await narrowDesktop.pay();
+  assert.equal(narrowDesktop.elements.copyFeedback.textContent, "Copy the invoice to pay from your wallet");
+
+  // On a wider tablet screen, the QR code is shown and the prompt mentions tapping it.
+  matches = false;
+  const tablet = payingPlayer({
+    navigator: { userAgent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15)", maxTouchPoints: 5 },
+    matchMedia,
+  });
+  await tablet.pay();
+  assert.equal(
+    tablet.elements.copyFeedback.textContent,
+    "Tap the QR code to copy the invoice, or open a wallet below",
+  );
 });
 
 function closeDialog(modal) {

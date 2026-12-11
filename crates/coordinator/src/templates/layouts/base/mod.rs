@@ -176,6 +176,7 @@ mod tests {
     fn satchel_is_offered_only_when_configured() {
         let html = page();
         assert!(html.contains(r#"id="walletLinkZeus""#));
+        assert!(html.contains(r#"id="copyInvoiceButton""#));
         assert!(!html.contains("Satchel"));
         assert!(!html.contains("data-satchel"));
 

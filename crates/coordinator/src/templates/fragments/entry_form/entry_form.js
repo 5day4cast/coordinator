@@ -170,6 +170,7 @@ class Entry {
     const $copyFeedback = document.getElementById("copyFeedback");
     const $error = document.getElementById("ticketPaymentError");
     const $qrContainer = document.getElementById("qrContainer");
+    const $copyButton = document.getElementById("copyInvoiceButton");
 
     // The wallet draws the QR code from the invoice after checking that it
     // charges the ticket price on this network; an <img> of it can run nothing.
@@ -216,10 +217,34 @@ class Entry {
       $satchel.href = `${document.body.dataset.satchelUrl}${$satchel.dataset.satchelNext}`;
     }
 
-    const hint = mobile
-      ? "Tap the QR code to copy the invoice, or open a wallet below"
-      : "Scan with your phone wallet, or click the QR code to copy the invoice";
-    $copyFeedback.textContent = hint;
+    const mobileQuery = typeof matchMedia === "function"
+      ? matchMedia("(max-width: 768px)")
+      : null;
+    const hasWalletLinks = mobile || Boolean($satchel);
+    const paymentHint = () => {
+      if (mobileQuery?.matches) {
+        return hasWalletLinks
+          ? "Open a wallet below, or copy the invoice"
+          : "Copy the invoice to pay from your wallet";
+      }
+      return mobile
+        ? "Tap the QR code to copy the invoice, or open a wallet below"
+        : "Scan with your phone wallet, or click the QR code to copy the invoice";
+    };
+    const copyErrorHint = () => {
+      if (mobileQuery?.matches) {
+        return hasWalletLinks
+          ? "Could not copy. Open a wallet below instead."
+          : "Could not copy the invoice.";
+      }
+      return "Could not copy. Scan the QR code with your wallet instead.";
+    };
+    let copiedTimer = null;
+    const syncHint = () => {
+      if (!copiedTimer) $copyFeedback.textContent = paymentHint();
+    };
+    syncHint();
+    mobileQuery?.addEventListener?.("change", syncHint);
     const copyInvoice = async () => {
       try {
         await navigator.clipboard.writeText(invoice);
@@ -236,15 +261,20 @@ class Entry {
         $text.remove();
         if (!copied) {
           console.error("Failed to copy:", err);
-          $copyFeedback.textContent = "Could not copy. Scan the QR code with your wallet instead.";
+          $copyFeedback.textContent = copyErrorHint();
           return;
         }
       }
       $copyFeedback.textContent = "✓ Invoice copied";
       window.fdcMark?.("pay_copy");
-      setTimeout(() => ($copyFeedback.textContent = hint), 2000);
+      clearTimeout(copiedTimer);
+      copiedTimer = setTimeout(() => {
+        copiedTimer = null;
+        if (ownsModal()) $copyFeedback.textContent = paymentHint();
+      }, 2000);
     };
     $qrButton.onclick = copyInvoice;
+    if ($copyButton) $copyButton.onclick = copyInvoice;
     // One all-in number; what it is made of is on the form only.
     const $sats = document.createElement("strong");
     $sats.textContent = formatSats(this.ticketAmountSats);
@@ -281,6 +311,8 @@ class Entry {
         document.removeEventListener("fw:ticket-paid", paid);
         document.removeEventListener("fw:ticket-failed", failed);
         $modal.removeEventListener("fw:modal-closed", closed);
+        mobileQuery?.removeEventListener?.("change", syncHint);
+        clearTimeout(copiedTimer);
         clearTimeout(giveUp);
         this.awaitingPayment = false;
         if (ownsModal()) {
@@ -732,6 +764,8 @@ function clearPaymentModal(modal, qrContainer) {
   idle.id = "paymentStatus";
   document.getElementById("paymentStatus")?.replaceWith(idle);
   qrContainer.replaceChildren();
+  const copyButton = document.getElementById("copyInvoiceButton");
+  if (copyButton) copyButton.onclick = null;
   document.querySelectorAll("#walletLinks a").forEach((a) => {
     a.removeAttribute("href");
     delete a.dataset.satchelNext;

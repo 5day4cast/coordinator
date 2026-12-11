@@ -458,8 +458,9 @@ fn payment_modal(satchel: bool) -> Markup {
                         // The invoice's expiry, counted down by entry_form.js.
                         p id="ticketPaymentExpiry" class="has-text-centered is-size-7" role="timer" {}
 
-                        // QR code; tapping it copies the invoice (entry_form.js),
-                        // so the invoice text itself is not shown.
+                        // QR code on tablet/desktop screens; tapping it copies the invoice (entry_form.js),
+                        // so the invoice text itself is not shown. Hidden on mobile-sized screens, where
+                        // players use a wallet link or #copyInvoiceButton instead.
                         div id="qrContainer" class="has-text-centered mb-2" {}
                         p id="copyFeedback" class="has-text-centered has-text-weight-semibold mb-3" role="status" aria-live="polite" {
                             "Scan with your wallet, or click the QR code to copy the invoice"
@@ -475,6 +476,7 @@ fn payment_modal(satchel: bool) -> Markup {
                                 a id="walletLinkSatchel" class="button is-info" target="_blank" rel="noopener" { "Pay with Satchel" }
                             }
                             a id="walletLinkCashApp" class="button is-light is-hidden" target="_blank" rel="noopener noreferrer" { "Pay with Cash App" }
+                            button id="copyInvoiceButton" type="button" class="button is-light payment-copy-button" aria-label="Copy the Lightning invoice" { "Copy invoice" }
                         }
                         @if satchel {
                             p class="help has-text-centered" {

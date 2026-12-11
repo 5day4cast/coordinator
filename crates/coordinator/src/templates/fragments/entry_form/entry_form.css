@@ -1051,6 +1051,22 @@
   pointer-events: none;
 }
 
+/* On mobile-sized screens, players pay via wallet links or copy the invoice directly;
+   the QR code is hidden since another device will not scan a phone screen. */
+#ticketPaymentModal .payment-copy-button {
+  display: none;
+}
+
+@media screen and (max-width: 768px) {
+  #ticketPaymentModal #qrContainer {
+    display: none;
+  }
+
+  #ticketPaymentModal .payment-copy-button {
+    display: inline-flex;
+  }
+}
+
 /* The payment dialog is a slab like the feedback dialog, its title over the stripes. */
 html.site #ticketPaymentModal .box {
   --app-modal-muted: #c9d5f5;
