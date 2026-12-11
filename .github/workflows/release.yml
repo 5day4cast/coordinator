@@ -564,6 +564,16 @@ jobs:
         with:
           pattern: release-*
           path: artifacts
+      - name: Render release notes with verified recovery page SHA-256
+        env:
+          VERSION: ${{ needs.prepare-release.outputs.version }}
+          SOURCE: ${{ needs.prepare-release.outputs.source }}
+        run: |
+          python3 scripts/release.py release-notes \
+            --version "$VERSION" \
+            --source "$SOURCE" \
+            --recovery-sha256 artifacts/release-wasm/5day4cast-recovery.html.sha256 \
+            --output release-notes.md
       - name: Create release at the verified source commit
         uses: softprops/action-gh-release@v2
         with:
@@ -572,11 +582,12 @@ jobs:
           target_commitish: ${{ needs.prepare-release.outputs.source }}
           draft: false
           prerelease: false
-          body_path: docs/releases/${{ needs.prepare-release.outputs.version_name }}.md
+          body_path: release-notes.md
           generate_release_notes: true
           fail_on_unmatched_files: true
           files: |
             artifacts/**/*.tar.gz
             artifacts/**/*.tgz
+            artifacts/**/5day4cast-recovery.html
             artifacts/**/*.sha256
             artifacts/**/SHA256SUMS

@@ -147,7 +147,7 @@ For the relay this means:
 
 With only their nsec, or the recovery file and their nsec, a player can find every entry and move its money without the coordinator, its database or Keymeld. Two tools share one core (`crates/coordinator-recover`):
 
-- **The recovery page**: served by the coordinator at `/recover`, and released as static files that work anywhere once the coordinator is gone (below).
+- **The recovery page**: served by the coordinator at `/recover`, and released as a single reproducible offline-capable HTML file (`5day4cast-recovery.html`) that works anywhere once the coordinator is gone. See [`docs/RECOVERY_AUDIT.md`](RECOVERY_AUDIT.md) for hash verification, Nix reproducible builds, and WASM/script audit steps.
 - **The CLI**, `coordinator-recover`, released for Linux (x86_64, aarch64) and macOS. It also handles Arkade escrows, which the page cannot.
 
 ### What it reads

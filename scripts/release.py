@@ -304,12 +304,57 @@ def package_recover_page(root, version, source, wasm, output):
         provenance["wasm_sha256"] = digest(wasm / "coordinator_recover_wasm.wasm")
         provenance["page_sha256"] = html_sha256
         (package / "RELEASE.json").write_text(json.dumps(provenance, indent=2) + "\n")
+        output.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(html_path, output / "5day4cast-recovery.html")
+        (output / "5day4cast-recovery.html.sha256").write_text(
+            f"{html_sha256}  5day4cast-recovery.html\n"
+        )
         return archive(package, output)
+
+
+def render_release_notes(root, version, source, recovery_sha256_path, output_path):
+    """Append the verified `5day4cast-recovery.html` sha256 to the release notes."""
+    notes_path = root / f"docs/releases/v{version}.md"
+    require_files(root, [f"docs/releases/v{version}.md"])
+    sha_line = Path(recovery_sha256_path).read_text(encoding="utf-8").strip()
+    if not sha_line:
+        raise ValueError(f"empty recovery page checksum file: {recovery_sha256_path}")
+    page_sha256 = sha_line.split()[0]
+    if not re.fullmatch(r"[0-9a-f]{64}", page_sha256):
+        raise ValueError(f"invalid recovery page sha256: {sha_line}")
+    body = notes_path.read_text(encoding="utf-8").rstrip()
+    section = (
+        "\n\n## Recovery tool verification\n\n"
+        f"- `5day4cast-recovery.html` SHA-256: `{page_sha256}`\n"
+        f"- Source commit: `{source}`\n"
+        f"- Verify downloaded file: `echo \"{page_sha256}  5day4cast-recovery.html\" | sha256sum -c -`\n"
+        f"- Reproduce bit-for-bit with Nix: `nix build github:5day4cast/coordinator/v{version}#recovery-page && sha256sum result/5day4cast-recovery.html`\n"
+        f"- Audit guide: `docs/RECOVERY_AUDIT.md`\n"
+    )
+    output_path = Path(output_path)
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    output_path.write_text(body + section, encoding="utf-8")
+    return output_path
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("command", choices=["validate", "wasm", "native", "enclave", "enclave-simulation", "swap", "synth", "recover", "recover-page", "checksums"])
+    parser.add_argument(
+        "command",
+        choices=[
+            "validate",
+            "wasm",
+            "native",
+            "enclave",
+            "enclave-simulation",
+            "swap",
+            "synth",
+            "recover",
+            "recover-page",
+            "release-notes",
+            "checksums",
+        ],
+    )
     parser.add_argument("--root", type=Path, default=Path.cwd())
     parser.add_argument("--version")
     parser.add_argument("--source")
@@ -317,6 +362,7 @@ def main():
     parser.add_argument("--ref", default="")
     parser.add_argument("--dry-run", choices=["true", "false"], default="true")
     parser.add_argument("--wasm", type=Path)
+    parser.add_argument("--recovery-sha256", type=Path)
     parser.add_argument("--target")
     parser.add_argument("--asset")
     parser.add_argument("--output", type=Path, default=Path("release"))
@@ -343,6 +389,10 @@ def main():
         print(package_recover(args.root, args.version, args.source, args.target, args.output))
     elif args.command == "recover-page":
         print(package_recover_page(args.root, args.version, args.source, args.wasm, args.output))
+    elif args.command == "release-notes":
+        if not args.recovery_sha256:
+            parser.error("--recovery-sha256 is required for release-notes")
+        print(render_release_notes(args.root, args.version, args.source, args.recovery_sha256, args.output))
     else:
         print(package_native(args.root, args.version, args.source, args.target, args.asset, args.wasm, args.output))
 

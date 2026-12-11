@@ -296,6 +296,20 @@ jobs:
         env:
           CFLAGS_wasm32_unknown_unknown: "-Wno-error=implicit-function-declaration"
 
+      - name: Verify reproducible recovery page build
+        run: |
+          rm -rf "$RUNNER_TEMP/recover-repro-target" "$RUNNER_TEMP/recover-repro-wasm" "$RUNNER_TEMP/recover-repro-page"
+          CARGO_TARGET_DIR="$RUNNER_TEMP/recover-repro-target" \
+            scripts/build-recover-wasm.sh "$RUNNER_TEMP/recover-repro-wasm"
+          scripts/build-recover-page.sh "$RUNNER_TEMP/recover-repro-page" "$RUNNER_TEMP/recover-repro-wasm"
+          sha1=$(sha256sum crates/public_ui/5day4cast-recovery.html | awk '{print $1}')
+          sha2=$(sha256sum "$RUNNER_TEMP/recover-repro-page/5day4cast-recovery.html" | awk '{print $1}')
+          echo "Build 1: $sha1"
+          echo "Build 2: $sha2"
+          test "$sha1" = "$sha2"
+        env:
+          CFLAGS_wasm32_unknown_unknown: "-Wno-error=implicit-function-declaration"
+
       - name: Upload UI assets
         uses: actions/upload-artifact@v4
         with:
