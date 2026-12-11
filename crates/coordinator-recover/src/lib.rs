@@ -18,6 +18,7 @@
 //! The `native` feature adds the CLI's I/O: relays, Esplora, the oracle and Arkade.
 
 pub mod ark_refund;
+pub mod ark_unroll;
 pub mod attestation;
 pub mod chain;
 pub mod contract;

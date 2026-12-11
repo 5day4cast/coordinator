@@ -72,6 +72,218 @@ function xOnlyPubkeyFromSecret(secretHex) {
   return ecdh.getPublicKey('hex', 'compressed').slice(2);
 }
 
+const BASE58_ALPHABET = '123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz';
+function base58CheckEncode(payload) {
+  const checksum = createHash('sha256').update(createHash('sha256').update(payload).digest()).digest().subarray(0, 4);
+  const full = Buffer.concat([payload, checksum]);
+  let num = BigInt(`0x${full.toString('hex')}`);
+  let out = '';
+  while (num > 0n) {
+    out = BASE58_ALPHABET[Number(num % 58n)] + out;
+    num /= 58n;
+  }
+  for (const byte of full) {
+    if (byte === 0) out = `1${out}`;
+    else break;
+  }
+  return out;
+}
+
+function sha256d(buf) {
+  return createHash('sha256').update(createHash('sha256').update(buf).digest()).digest();
+}
+
+function txidFromRawTx(txBuf) {
+  return Buffer.from(sha256d(txBuf)).reverse().toString('hex');
+}
+
+function writeVarInt(n) {
+  if (n < 0xfd) return Buffer.from([n]);
+  if (n <= 0xffff) {
+    const b = Buffer.alloc(3);
+    b[0] = 0xfd;
+    b.writeUInt16LE(n, 1);
+    return b;
+  }
+  const b = Buffer.alloc(5);
+  b[0] = 0xfe;
+  b.writeUInt32LE(n, 1);
+  return b;
+}
+
+function serializeLegacyTx(version, inputs, outputs, locktime = 0) {
+  const parts = [];
+  const v = Buffer.alloc(4);
+  v.writeInt32LE(version, 0);
+  parts.push(v, writeVarInt(inputs.length));
+  for (const inp of inputs) {
+    const prevHash = Buffer.from(inp.txid, 'hex').reverse();
+    const vout = Buffer.alloc(4);
+    vout.writeUInt32LE(inp.vout, 0);
+    const script = inp.scriptSig || Buffer.alloc(0);
+    const seq = Buffer.alloc(4);
+    seq.writeUInt32LE(inp.sequence ?? 0xfffffffd, 0);
+    parts.push(prevHash, vout, writeVarInt(script.length), script, seq);
+  }
+  parts.push(writeVarInt(outputs.length));
+  for (const out of outputs) {
+    const val = Buffer.alloc(8);
+    val.writeBigUInt64LE(BigInt(out.value), 0);
+    parts.push(val, writeVarInt(out.scriptPubKey.length), out.scriptPubKey);
+  }
+  const lt = Buffer.alloc(4);
+  lt.writeUInt32LE(locktime, 0);
+  parts.push(lt);
+  return Buffer.concat(parts);
+}
+
+function makeSignetFeeCoin(secretHex = '77'.repeat(32), valueSat = 100000) {
+  const sk = Buffer.from(secretHex, 'hex');
+  // Testnet/signet compressed WIF: version 0xef || 32-byte key || 0x01.
+  const wif = base58CheckEncode(Buffer.concat([Buffer.from([0xef]), sk, Buffer.from([0x01])]));
+  const ecdh = createECDH('secp256k1');
+  ecdh.setPrivateKey(sk);
+  const compPub = ecdh.getPublicKey(null, 'compressed');
+  const hash160 = createHash('ripemd160').update(createHash('sha256').update(compPub).digest()).digest();
+  const scriptPubKey = Buffer.concat([Buffer.from([0x00, 0x14]), hash160]);
+  const rawTx = serializeLegacyTx(
+    2,
+    [{ txid: '12'.repeat(32), vout: 0, sequence: 0xffffffff }],
+    [{ value: valueSat, scriptPubKey }],
+    0,
+  );
+  const txid = txidFromRawTx(rawTx);
+  return { wif, txid, vout: 0, outpoint: `${txid}:0`, hex: rawTx.toString('hex') };
+}
+
+function buildPsbtWithTapKeySig(unsignedTxBuf, sig64 = Buffer.alloc(64, 0x42)) {
+  const kv = (keyBuf, valBuf) =>
+    Buffer.concat([writeVarInt(keyBuf.length), keyBuf, writeVarInt(valBuf.length), valBuf]);
+  // PSBT magic "psbt\xff"
+  // Global: key 0x00 = unsigned tx, separator 0x00
+  // Input 0: key 0x13 (PSBT_IN_TAP_KEY_SIG) = 64-byte Schnorr sig, separator 0x00
+  // Outputs: one 0x00 separator per output (2 outputs in our virtual tx)
+  return Buffer.concat([
+    Buffer.from([0x70, 0x73, 0x62, 0x74, 0xff]),
+    kv(Buffer.from([0x00]), unsignedTxBuf),
+    Buffer.from([0x00]),
+    kv(Buffer.from([0x13]), sig64),
+    Buffer.from([0x00]),
+    Buffer.from([0x00]),
+    Buffer.from([0x00]),
+  ]).toString('base64');
+}
+
+function nip44PaddedLen(unpaddedLen) {
+  if (unpaddedLen <= 32) return 32;
+  const nextPow = 1 << (32 - Math.clz32(unpaddedLen - 1));
+  const chunk = nextPow <= 256 ? 32 : nextPow / 8;
+  return chunk * (Math.floor((unpaddedLen - 1) / chunk) + 1);
+}
+
+function nip44EncryptV2(secretHex, peerXOnlyHex, plaintext) {
+  const pt = Buffer.from(plaintext, 'utf8');
+  const paddedLen = nip44PaddedLen(pt.length);
+  const padded = Buffer.alloc(2 + paddedLen);
+  padded.writeUInt16BE(pt.length, 0);
+  pt.copy(padded, 2);
+  const ecdh = createECDH('secp256k1');
+  ecdh.setPrivateKey(Buffer.from(secretHex, 'hex'));
+  const sharedX = ecdh.computeSecret(Buffer.concat([Buffer.from([0x02]), Buffer.from(peerXOnlyHex, 'hex')]));
+  const convKey = createHmac('sha256', Buffer.from('nip44-v2', 'utf8')).update(sharedX).digest();
+  const nonce = randomBytes(32);
+  const keys = hkdfExpandSha256(convKey, nonce, 76);
+  const chachaKey = keys.subarray(0, 32);
+  const chachaNonce = keys.subarray(32, 44);
+  const hmacKey = keys.subarray(44, 76);
+  const iv = Buffer.concat([Buffer.alloc(4), chachaNonce]);
+  const cipher = createCipheriv('chacha20', chachaKey, iv);
+  const ct = Buffer.concat([cipher.update(padded), cipher.final()]);
+  const mac = createHmac('sha256', hmacKey).update(nonce).update(ct).digest();
+  return Buffer.concat([Buffer.from([2]), nonce, ct, mac]).toString('base64');
+}
+
+const SECP_P = 0xfffffffffffffffffffffffffffffffffffffffffffffffffffffffefffffc2fn;
+const SECP_N = 0xfffffffffffffffffffffffffffffffebaaedce6af48a03bbfd25e8cd0364141n;
+const SECP_G = [
+  0x79be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798n,
+  0x483ada7726a3c4655da4fbfc0e1108a8fd17b448a68554199c47d08ffb10d4b8n,
+];
+function mod(a, m) {
+  const r = a % m;
+  return r >= 0n ? r : r + m;
+}
+function modPow(base, exp, m) {
+  let res = 1n;
+  let b = mod(base, m);
+  let e = exp;
+  while (e > 0n) {
+    if (e & 1n) res = (res * b) % m;
+    b = (b * b) % m;
+    e >>= 1n;
+  }
+  return res;
+}
+function pointAdd(p1, p2) {
+  if (!p1) return p2;
+  if (!p2) return p1;
+  const [x1, y1] = p1;
+  const [x2, y2] = p2;
+  if (x1 === x2 && y1 !== y2) return null;
+  const lam =
+    x1 === x2
+      ? mod(3n * x1 * x1 * modPow(2n * y1, SECP_P - 2n, SECP_P), SECP_P)
+      : mod((y2 - y1) * modPow(x2 - x1, SECP_P - 2n, SECP_P), SECP_P);
+  const x3 = mod(lam * lam - x1 - x2, SECP_P);
+  const y3 = mod(lam * (x1 - x3) - y1, SECP_P);
+  return [x3, y3];
+}
+function pointMul(k, pt = SECP_G) {
+  let res = null;
+  let addend = pt;
+  let n = k;
+  while (n > 0n) {
+    if (n & 1n) res = pointAdd(res, addend);
+    addend = pointAdd(addend, addend);
+    n >>= 1n;
+  }
+  return res;
+}
+function bigIntToBytes32(n) {
+  return Buffer.from(n.toString(16).padStart(64, '0'), 'hex');
+}
+function taggedHash(tag, ...parts) {
+  const th = createHash('sha256').update(tag, 'utf8').digest();
+  const h = createHash('sha256').update(th).update(th);
+  for (const part of parts) h.update(part);
+  return h.digest();
+}
+function bip340Sign(secretHex, msg32) {
+  let d = BigInt(`0x${secretHex}`);
+  const P = pointMul(d);
+  if (P[1] & 1n) d = SECP_N - d;
+  const px = bigIntToBytes32(P[0]);
+  const aux = Buffer.alloc(32);
+  const t = Buffer.alloc(32);
+  const dBytes = bigIntToBytes32(d);
+  const auxHash = taggedHash('BIP0340/aux', aux);
+  for (let i = 0; i < 32; i += 1) t[i] = dBytes[i] ^ auxHash[i];
+  const k0 = BigInt(`0x${taggedHash('BIP0340/nonce', t, px, msg32).toString('hex')}`) % SECP_N;
+  const R = pointMul(k0);
+  const k = R[1] & 1n ? SECP_N - k0 : k0;
+  const rx = bigIntToBytes32(R[0]);
+  const e = BigInt(`0x${taggedHash('BIP0340/challenge', rx, px, msg32).toString('hex')}`) % SECP_N;
+  const s = mod(k + e * d, SECP_N);
+  return Buffer.concat([rx, bigIntToBytes32(s)]).toString('hex');
+}
+function signNostrEvent(secretHex, { kind, created_at, tags, content }) {
+  const pubkey = xOnlyPubkeyFromSecret(secretHex);
+  const preimage = JSON.stringify([0, pubkey, created_at, kind, tags, content]);
+  const idBuf = createHash('sha256').update(preimage, 'utf8').digest();
+  const sig = bip340Sign(secretHex, idBuf);
+  return { id: idBuf.toString('hex'), pubkey, created_at, kind, tags, content, sig };
+}
+
 const BECH32_CHARSET = 'qpzry9x8gf2tvdw0s3jn54khce6mua7l';
 function bech32Polymod(values) {
   let chk = 1;
@@ -228,9 +440,13 @@ writeFileSync(
 );
 
 const broadcasts = [];
+const packageBroadcasts = [];
 const arkSubmits = [];
 const arkFinalizes = [];
+const feeCoin = makeSignetFeeCoin('77'.repeat(32), 100000);
+let escrowConfirmedOnChain = false;
 const TEST_ARK_SERVER_PK = '02505f234a81fe3af88625ebda259dbaec44c72b181e2f64735f8b8ec8d7cf7377';
+const TEST_SIGNET_SWEEP_ADDR = 'tb1pqqqqp399et2xygdj5xreqhjjvcmzhxw4aywxecjdzew6hylgvsesf3hn0c';
 const TEST_ARK_DEST =
   'tark1qqellv77udfmr20tun8dvju5vgudpf9vxe8jwhthrkn26fz96pawqfdy8nk05rsmrf8h94j26905e7n6sng8y059z8ykn2j5xcuw4xt846qj6x';
 const [escrowTxid, escrowVoutStr] = bundle.escrow_outpoint.split(':');
@@ -296,6 +512,19 @@ try {
         broadcasts.push(body);
         return route.fulfill({ status: 200, contentType: 'text/plain', body: 'ok' });
       }
+      if (req.method() === 'POST' && apiPath === '/txs/package') {
+        const body = req.postData() || '';
+        const ct = (req.headers()['content-type'] || '').toLowerCase();
+        assert.ok(ct.startsWith('text/plain'), `POST /txs/package must use text/plain, got ${ct}`);
+        const parsed = JSON.parse(body);
+        assert.ok(Array.isArray(parsed) && parsed.length === 2, 'package must be [parent, child]');
+        packageBroadcasts.push(parsed);
+        return route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify({ package_msg: 'success' }),
+        });
+      }
       if (apiPath === '/blocks/tip/hash') {
         return route.fulfill({ status: 200, contentType: 'text/plain', body: '00'.repeat(32) });
       }
@@ -304,6 +533,16 @@ try {
           status: 200,
           contentType: 'application/json',
           body: JSON.stringify({ height: 1000, mediantime: 1899990000 }),
+        });
+      }
+      if (apiPath === '/block-height/99') {
+        return route.fulfill({ status: 200, contentType: 'text/plain', body: '22'.repeat(32) });
+      }
+      if (apiPath === `/block/${'22'.repeat(32)}`) {
+        return route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify({ height: 99, mediantime: 1700000000 }),
         });
       }
       if (apiPath.startsWith('/block-height/')) {
@@ -316,13 +555,24 @@ try {
           body: JSON.stringify({ height: 856, mediantime: 1899985680 }),
         });
       }
+      const hexMatch = apiPath.match(/^\/tx\/([0-9a-f]{64})\/hex$/);
+      if (hexMatch && hexMatch[1] === feeCoin.txid) {
+        return route.fulfill({ status: 200, contentType: 'text/plain', body: feeCoin.hex });
+      }
       const statusMatch = apiPath.match(/^\/tx\/([0-9a-f]{64})\/status$/);
       if (statusMatch) {
-        if (knownFundingTxids.has(statusMatch[1])) {
+        if (knownFundingTxids.has(statusMatch[1]) || statusMatch[1] === feeCoin.txid) {
           return route.fulfill({
             status: 200,
             contentType: 'application/json',
             body: JSON.stringify({ confirmed: true, block_height: 900 }),
+          });
+        }
+        if (escrowConfirmedOnChain && statusMatch[1] === escrowTxid) {
+          return route.fulfill({
+            status: 200,
+            contentType: 'application/json',
+            body: JSON.stringify({ confirmed: true, block_height: 100 }),
           });
         }
         return route.fulfill({ status: 404, body: 'not found' });
@@ -474,6 +724,8 @@ try {
   );
   assert.equal(broadcasts.length, 1);
   assert.equal(broadcasts[0], rawHex);
+  // Fixed-fee contracts (without anchors) must not offer a CPFP fee-bump section.
+  assert.equal(await wonCard.locator('.cpfp-bump-details').count(), 0);
 
   // Step 6: Arkade escrow live refund preview + DIGEST_MISMATCH retry + finalize.
   const escrowCard = page.locator(`.entry-card[data-entry-id="${bundle.escrowed_entry_id}"]`);
@@ -494,6 +746,31 @@ try {
   );
   assert.equal(arkSubmits.length, 1);
   assert.equal(arkFinalizes.length, 1);
+
+  // Step 6a: On-chain confirmed unrolled escrow -> unilateral refund sweep (no Arkade server).
+  escrowConfirmedOnChain = true;
+  const unrollSummary = escrowCard.locator('.ark-unroll-details summary');
+  if (!(await escrowCard.locator('.ark-unroll-details').evaluate((el) => el.open))) {
+    await unrollSummary.click();
+  }
+  await escrowCard.locator('input[name="unroll_destination"]').fill(TEST_SIGNET_SWEEP_ADDR);
+  await escrowCard.locator('input[name="unroll_fee_rate"]').fill('2');
+  await escrowCard.locator('button[data-action="preview-unroll"]').click();
+  await escrowCard.locator('.unroll-sweep-preview').waitFor({ timeout: 10000 });
+  assert.equal(broadcasts.length, 1, 'unilateral sweep must not broadcast before explicit user click');
+  const sweepHex = await escrowCard.locator('.unroll-sweep-preview .tx-hex').inputValue();
+  assert.ok(/^[0-9a-f]{100,}$/.test(sweepHex), 'sweep tx hex must be populated');
+  await escrowCard.locator('button[data-action="broadcast-unroll-sweep"]').click();
+  await page.waitForFunction(
+    (id) => {
+      const el = document.querySelector(`.entry-card[data-entry-id="${id}"] .unroll-sweep-preview .broadcast-log`);
+      return el && el.textContent.includes('Broadcast unilateral sweep');
+    },
+    bundle.escrowed_entry_id,
+    { timeout: 10000 },
+  );
+  assert.equal(broadcasts.length, 2);
+  assert.equal(broadcasts[1], sweepHex);
 
   // Request log must record hosts and purposes.
   const logText = await page.textContent('#recover-request-log');
@@ -545,7 +822,314 @@ try {
 
   assert.deepEqual(pageErrors, [], `unexpected page errors: ${pageErrors.join('; ')}`);
 
-  console.log('OK: file:// 5day4cast-recovery.html Mutinynet inspect + preview + broadcast + Arkade refund verified');
+  console.log('OK: file:// 5day4cast-recovery.html Mutinynet inspect + preview + broadcast + CPFP bump + Arkade refund + unilateral sweep verified');
+
+  // Step 6d: Off-chain Arkade virtual-tx unroll -> TRUC v3 CPFP package broadcast on file://.
+  const unrollPage = await context.newPage();
+  const unrollErrors = [];
+  const unrollPackages = [];
+  unrollPage.on('pageerror', (err) => unrollErrors.push(String(err)));
+
+  const unrollCoordSk = '55'.repeat(32);
+  const unrollCoordPk = xOnlyPubkeyFromSecret(unrollCoordSk);
+  const unrollPlayerPk = xOnlyPubkeyFromSecret(bundle.player_secret_hex);
+  const unrollBlind = createHash('sha256')
+    .update(Buffer.from('coordinator-recovery/v1', 'utf8'))
+    .update(Buffer.from(unrollCoordPk, 'hex'))
+    .update(Buffer.from(unrollPlayerPk, 'hex'))
+    .digest('hex');
+
+  const commitTxBuf = serializeLegacyTx(
+    2,
+    [{ txid: '33'.repeat(32), vout: 0, sequence: 0xffffffff }],
+    [{ value: 50000, scriptPubKey: Buffer.concat([Buffer.from([0x51, 0x20]), Buffer.alloc(32, 0x11)]) }],
+    0,
+  );
+  const commitTxid = txidFromRawTx(commitTxBuf);
+  const virtualTxBuf = serializeLegacyTx(
+    3,
+    [{ txid: commitTxid, vout: 0, sequence: 0xfffffffd }],
+    [
+      { value: 50000, scriptPubKey: Buffer.concat([Buffer.from([0x51, 0x20]), Buffer.alloc(32, 0x22)]) },
+      { value: 0, scriptPubKey: Buffer.from([0x51, 0x02, 0x4e, 0x73]) },
+    ],
+    0,
+  );
+  const virtualTxid = txidFromRawTx(virtualTxBuf);
+  const virtualPsbtB64 = buildPsbtWithTapKeySig(virtualTxBuf);
+
+  const fixtureWalletEv = bundle.events.find((e) =>
+    e.tags.some((t) => t[0] === 'd' && t[1].endsWith(':wallet')),
+  );
+  const fixtureEscrowEv = bundle.events.find((e) =>
+    e.tags.some((t) => t[0] === 'd' && t[1].endsWith(`:entry:${bundle.escrowed_entry_id}`)),
+  );
+  const walletPlainU = nip44DecryptV2(bundle.player_secret_hex, bundle.coordinator_pubkey, fixtureWalletEv.content);
+  const escrowObjU = JSON.parse(
+    nip44DecryptV2(bundle.player_secret_hex, bundle.coordinator_pubkey, fixtureEscrowEv.content),
+  );
+  escrowObjU.coordinator_pubkey = unrollCoordPk;
+  escrowObjU.escrow.outpoint = `${virtualTxid}:0`;
+
+  const unrollRelayEvents = [
+    signNostrEvent(unrollCoordSk, {
+      kind: 30078,
+      created_at: 1750000200,
+      tags: [['d', `${unrollBlind}:wallet`], ['b', unrollBlind]],
+      content: nip44EncryptV2(unrollCoordSk, unrollPlayerPk, walletPlainU),
+    }),
+    signNostrEvent(unrollCoordSk, {
+      kind: 30078,
+      created_at: 1750000201,
+      tags: [['d', `${unrollBlind}:entry:${escrowObjU.entry_id}`], ['b', unrollBlind]],
+      content: nip44EncryptV2(unrollCoordSk, unrollPlayerPk, JSON.stringify(escrowObjU)),
+    }),
+  ];
+
+  await unrollPage.routeWebSocket(/wss:\/\/.*/, (ws) => {
+    ws.onMessage((raw) => {
+      let msg;
+      try { msg = JSON.parse(String(raw)); } catch (_) { return; }
+      if (!Array.isArray(msg) || msg[0] !== 'REQ') return;
+      const subId = msg[1];
+      const filters = msg.slice(2);
+      for (const ev of unrollRelayEvents) {
+        const matches = filters.some((f) => {
+          if (f.kinds && !f.kinds.includes(ev.kind)) return false;
+          if (f.authors && !f.authors.includes(ev.pubkey)) return false;
+          if (f['#b']) {
+            const bTag = ev.tags.find((t) => t[0] === 'b');
+            if (!bTag || !f['#b'].includes(bTag[1])) return false;
+          }
+          return true;
+        });
+        if (matches) ws.send(JSON.stringify(['EVENT', subId, ev]));
+      }
+      ws.send(JSON.stringify(['EOSE', subId]));
+    });
+  });
+
+  await unrollPage.route(/^https:\/\/.*/, async (route) => {
+    const req = route.request();
+    const url = req.url();
+    if (url.startsWith('https://arkd.example')) {
+      const apiPath = url.slice('https://arkd.example'.length);
+      if (apiPath.startsWith('/v1/indexer/vtxos')) {
+        return route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify({
+            vtxos: [
+              {
+                outpoint: { txid: virtualTxid, vout: 0 },
+                amount: '50000',
+                isSpent: false,
+                isUnrolled: false,
+                isSwept: false,
+                commitmentTxids: [commitTxid],
+                expiresAt: String(bundle.refund_locktime + 86400),
+              },
+            ],
+          }),
+        });
+      }
+      if (apiPath.startsWith(`/v1/indexer/vtxo/${virtualTxid}/0/chain`)) {
+        return route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify({
+            chain: [
+              { txid: commitTxid, type: 'CHAINED_TX_TYPE_COMMITMENT', spends: [] },
+              { txid: virtualTxid, type: 'CHAINED_TX_TYPE_ARK', spends: [commitTxid] },
+            ],
+          }),
+        });
+      }
+      if (apiPath.startsWith(`/v1/indexer/virtualTx/${virtualTxid}`)) {
+        return route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify({ txs: [virtualPsbtB64] }),
+        });
+      }
+    }
+    if (url.startsWith('https://mutinynet.com/api')) {
+      const apiPath = url.slice('https://mutinynet.com/api'.length);
+      if (req.method() === 'POST' && apiPath === '/txs/package') {
+        const ct = (req.headers()['content-type'] || '').toLowerCase();
+        assert.ok(ct.startsWith('text/plain'), `POST /txs/package must use text/plain, got ${ct}`);
+        const parsed = JSON.parse(req.postData() || '[]');
+        unrollPackages.push(parsed);
+        return route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify({ package_msg: 'success' }),
+        });
+      }
+      if (apiPath === '/blocks/tip/hash') return route.fulfill({ status: 200, contentType: 'text/plain', body: '00'.repeat(32) });
+      if (apiPath === `/block/${'00'.repeat(32)}`) return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ height: 1000, mediantime: 1899990000 }) });
+      if (apiPath.startsWith('/block-height/')) return route.fulfill({ status: 200, contentType: 'text/plain', body: '11'.repeat(32) });
+      if (apiPath === `/block/${'11'.repeat(32)}`) return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ height: 856, mediantime: 1899985680 }) });
+      if (apiPath === `/tx/${commitTxid}/hex`) return route.fulfill({ status: 200, contentType: 'text/plain', body: commitTxBuf.toString('hex') });
+      if (apiPath === `/tx/${feeCoin.txid}/hex`) return route.fulfill({ status: 200, contentType: 'text/plain', body: feeCoin.hex });
+      if (apiPath === `/tx/${feeCoin.txid}/status`) return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ confirmed: true, block_height: 900 }) });
+      if (apiPath === `/tx/${feeCoin.txid}/outspend/0`) return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ spent: false }) });
+    }
+    return route.fulfill({ status: 404, body: 'not mocked' });
+  });
+
+  await unrollPage.goto(fileUrl, { waitUntil: 'load' });
+  await unrollPage.fill('#recover-nsec', bundle.player_secret_hex);
+  await unrollPage.locator('details.settings summary').click();
+  await unrollPage.fill('#recover-coordinator', unrollCoordPk);
+  await unrollPage.click('#recover-start');
+  await unrollPage.waitForSelector('.entry-card', { timeout: 15000 });
+
+  const uCard = unrollPage.locator(`.entry-card[data-entry-id="${escrowObjU.entry_id}"]`);
+  if (!(await uCard.locator('.ark-unroll-details').evaluate((el) => el.open))) {
+    await uCard.locator('.ark-unroll-details summary').click();
+  }
+  await uCard.locator('button[data-action="preview-unroll"]').click();
+  await uCard.locator('.unroll-tree-preview').waitFor({ timeout: 10000 });
+  assert.equal(unrollPackages.length, 0, 'unroll package must not broadcast before explicit user click');
+
+  const unrollPreviewText = await uCard.locator('.unroll-tree-preview').textContent();
+  assert.ok(unrollPreviewText.includes(virtualTxid), 'unroll preview must show virtual txid');
+
+  await uCard.locator('.unroll-tree-preview input[name="fee_utxo"]').fill(feeCoin.outpoint);
+  await uCard.locator('.unroll-tree-preview input[name="fee_key_wif"]').fill(feeCoin.wif);
+  await uCard.locator('.unroll-tree-preview input[name="cpfp_fee_rate"]').fill('5');
+  await uCard.locator('.unroll-tree-preview button[data-action="preview-cpfp"]').click();
+  await uCard.locator('.unroll-tree-preview .cpfp-preview-box').waitFor({ timeout: 10000 });
+  assert.equal(await uCard.locator('.unroll-tree-preview input[name="fee_key_wif"]').inputValue(), '');
+  assert.equal(unrollPackages.length, 0);
+
+  await uCard.locator('.unroll-tree-preview button[data-action="broadcast-package"]').click();
+  await unrollPage.waitForFunction(
+    (id) => {
+      const el = document.querySelector(`.entry-card[data-entry-id="${id}"] .unroll-tree-preview .cpfp-preview-box .broadcast-log`);
+      return el && el.textContent.includes('Broadcast package (package)');
+    },
+    escrowObjU.entry_id,
+    { timeout: 10000 },
+  );
+  assert.equal(unrollPackages.length, 1);
+  assert.equal(unrollPackages[0].length, 2);
+  assert.deepEqual(unrollErrors, [], `unexpected unroll page errors: ${unrollErrors.join('; ')}`);
+  await unrollPage.close();
+  console.log('OK: file:// Arkade virtual-tx unroll + TRUC v3 CPFP package broadcast verified');
+
+  // Step 6e: Anchored dlctix 0.2 outcome transaction CPFP fee-bump on file:// -> POST /api/txs/package.
+  const anchoredBundle = JSON.parse(readFileSync(path.join(fixtureDir, 'anchored-events.json'), 'utf8'));
+  const anchoredFundingTxid = anchoredBundle.funding_outpoint.split(':')[0];
+  const anchoredPage = await context.newPage();
+  const anchoredErrors = [];
+  const anchoredPackages = [];
+  anchoredPage.on('pageerror', (err) => anchoredErrors.push(String(err)));
+
+  await anchoredPage.routeWebSocket(/wss:\/\/.*/, (ws) => {
+    ws.onMessage((raw) => {
+      let msg;
+      try { msg = JSON.parse(String(raw)); } catch (_) { return; }
+      if (!Array.isArray(msg) || msg[0] !== 'REQ') return;
+      const subId = msg[1];
+      const filters = msg.slice(2);
+      for (const ev of anchoredBundle.events) {
+        const matches = filters.some((f) => {
+          if (f.kinds && !f.kinds.includes(ev.kind)) return false;
+          if (f.authors && !f.authors.includes(ev.pubkey)) return false;
+          if (f['#b']) {
+            const bTag = ev.tags.find((t) => t[0] === 'b');
+            if (!bTag || !f['#b'].includes(bTag[1])) return false;
+          }
+          if (f['#c']) {
+            const cTag = ev.tags.find((t) => t[0] === 'c');
+            if (!cTag || !f['#c'].includes(cTag[1])) return false;
+          }
+          return true;
+        });
+        if (matches) ws.send(JSON.stringify(['EVENT', subId, ev]));
+      }
+      ws.send(JSON.stringify(['EOSE', subId]));
+    });
+  });
+
+  await anchoredPage.route(/^https:\/\/.*/, async (route) => {
+    const req = route.request();
+    const url = req.url();
+    if (url.startsWith('https://mutinynet.com/api')) {
+      const apiPath = url.slice('https://mutinynet.com/api'.length);
+      if (req.method() === 'POST' && apiPath === '/txs/package') {
+        const ct = (req.headers()['content-type'] || '').toLowerCase();
+        assert.ok(ct.startsWith('text/plain'), `POST /txs/package must use text/plain, got ${ct}`);
+        const parsed = JSON.parse(req.postData() || '[]');
+        assert.ok(Array.isArray(parsed) && parsed.length === 2);
+        anchoredPackages.push(parsed);
+        return route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify({ package_msg: 'success' }),
+        });
+      }
+      if (apiPath === '/blocks/tip/hash') return route.fulfill({ status: 200, contentType: 'text/plain', body: '00'.repeat(32) });
+      if (apiPath === `/block/${'00'.repeat(32)}`) return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ height: 1000, mediantime: 1899990000 }) });
+      if (apiPath.startsWith('/block-height/')) return route.fulfill({ status: 200, contentType: 'text/plain', body: '11'.repeat(32) });
+      if (apiPath === `/block/${'11'.repeat(32)}`) return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ height: 856, mediantime: 1899985680 }) });
+      if (apiPath === `/tx/${feeCoin.txid}/hex`) return route.fulfill({ status: 200, contentType: 'text/plain', body: feeCoin.hex });
+      if (apiPath === `/tx/${anchoredFundingTxid}/status` || apiPath === `/tx/${feeCoin.txid}/status`) {
+        return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ confirmed: true, block_height: 900 }) });
+      }
+      if (/^\/tx\/([0-9a-f]{64})\/outspend\/(\d+)$/.test(apiPath)) {
+        return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ spent: false }) });
+      }
+    }
+    return route.fulfill({ status: 404, body: 'not mocked' });
+  });
+
+  await anchoredPage.goto(fileUrl, { waitUntil: 'load' });
+  await anchoredPage.fill('#recover-nsec', anchoredBundle.player_secret_hex);
+  await anchoredPage.locator('details.settings summary').click();
+  await anchoredPage.fill('#recover-coordinator', anchoredBundle.coordinator_pubkey);
+  await anchoredPage.click('#recover-start');
+  await anchoredPage.waitForSelector('.entry-card', { timeout: 15000 });
+
+  const anchoredCard = anchoredPage.locator(`.entry-card[data-entry-id="${anchoredBundle.entry_id}"]`);
+  await anchoredCard.locator('.claim-form button[type="submit"]').click();
+  await anchoredCard.locator('.preview-box').waitFor({ timeout: 10000 });
+  const anchoredOutcomeHex = await anchoredCard.locator('.preview-box > .tx-hex').inputValue();
+  assert.ok(/^[0-9a-f]{100,}$/.test(anchoredOutcomeHex));
+
+  await anchoredCard.locator('.cpfp-bump-details summary').click();
+  await anchoredCard.locator('input[name="fee_utxo"]').fill(feeCoin.outpoint);
+  await anchoredCard.locator('input[name="fee_key_wif"]').fill(feeCoin.wif);
+  await anchoredCard.locator('input[name="cpfp_fee_rate"]').fill('50');
+  await anchoredCard.locator('button[data-action="preview-cpfp"]').click();
+  await anchoredCard.locator('.cpfp-preview-box').waitFor({ timeout: 10000 });
+  assert.equal(
+    await anchoredCard.locator('input[name="fee_key_wif"]').inputValue(),
+    '',
+    'WIF fee key input must be wiped immediately after entering WASM',
+  );
+  assert.equal(anchoredPackages.length, 0, 'nothing may be broadcast before clicking Broadcast package');
+  const anchoredChildHex = await anchoredCard.locator('.cpfp-preview-box .tx-hex').inputValue();
+  assert.ok(/^[0-9a-f]{100,}$/.test(anchoredChildHex));
+  assert.ok(!anchoredChildHex.includes(feeCoin.wif));
+
+  await anchoredCard.locator('button[data-action="broadcast-package"]').click();
+  await anchoredPage.waitForFunction(
+    (id) => {
+      const el = document.querySelector(`.entry-card[data-entry-id="${id}"] .cpfp-preview-box .broadcast-log`);
+      return el && el.textContent.includes('Broadcast package (package)');
+    },
+    anchoredBundle.entry_id,
+    { timeout: 10000 },
+  );
+  assert.equal(anchoredPackages.length, 1);
+  assert.equal(anchoredPackages[0][0], anchoredOutcomeHex);
+  assert.equal(anchoredPackages[0][1], anchoredChildHex);
+  assert.deepEqual(anchoredErrors, [], `unexpected anchored CPFP errors: ${anchoredErrors.join('; ')}`);
+  await anchoredPage.close();
+  console.log('OK: file:// anchored outcome transaction CPFP fee-bump + package broadcast verified');
 
   // Step 7: Hosted-origin sign-in with a NIP-07 Nostr extension (`window.nostr.nip44.decrypt`)
   // and hosted Google Drive backup fetch (`Load backup from Google Drive`).

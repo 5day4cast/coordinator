@@ -8,9 +8,14 @@
 
 use std::str::FromStr;
 
-use bitcoin::{Address, FeeRate};
+use bitcoin::consensus::encode::{deserialize_hex, serialize_hex};
+use bitcoin::{
+    Address, Amount, FeeRate, Network, NetworkKind, OutPoint, PrivateKey, Transaction, Txid,
+};
 use coordinator_recover::ark_refund::{ArkServerInfo, ArkVtxo, ArkVtxosResponse, BatchRecovery};
+use coordinator_recover::ark_unroll::{self, IndexerChainEntry, VtxoChainResponse};
 use coordinator_recover::chain::Answer;
+use coordinator_recover::fees::{bump_status, AnchorBumper, FeeCoin};
 use coordinator_recover::inspect::EscrowState;
 use coordinator_recover::{attestation, defaults, parse_network, spec::Kit, Identity, Session};
 use serde::Deserialize;
@@ -134,6 +139,36 @@ enum Request {
     MirrorEvents,
     /// Extract verified signed recovery events from a v2 recovery file without needing an `nsec`.
     KitMirrorEvents { kit: Value },
+    /// Build a signed CPFP child transaction spending an anchored parent transaction's P2A output
+    /// and a confirmed fee coin (`fee_utxo`, funded by `funding_tx_hex`, spent by `fee_key_wif`).
+    BumpTx {
+        parent_hex: String,
+        #[serde(default)]
+        parent_fee_sat: u64,
+        fee_rate_sat_vb: f64,
+        fee_utxo: String,
+        funding_tx_hex: String,
+        fee_key_wif: String,
+        #[serde(default)]
+        change_address: String,
+    },
+    /// Topologically order virtual transaction IDs for an entry's Arkade unilateral exit (unroll).
+    UnrollChainTxids { entry_id: String, chain: Value },
+    /// Finalize virtual transactions in an Arkade unilateral exit branch from arkd PSBTs and
+    /// on-chain commitment transactions.
+    UnrollFinalizeTree {
+        entry_id: String,
+        ordered_txids: Vec<String>,
+        virtual_txs: Vec<String>,
+        commitment_txs: Vec<String>,
+    },
+    /// Sign the unilateral-refund sweep transaction spending an on-chain unrolled escrow output
+    /// with the entry key alone, once its relative timelock has elapsed.
+    UnrollSweepTx {
+        entry_id: String,
+        address: String,
+        fee_rate_sat_vb: f64,
+    },
 }
 
 /// Stateful wrapper around one optional [`Session`].
@@ -455,8 +490,9 @@ impl Core {
                             json!({
                                 "label": step.label,
                                 "txid": step.tx.compute_txid(),
-                                "hex": bitcoin::consensus::encode::serialize_hex(&step.tx),
+                                "hex": serialize_hex(&step.tx),
                                 "bump": step.bump.describe(),
+                                "bump_status": step.bump,
                                 "inputs": inputs,
                                 "outputs": outputs,
                                 "fee_sat": fee_sat,
@@ -601,8 +637,234 @@ impl Core {
                     coordinator_recover::kit_mirror_events(&parsed).map_err(|e| e.to_string())?;
                 Ok(json!({ "events": events, "relays": relays }))
             }
+            Request::BumpTx {
+                parent_hex,
+                parent_fee_sat,
+                fee_rate_sat_vb,
+                fee_utxo,
+                funding_tx_hex,
+                mut fee_key_wif,
+                change_address,
+            } => {
+                let network = self.session()?.network();
+                let result = (|| -> Result<Value, String> {
+                    if !fee_rate_sat_vb.is_finite() || fee_rate_sat_vb < 1.0 {
+                        return Err("the fee rate must be at least 1 sat/vB".into());
+                    }
+                    let fee_rate =
+                        FeeRate::from_sat_per_kwu((fee_rate_sat_vb * 250.0).ceil() as u64);
+                    let parent: Transaction = deserialize_hex(parent_hex.trim())
+                        .map_err(|e| format!("invalid parent transaction hex: {e}"))?;
+                    let outpoint = OutPoint::from_str(fee_utxo.trim())
+                        .map_err(|e| format!("invalid fee coin outpoint {fee_utxo}: {e}"))?;
+                    let funding: Transaction = deserialize_hex(funding_tx_hex.trim())
+                        .map_err(|e| format!("invalid fee coin funding transaction hex: {e}"))?;
+                    if funding.compute_txid() != outpoint.txid {
+                        return Err(format!(
+                            "funding transaction {} does not match fee coin {}",
+                            funding.compute_txid(),
+                            outpoint
+                        ));
+                    }
+                    let prevout = funding
+                        .output
+                        .get(outpoint.vout as usize)
+                        .cloned()
+                        .ok_or_else(|| {
+                            format!(
+                                "funding transaction {} has no output {}",
+                                outpoint.txid, outpoint.vout
+                            )
+                        })?;
+                    let key = PrivateKey::from_wif(fee_key_wif.trim())
+                        .map_err(|_| "fee key is not a valid WIF private key".to_owned())?;
+                    if key.network != NetworkKind::from(network) {
+                        return Err(format!("fee key is for another network than {network}"));
+                    }
+                    let change = match change_address.trim() {
+                        "" => None,
+                        addr => Some(
+                            Address::from_str(addr)
+                                .map_err(|e| format!("change address {addr}: {e}"))?
+                                .require_network(network)
+                                .map_err(|e| format!("change address {addr}: {e}"))?
+                                .script_pubkey(),
+                        ),
+                    };
+                    let coin = FeeCoin::new(outpoint, prevout, key, change)?;
+                    let parent_fee = Amount::from_sat(parent_fee_sat);
+                    let child = coin.bump(&parent, parent_fee, fee_rate)?;
+                    let child_output_total: u64 =
+                        child.output.iter().map(|o| o.value.to_sat()).sum();
+                    let anchor_val = match bump_status(&parent, Some(parent_fee)) {
+                        coordinator_recover::fees::BumpStatus::Anchor { value_sat, .. } => {
+                            value_sat
+                        }
+                        _ => 0,
+                    };
+                    let child_fee_sat = coin
+                        .value()
+                        .to_sat()
+                        .saturating_add(anchor_val)
+                        .saturating_sub(child_output_total);
+                    let package_fee_sat = parent_fee_sat.saturating_add(child_fee_sat);
+                    let parent_vsize = parent.weight().to_vbytes_ceil();
+                    let child_vsize = child.weight().to_vbytes_ceil();
+                    let package_vsize = parent_vsize.saturating_add(child_vsize);
+                    let effective_sat_vb = if package_vsize > 0 {
+                        (package_fee_sat as f64) / (package_vsize as f64)
+                    } else {
+                        0.0
+                    };
+                    let mut out = tx_preview_json(&child, network);
+                    if let Some(obj) = out.as_object_mut() {
+                        obj.insert("parent_txid".into(), json!(parent.compute_txid()));
+                        obj.insert("parent_hex".into(), json!(serialize_hex(&parent)));
+                        obj.insert("parent_vsize".into(), json!(parent_vsize));
+                        obj.insert("parent_fee_sat".into(), json!(parent_fee_sat));
+                        obj.insert("child_fee_sat".into(), json!(child_fee_sat));
+                        obj.insert("package_fee_sat".into(), json!(package_fee_sat));
+                        obj.insert("package_vsize".into(), json!(package_vsize));
+                        obj.insert("effective_sat_vb".into(), json!(effective_sat_vb));
+                    }
+                    Ok(out)
+                })();
+                fee_key_wif.zeroize();
+                result
+            }
+            Request::UnrollChainTxids { entry_id, chain } => {
+                let entry_id = Uuid::parse_str(&entry_id).map_err(|e| e.to_string())?;
+                let escrow = self
+                    .session()?
+                    .escrow(entry_id)
+                    .map_err(|e| e.to_string())?
+                    .ok_or_else(|| format!("entry {entry_id} has no funded escrow"))?;
+                let entries: Vec<IndexerChainEntry> = if chain.is_array() {
+                    serde_json::from_value(chain)
+                        .map_err(|e| format!("invalid arkd vtxo chain array: {e}"))?
+                } else {
+                    let resp: VtxoChainResponse = serde_json::from_value(chain)
+                        .map_err(|e| format!("invalid arkd vtxo chain response: {e}"))?;
+                    resp.chain
+                };
+                let ordered = ark_unroll::exit_tree_txids(&entries, escrow.outpoint.txid)?;
+                Ok(json!({
+                    "ordered_txids": ordered.iter().map(ToString::to_string).collect::<Vec<_>>(),
+                    "escrow_outpoint": escrow.outpoint.to_string(),
+                    "escrow_txid": escrow.outpoint.txid.to_string(),
+                }))
+            }
+            Request::UnrollFinalizeTree {
+                entry_id,
+                ordered_txids,
+                virtual_txs,
+                commitment_txs,
+            } => {
+                let session = self.session()?;
+                let entry_id = Uuid::parse_str(&entry_id).map_err(|e| e.to_string())?;
+                let _escrow = session
+                    .escrow(entry_id)
+                    .map_err(|e| e.to_string())?
+                    .ok_or_else(|| format!("entry {entry_id} has no funded escrow"))?;
+                let network = session.network();
+                let txids: Vec<Txid> = ordered_txids
+                    .iter()
+                    .map(|raw| {
+                        Txid::from_str(raw.trim()).map_err(|e| format!("invalid txid {raw}: {e}"))
+                    })
+                    .collect::<Result<Vec<_>, _>>()?;
+                let txs = ark_unroll::finalize_exit_txs(&txids, &virtual_txs, &commitment_txs)?;
+                let steps: Vec<Value> = txs
+                    .iter()
+                    .map(|tx| {
+                        let status = bump_status(tx, Some(Amount::ZERO));
+                        let mut item = tx_preview_json(tx, network);
+                        if let Some(obj) = item.as_object_mut() {
+                            obj.insert("bump".into(), json!(status.describe()));
+                            obj.insert("bump_status".into(), json!(status));
+                            obj.insert("fee_sat".into(), json!(0));
+                        }
+                        item
+                    })
+                    .collect();
+                Ok(json!({ "txs": steps }))
+            }
+            Request::UnrollSweepTx {
+                entry_id,
+                address,
+                fee_rate_sat_vb,
+            } => {
+                let session = self.session()?;
+                let entry_id = Uuid::parse_str(&entry_id).map_err(|e| e.to_string())?;
+                if !fee_rate_sat_vb.is_finite() || fee_rate_sat_vb < 1.0 {
+                    return Err("the fee rate must be at least 1 sat/vB".into());
+                }
+                let fee_rate = FeeRate::from_sat_per_kwu((fee_rate_sat_vb * 250.0).ceil() as u64);
+                let addr_str = address.trim();
+                if addr_str.is_empty() {
+                    return Err(
+                        "enter a destination Bitcoin address to sweep the unrolled escrow".into(),
+                    );
+                }
+                let network = session.network();
+                let dest = Address::from_str(addr_str)
+                    .map_err(|e| format!("{addr_str}: {e}"))?
+                    .require_network(network)
+                    .map_err(|e| format!("{addr_str}: {e}"))?
+                    .script_pubkey();
+                let escrow = session
+                    .escrow(entry_id)
+                    .map_err(|e| e.to_string())?
+                    .ok_or_else(|| format!("entry {entry_id} has no funded escrow"))?;
+                let tx = session
+                    .unilateral_refund_tx(entry_id, dest, fee_rate)
+                    .map_err(|e| e.to_string())?;
+                let out_total: u64 = tx.output.iter().map(|o| o.value.to_sat()).sum();
+                let fee_sat = escrow.amount.to_sat().saturating_sub(out_total);
+                let mut item = tx_preview_json(&tx, network);
+                if let Some(obj) = item.as_object_mut() {
+                    obj.insert("fee_sat".into(), json!(fee_sat));
+                    obj.insert("escrow_outpoint".into(), json!(escrow.outpoint.to_string()));
+                }
+                Ok(item)
+            }
         }
     }
+}
+
+fn tx_preview_json(tx: &Transaction, network: Network) -> Value {
+    let inputs: Vec<Value> = tx
+        .input
+        .iter()
+        .map(|input| {
+            json!({
+                "txid": input.previous_output.txid.to_string(),
+                "vout": input.previous_output.vout,
+                "sequence": input.sequence.to_consensus_u32(),
+            })
+        })
+        .collect();
+    let outputs: Vec<Value> = tx
+        .output
+        .iter()
+        .map(|output| {
+            let address = Address::from_script(&output.script_pubkey, network)
+                .ok()
+                .map(|addr| addr.to_string());
+            json!({
+                "value_sat": output.value.to_sat(),
+                "address": address,
+                "script_pubkey": output.script_pubkey.to_hex_string(),
+            })
+        })
+        .collect();
+    json!({
+        "txid": tx.compute_txid(),
+        "hex": serialize_hex(tx),
+        "inputs": inputs,
+        "outputs": outputs,
+        "vsize": tx.weight().to_vbytes_ceil(),
+    })
 }
 
 fn parse_events(values: Vec<Value>) -> Vec<coordinator_recover::Event> {
@@ -1337,5 +1599,215 @@ mod tests {
         let loaded = call(&mut core, json!({"op": "load"})).unwrap();
         assert_eq!(loaded["entries"], 1 + bundle.won_entries.len());
         assert_eq!(loaded["warnings"], json!([]));
+    }
+
+    #[test]
+    fn unroll_tree_cpfp_bump_and_unilateral_sweep_through_json_interface() {
+        use bitcoin::absolute::LockTime;
+        use bitcoin::base64::engine::general_purpose::STANDARD as BASE64;
+        use bitcoin::base64::Engine as _;
+        use bitcoin::hashes::Hash;
+        use bitcoin::key::{Keypair, Secp256k1};
+        use bitcoin::secp256k1::Message;
+        use bitcoin::sighash::{Prevouts, SighashCache};
+        use bitcoin::transaction::Version;
+        use bitcoin::{
+            CompressedPublicKey, Psbt, ScriptBuf, Sequence, TapSighashType, TxIn, TxOut,
+        };
+
+        let bundle: EventsBundle = serde_json::from_str(include_str!(
+            "../../coordinator-recover/tests/fixtures/v1/events.json"
+        ))
+        .unwrap();
+
+        let mut core = Core::new();
+        call(
+            &mut core,
+            json!({"op": "init", "nsec": bundle.player_secret_hex, "network": "signet"}),
+        )
+        .unwrap();
+        call(
+            &mut core,
+            json!({"op": "set_coordinator", "pubkey": bundle.coordinator_pubkey}),
+        )
+        .unwrap();
+        call(
+            &mut core,
+            json!({"op": "add_events", "events": bundle.events}),
+        )
+        .unwrap();
+        call(&mut core, json!({"op": "load"})).unwrap();
+
+        let targets = call(&mut core, json!({"op": "escrow_targets"})).unwrap();
+        let target = &targets["targets"][0];
+        let escrow_outpoint: OutPoint = target["outpoint"].as_str().unwrap().parse().unwrap();
+        assert!(
+            target.get("unilateral_refund_delay_secs").is_some()
+                || target.get("unilateral_refund_delay_blocks").is_some()
+        );
+
+        // Build a synthetic commitment tx -> virtual tx carrying a P2A anchor, matching escrow_outpoint.txid?
+        // Actually we can construct a valid virtual tx whose txid is independent and test both
+        // UnrollFinalizeTree and BumpTx on an anchored parent, plus UnrollSweepTx on the fixture escrow.
+        let secp = Secp256k1::new();
+        let tree_kp = Keypair::from_seckey_slice(&secp, &[0x33; 32]).unwrap();
+        let (tree_xonly, _) = tree_kp.x_only_public_key();
+        let commit_tx = Transaction {
+            version: Version::TWO,
+            lock_time: LockTime::ZERO,
+            input: vec![TxIn::default()],
+            output: vec![TxOut {
+                value: Amount::from_sat(50_000),
+                script_pubkey: ScriptBuf::new_p2tr(&secp, tree_xonly, None),
+            }],
+        };
+        let vtx_unsigned = Transaction {
+            version: Version(3),
+            lock_time: LockTime::ZERO,
+            input: vec![TxIn {
+                previous_output: OutPoint::new(commit_tx.compute_txid(), 0),
+                sequence: Sequence::ENABLE_RBF_NO_LOCKTIME,
+                ..TxIn::default()
+            }],
+            output: vec![
+                TxOut {
+                    value: Amount::from_sat(50_000),
+                    script_pubkey: ScriptBuf::from_hex(
+                        target["script_pubkey_hex"].as_str().unwrap(),
+                    )
+                    .unwrap(),
+                },
+                TxOut {
+                    value: Amount::ZERO,
+                    script_pubkey: coordinator_recover::fees::p2a_script(),
+                },
+            ],
+        };
+        let mut vtx_psbt = Psbt::from_unsigned_tx(vtx_unsigned.clone()).unwrap();
+        let sighash = SighashCache::new(&vtx_unsigned)
+            .taproot_key_spend_signature_hash(
+                0,
+                &Prevouts::All(&[commit_tx.output[0].clone()]),
+                TapSighashType::Default,
+            )
+            .unwrap();
+        let tweaked = bitcoin::key::TapTweak::tap_tweak(tree_kp, &secp, None).to_keypair();
+        vtx_psbt.inputs[0].tap_key_sig = Some(bitcoin::taproot::Signature {
+            signature: secp
+                .sign_schnorr_no_aux_rand(&Message::from_digest(sighash.to_byte_array()), &tweaked),
+            sighash_type: TapSighashType::Default,
+        });
+
+        let finalized = call(
+            &mut core,
+            json!({
+                "op": "unroll_finalize_tree",
+                "entry_id": bundle.escrowed_entry_id,
+                "ordered_txids": [vtx_unsigned.compute_txid().to_string()],
+                "virtual_txs": [BASE64.encode(vtx_psbt.serialize())],
+                "commitment_txs": [serialize_hex(&commit_tx)],
+            }),
+        )
+        .unwrap();
+        let vtx_hex = finalized["txs"][0]["hex"].as_str().unwrap().to_owned();
+        assert_eq!(finalized["txs"][0]["bump_status"]["kind"], "anchor");
+
+        // Build a signet P2WPKH fee coin and bump the 0-fee TRUC virtual tx.
+        let fee_key = PrivateKey::new(
+            bitcoin::secp256k1::SecretKey::from_slice(&[0x77; 32]).unwrap(),
+            Network::Signet,
+        );
+        let fee_script = ScriptBuf::new_p2wpkh(
+            &CompressedPublicKey::from_private_key(&secp, &fee_key)
+                .unwrap()
+                .wpubkey_hash(),
+        );
+        let funding_tx = Transaction {
+            version: Version::TWO,
+            lock_time: LockTime::ZERO,
+            input: vec![TxIn::default()],
+            output: vec![TxOut {
+                value: Amount::from_sat(100_000),
+                script_pubkey: fee_script,
+            }],
+        };
+        let fee_utxo = format!("{}:0", funding_tx.compute_txid());
+
+        let bumped = call(
+            &mut core,
+            json!({
+                "op": "bump_tx",
+                "parent_hex": vtx_hex,
+                "parent_fee_sat": 0,
+                "fee_rate_sat_vb": 5.0,
+                "fee_utxo": fee_utxo,
+                "funding_tx_hex": serialize_hex(&funding_tx),
+                "fee_key_wif": fee_key.to_wif(),
+            }),
+        )
+        .unwrap();
+        let child_tx: Transaction = deserialize_hex(bumped["hex"].as_str().unwrap()).unwrap();
+        assert_eq!(child_tx.version, Version(3));
+        assert!(bumped["package_fee_sat"].as_u64().unwrap() > 0);
+        assert!(bumped["effective_sat_vb"].as_f64().unwrap() >= 5.0);
+
+        // Wrong network WIF is rejected.
+        let mainnet_key = PrivateKey::new(
+            bitcoin::secp256k1::SecretKey::from_slice(&[0x77; 32]).unwrap(),
+            Network::Bitcoin,
+        );
+        assert!(call(
+            &mut core,
+            json!({
+                "op": "bump_tx",
+                "parent_hex": vtx_hex,
+                "parent_fee_sat": 0,
+                "fee_rate_sat_vb": 5.0,
+                "fee_utxo": fee_utxo,
+                "funding_tx_hex": serialize_hex(&funding_tx),
+                "fee_key_wif": mainnet_key.to_wif(),
+            }),
+        )
+        .is_err());
+
+        // Unilateral refund sweep tx for the fixture escrow.
+        let dest_addr = Address::p2tr(&secp, tree_xonly, None, Network::Signet).to_string();
+        let sweep = call(
+            &mut core,
+            json!({
+                "op": "unroll_sweep_tx",
+                "entry_id": bundle.escrowed_entry_id,
+                "address": dest_addr,
+                "fee_rate_sat_vb": 2.0,
+            }),
+        )
+        .unwrap();
+        let sweep_tx: Transaction = deserialize_hex(sweep["hex"].as_str().unwrap()).unwrap();
+        assert_eq!(sweep_tx.input[0].previous_output, escrow_outpoint);
+        assert_eq!(sweep_tx.input[0].witness.len(), 3);
+        assert!(sweep["fee_sat"].as_u64().unwrap() > 0);
+
+        // Also verify `unroll_chain_txids` orders the escrow's own txid after its virtual parent.
+        let parent_txid = Txid::from_byte_array([0x44; 32]);
+        let commit_txid = Txid::from_byte_array([0x55; 32]);
+        let chain_res = call(
+            &mut core,
+            json!({
+                "op": "unroll_chain_txids",
+                "entry_id": bundle.escrowed_entry_id,
+                "chain": {
+                    "chain": [
+                        {"txid": commit_txid.to_string(), "type": "CHAINED_TX_TYPE_COMMITMENT", "spends": []},
+                        {"txid": parent_txid.to_string(), "type": "CHAINED_TX_TYPE_TREE", "spends": [commit_txid.to_string()]},
+                        {"txid": escrow_outpoint.txid.to_string(), "type": "CHAINED_TX_TYPE_ARK", "spends": [parent_txid.to_string()]}
+                    ]
+                }
+            }),
+        )
+        .unwrap();
+        assert_eq!(
+            chain_res["ordered_txids"],
+            json!([parent_txid.to_string(), escrow_outpoint.txid.to_string()])
+        );
     }
 }

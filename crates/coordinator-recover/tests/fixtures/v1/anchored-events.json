@@ -1,0 +1,63 @@
+{
+  "coordinator_pubkey": "40d198fc3d4ceae77c26942abc3c218608d3f84cb76ecc01d66b86c59821bdcb",
+  "entry_id": "01a26728-b593-7f82-b22a-8c90af8e2c40",
+  "events": [
+    {
+      "content": "Aspw/3tiBNJ4heem2gePa3c5BDxTKJx1t3UCWquGF4flLypsvmUfeitxFqRKxaD0m30aMAzNfV0MDCr1QArDPRo2Qkex0HRULAjeXFysSoc5Nh4fBuEiNz14FuRQtmslQV0ohAImx8v3jb41iQyiAJSOEgFlNwHGSgEVaVYS27D+TO8TOWFMrjmR2bWuuRm7mLaFM+ewzD8o1EgiMGH1nYSEYPklXyMposqdsglG2IxRyuRb7/zNsueMQE7ToY26Wh0dexim6Zr8cDCeGjFCJ8MspmLzU7SxwN4UgI+h+hU1+NhuxxYPkMnWoqlOcVFwTxceRMql4lCvLjdnVo73nm1PqDsAF2NCZ3fkc+yiPEUEvdIFGJFoCOILinLbt+7qV1aBmb6KQ6jIOiXBLl/bh6jgWA0TpQ5IP/gPVpAZkVn4HPhvm5wZQojvMbhdIu9AvSmZ6UgZSFexaBLlsNtVi3X/6i7J6JFTz5aoUa0GTmEbkqZuDIDteBTopzjKL/jVAMi5",
+      "created_at": 1797027050,
+      "id": "4d77442c8330f2e7aeb1e1ac18d1ff5d3f5bf450137b382927a341b80e932d14",
+      "kind": 30078,
+      "pubkey": "40d198fc3d4ceae77c26942abc3c218608d3f84cb76ecc01d66b86c59821bdcb",
+      "sig": "bdce950308b52355a1b00074f2080617e44a91193719e5c3b73d2e813a55cabb649259eab1b781aa09fd52109d37844de6906fe56af942657e7a72ed5e344f26",
+      "tags": [
+        [
+          "d",
+          "3217d615166d5c7a49234682bdad16e68edad36a8e0440ca53158aeb45362c59:wallet"
+        ],
+        [
+          "b",
+          "3217d615166d5c7a49234682bdad16e68edad36a8e0440ca53158aeb45362c59"
+        ]
+      ]
+    },
+    {
+      "content": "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",
+      "created_at": 1797027050,
+      "id": "1fee19c34d8f04049653f429b5efe58c2d9359aca874dbe4de3987861ef452b5",
+      "kind": 30078,
+      "pubkey": "40d198fc3d4ceae77c26942abc3c218608d3f84cb76ecc01d66b86c59821bdcb",
+      "sig": "a8be8d40ecc31be4246132d8b1692a9859580b3650429596b44e3e017f252b3fe566c4b005dcf0307925c6a60dfefcc28d483385744ece39de803f12ba0cd723",
+      "tags": [
+        [
+          "d",
+          "3217d615166d5c7a49234682bdad16e68edad36a8e0440ca53158aeb45362c59:entry:01a26728-b593-7f82-b22a-8c90af8e2c40"
+        ],
+        [
+          "b",
+          "3217d615166d5c7a49234682bdad16e68edad36a8e0440ca53158aeb45362c59"
+        ]
+      ]
+    },
+    {
+      "content": "{\"attestation\":\"f15e19adbb277b525bce43a9281bb46c2157004aecf71bc86fc7652fef25bc58\",\"competition_id\":\"01a26728-b5bc-7ae0-86b2-71a95d48e660\",\"contract_parameters\":{\"anchor\":{\"value\":240},\"event\":{\"expiry\":1700000000,\"locking_points\":[\"02a188d3eedaeeabb79c5c45cbf0352db865727a68531faca93cb266685bc922db\",\"02cfc966291b4edea4024ebfa12e47f6f6e0487792ee7ddcd8c2cc776820519fef\"]},\"fee_rate\":2500,\"funding_value\":200000,\"market_maker\":{\"pubkey\":\"03358401537881d99f513d9d9cfcebd90c8e2278d4c40815150e5a3972736006e3\"},\"outcome_payouts\":{\"att0\":{\"0\":1},\"att1\":{\"1\":1},\"exp\":{\"0\":1,\"1\":1}},\"players\":[{\"payout_hash\":\"d55dee2aaeed4f8c3d1a59f1e1b924f3468d777f9737bcda6f4d87381d7a1d41\",\"pubkey\":\"030e381604fb4598b61f0edd3fb1b076b799f64e458eb5efdcffbe51020d29432c\",\"ticket_hash\":\"488f156e55c73be4a5d718a09289f5cbadad6f4fc55fd415a38789db490d9b0c\"},{\"payout_hash\":\"b24ae534951e4371b8cd901a67ddb42eb7fd2fee666add4cb40903bb8b9d5526\",\"pubkey\":\"0331bd7a2fa62c44ae39d3ee5d4b139a4c89d58c606bb34d282a4d81edc6492e7a\",\"ticket_hash\":\"98cef85fc9a92b7218606d8aa9844d4a3b725fbc21f6785815f5e0dbcfbe9acf\"}],\"relative_locktime_block_delta\":72},\"funding_outpoint\":\"0707070707070707070707070707070707070707070707070707070707070707:0\",\"funding_tx\":null,\"network\":\"signet\",\"oracle\":{\"event_id\":\"01a26728-b5bc-7ae0-86b2-71a95d48e660\",\"expiry\":1700000000,\"pubkey\":\"\"},\"signed_contract\":{\"dlc\":{\"funding_outpoint\":\"0707070707070707070707070707070707070707070707070707070707070707:0\",\"params\":{\"anchor\":{\"value\":240},\"event\":{\"expiry\":1700000000,\"locking_points\":[\"02a188d3eedaeeabb79c5c45cbf0352db865727a68531faca93cb266685bc922db\",\"02cfc966291b4edea4024ebfa12e47f6f6e0487792ee7ddcd8c2cc776820519fef\"]},\"fee_rate\":2500,\"funding_value\":200000,\"market_maker\":{\"pubkey\":\"03358401537881d99f513d9d9cfcebd90c8e2278d4c40815150e5a3972736006e3\"},\"outcome_payouts\":{\"att0\":{\"0\":1},\"att1\":{\"1\":1},\"exp\":{\"0\":1,\"1\":1}},\"players\":[{\"payout_hash\":\"d55dee2aaeed4f8c3d1a59f1e1b924f3468d777f9737bcda6f4d87381d7a1d41\",\"pubkey\":\"030e381604fb4598b61f0edd3fb1b076b799f64e458eb5efdcffbe51020d29432c\",\"ticket_hash\":\"488f156e55c73be4a5d718a09289f5cbadad6f4fc55fd415a38789db490d9b0c\"},{\"payout_hash\":\"b24ae534951e4371b8cd901a67ddb42eb7fd2fee666add4cb40903bb8b9d5526\",\"pubkey\":\"0331bd7a2fa62c44ae39d3ee5d4b139a4c89d58c606bb34d282a4d81edc6492e7a\",\"ticket_hash\":\"98cef85fc9a92b7218606d8aa9844d4a3b725fbc21f6785815f5e0dbcfbe9acf\"}],\"relative_locktime_block_delta\":72}},\"signatures\":{\"expiry_tx_signature\":\"a8bae324f14aae528f640c4da61cffd570851281fe5954bb28e8633c80f44c706adccd9b1ff30de96525a1a4ed666471b311b757a867e7b6752111bd1f5bb1a3\",\"outcome_tx_signatures\":{\"0\":\"031deb7d35b2bac8b878bf3d5b1de1638af0871e1df86866f8b05ecca13e11c6a47afc018d2ce2595b92c4a340540ecb93816f73aadbfffbd07f000f24201b827f\",\"1\":\"0346aa3e8efa7420f60f7c2db4fa61acf566880b40a6f2c723c6d78df0554599e73504714ce109bcaaab4f43ca9b3b2a144f63802467dabcb068555fac7e58f805\"},\"split_tx_signatures\":{\"att0:p0\":\"47014c142da1e621b25871f757059b9c9b20f6ee874789db342bdd0557721ee559a34a6a2032003582a4f43c01fcabe2663ab8b16557177e50788c210fe31fd0\",\"att1:p1\":\"ad589d30d33789da6e524cd91e83b48f1ab1996e222a5b41bbe261667f5e2f0a40e55216e4e65ef8ca583a1720601f11d32a8fb8b07afc39e10ad239add8d6e4\",\"exp:p0\":\"73c10b9b141dd7cde17deb29f5b43e7938223caa08f9dd0b87c3664254527d2e0cb3e7d97f358d9fe74b609ff1ba5a422260f31533b556b9cd68c541ea13caac\",\"exp:p1\":\"b17d58810f81730a415513e0da1a83105b1484a50d7a97920ef0db21c79deaf18e8538561b9536e075b1e476e355cbe802556b092d7b7060af9debcd28fa18b2\"}}},\"type\":\"competition\",\"v\":1}",
+      "created_at": 1797027050,
+      "id": "df3bcc53dd86232e3c3c8abfcb970e4ec48ce8d17ebf2c6e81c7a15bd794c5b9",
+      "kind": 30078,
+      "pubkey": "40d198fc3d4ceae77c26942abc3c218608d3f84cb76ecc01d66b86c59821bdcb",
+      "sig": "99469ef84328e593c04c6cb24ccd0087893b357f4cdf322f1f430893d29e1923bfcd3c8dcaf119b0790cb9eeb52a33b375100af61db98f7b54f38775c9ad7a5c",
+      "tags": [
+        [
+          "d",
+          "competition:01a26728-b5bc-7ae0-86b2-71a95d48e660"
+        ],
+        [
+          "c",
+          "01a26728-b5bc-7ae0-86b2-71a95d48e660"
+        ]
+      ]
+    }
+  ],
+  "funding_outpoint": "0707070707070707070707070707070707070707070707070707070707070707:0",
+  "network": "signet",
+  "player_secret_hex": "2812321ec39841d72fb01a8a1aaf52a9a55e3010786d4fa1ab4d125a7cf7488f"
+}

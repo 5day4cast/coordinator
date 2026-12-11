@@ -92,6 +92,10 @@ pub struct EscrowTarget {
     pub outpoint: String,
     pub amount_sat: u64,
     pub refund_locktime: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub unilateral_refund_delay_blocks: Option<u16>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub unilateral_refund_delay_secs: Option<u32>,
 }
 
 /// When a step must have confirmed by, and what happens after.
@@ -595,6 +599,10 @@ impl Session {
             .filter_map(|entry| {
                 let record = entry.escrow.as_ref()?;
                 let escrow = self.escrow(entry.entry_id).ok().flatten()?;
+                let (delay_blocks, delay_secs) = match escrow.unilateral_refund_delay() {
+                    coordinator_ark_escrow::RelativeTimelock::Blocks(b) => (Some(b), None),
+                    coordinator_ark_escrow::RelativeTimelock::Seconds(s) => (None, Some(s)),
+                };
                 Some(EscrowTarget {
                     entry_id: entry.entry_id,
                     arkd_url: record.arkd_url.clone(),
@@ -602,6 +610,8 @@ impl Session {
                     outpoint: escrow.outpoint.to_string(),
                     amount_sat: escrow.amount.to_sat(),
                     refund_locktime: escrow.refund_at(),
+                    unilateral_refund_delay_blocks: delay_blocks,
+                    unilateral_refund_delay_secs: delay_secs,
                 })
             })
             .collect()
@@ -620,6 +630,22 @@ impl Session {
         let state = ark_refund::escrow_state_from_vtxos(&escrow, vtxos, now);
         self.set_escrow_state(entry_id, state.clone());
         Ok(state)
+    }
+
+    /// Build a signed unilateral-refund transaction spending an unrolled on-chain escrow output
+    /// with the player's derived entry key alone, once its relative timelock has elapsed.
+    pub fn unilateral_refund_tx(
+        &self,
+        entry_id: Uuid,
+        destination: ScriptBuf,
+        fee_rate: FeeRate,
+    ) -> Result<Transaction> {
+        let entry = self.entry(entry_id)?;
+        let escrow = self
+            .escrow(entry_id)?
+            .ok_or_else(|| Error::NotYet(format!("entry {entry_id} has no funded escrow")))?;
+        let key = self.entry_key(entry)?;
+        crate::escrow::unilateral_refund_tx(&escrow, &key, destination, fee_rate)
     }
 
     /// Prepare an offchain Arkade refund (or report that the VTXO is swept and needs a recovery
