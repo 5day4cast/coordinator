@@ -502,7 +502,320 @@ function describeNextStep(next) {
   return `Next step (${next.action.replace(/_/g, " ")}) opens ${parts.join(" ")}.`;
 }
 
-function renderPreview(container, esplora, plan) {
+async function esploraTxHex(esplora, txid, purpose) {
+  const resp = await esploraGet(esplora, `/tx/${txid}/hex`, purpose);
+  if (!resp) {
+    throw new Error(`transaction ${txid} was not found on Esplora`);
+  }
+  return (await resp.text()).trim();
+}
+
+async function esploraTxStatus(esplora, txid, purpose) {
+  const resp = await esploraGet(esplora, `/tx/${txid}/status`, purpose);
+  if (!resp) return null;
+  return resp.json();
+}
+
+async function esploraOutspend(esplora, txid, vout, purpose) {
+  const resp = await esploraGet(esplora, `/tx/${txid}/outspend/${vout}`, purpose);
+  if (!resp) return null;
+  return resp.json();
+}
+
+async function esploraBroadcastRaw(esplora, hex, txid, purpose) {
+  // text/plain is a CORS-safelisted simple request (avoids OPTIONS preflight on mempool.space).
+  const resp = await network.http(
+    `${esplora}/tx`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "text/plain" },
+      body: hex,
+    },
+    purpose,
+  );
+  const body = await resp.text();
+  if (!resp.ok) {
+    throw new Error(`broadcast of ${txid} refused: ${body}`);
+  }
+  return body.trim();
+}
+
+async function esploraBroadcastPackage(esplora, parentTxid, parentHex, childTxid, childHex, purpose) {
+  // text/plain is a CORS-safelisted simple request (avoids OPTIONS preflight on mempool.space / mutinynet.com).
+  const resp = await network.http(
+    `${esplora}/txs/package`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "text/plain" },
+      body: JSON.stringify([parentHex, childHex]),
+    },
+    purpose,
+  );
+  const body = await resp.text();
+  if (resp.ok) {
+    let packageMsg = null;
+    try {
+      const parsed = JSON.parse(body);
+      if (parsed && typeof parsed.package_msg === "string") {
+        packageMsg = parsed.package_msg;
+      }
+    } catch (_) {
+      // Non-JSON 200 response means accepted.
+    }
+    if (packageMsg && packageMsg !== "success") {
+      throw new Error(`package of ${parentTxid} and ${childTxid} refused: ${packageMsg}`);
+    }
+    return { method: "package", body };
+  }
+  if (resp.status !== 404 && resp.status !== 405) {
+    throw new Error(`package of ${parentTxid} and ${childTxid} refused: ${body}`);
+  }
+  const existing = await esploraTxStatus(
+    esplora,
+    parentTxid,
+    `Check if parent transaction ${parentTxid.slice(0, 12)}… is already on chain`,
+  );
+  if (!existing) {
+    await esploraBroadcastRaw(esplora, parentHex, parentTxid, `Broadcast parent ${parentTxid.slice(0, 12)}…`);
+  }
+  await esploraBroadcastRaw(esplora, childHex, childTxid, `Broadcast CPFP child ${childTxid.slice(0, 12)}…`);
+  return { method: "sequential", body: "" };
+}
+
+async function loadVerifiedFeeCoin(esplora, utxoStr) {
+  const trimmed = String(utxoStr || "").trim();
+  const match = /^([0-9a-fA-F]{64}):(\d+)$/.exec(trimmed);
+  if (!match) {
+    throw new Error("Enter the fee coin outpoint as txid:vout (64-char hex txid and output index).");
+  }
+  const txid = match[1].toLowerCase();
+  const vout = Number(match[2]);
+  const status = await esploraTxStatus(
+    esplora,
+    txid,
+    `Check confirmation status of fee coin ${txid.slice(0, 12)}…:${vout}`,
+  );
+  if (!status || !status.confirmed) {
+    throw new Error(
+      `Fee coin ${txid}:${vout} is not confirmed yet: a CPFP child can only pay from a confirmed coin.`,
+    );
+  }
+  const outspend = await esploraOutspend(
+    esplora,
+    txid,
+    vout,
+    `Check if fee coin ${txid.slice(0, 12)}…:${vout} is unspent`,
+  );
+  if (outspend && outspend.spent) {
+    throw new Error(
+      `Fee coin ${txid}:${vout} is already spent${outspend.txid ? ` by ${outspend.txid}` : ""}.`,
+    );
+  }
+  const fundingTxHex = await esploraTxHex(
+    esplora,
+    txid,
+    `Read funding transaction for fee coin ${txid.slice(0, 12)}…`,
+  );
+  return { outpoint: `${txid}:${vout}`, fundingTxHex };
+}
+
+function renderTxSummaryDl(txData, label, extraRows = []) {
+  const dl = document.createElement("dl");
+  dl.className = "preview-dl";
+  const addRow = (k, v) => {
+    const dt = document.createElement("dt");
+    dt.textContent = k;
+    const dd = document.createElement("dd");
+    dd.textContent = v;
+    dl.append(dt, dd);
+  };
+  addRow("Transaction", label ? `${label} (${txData.txid})` : String(txData.txid));
+  const inputSummary = (txData.inputs || [])
+    .map((inp) => `${inp.txid}:${inp.vout}`)
+    .join(", ");
+  addRow("Inputs", inputSummary || "(none)");
+  const outputSummary = (txData.outputs || [])
+    .map((out) => `${formatSats(out.value_sat)} → ${out.address || out.script_pubkey}`)
+    .join("\n");
+  addRow("Outputs", outputSummary || "(none)");
+  for (const [k, v] of extraRows) {
+    addRow(k, v);
+  }
+  return dl;
+}
+
+function renderCpfpBumpSection(container, wasm, esplora, step, defaultFeeRate = 5, openByDefault = false) {
+  const details = document.createElement("details");
+  details.className = "cpfp-bump-details";
+  if (openByDefault) details.open = true;
+
+  const summary = document.createElement("summary");
+  summary.textContent = `Fee-bump ${step.label || "anchored transaction"} with a CPFP child`;
+  details.append(summary);
+
+  const hint = document.createElement("p");
+  hint.className = "hint";
+  hint.textContent =
+    "Provide one confirmed P2WPKH or single-key P2TR coin (txid:vout) and its WIF private key. The key is used only inside WebAssembly, wiped immediately, and never sent anywhere.";
+  details.append(hint);
+
+  const form = document.createElement("form");
+  form.className = "claim-form cpfp-form";
+
+  const makeField = (labelText, name, value, placeholder, type = "text") => {
+    const wrap = document.createElement("div");
+    wrap.className = "field";
+    const lbl = document.createElement("label");
+    lbl.textContent = labelText;
+    const inp = document.createElement("input");
+    inp.type = type;
+    inp.name = name;
+    inp.value = value;
+    inp.placeholder = placeholder || "";
+    inp.autocomplete = "off";
+    inp.spellcheck = false;
+    wrap.append(lbl, inp);
+    form.append(wrap);
+    return inp;
+  };
+
+  const utxoInput = makeField("Fee coin outpoint (txid:vout)", "fee_utxo", "", "txid:0");
+  const keyInput = makeField("Fee key (WIF)", "fee_key_wif", "", "c… / K… / L…", "password");
+  const rateInput = makeField(
+    "Target package fee rate (sat/vB)",
+    "cpfp_fee_rate",
+    String(defaultFeeRate || 5),
+    "5",
+  );
+  const changeInput = makeField(
+    "Change address (optional — defaults to the fee coin's own address)",
+    "fee_change",
+    "",
+    "bc1… or tb1…",
+  );
+
+  const previewBtn = document.createElement("button");
+  previewBtn.type = "submit";
+  previewBtn.className = "btn btn-secondary";
+  previewBtn.dataset.action = "preview-cpfp";
+  previewBtn.textContent = "Preview CPFP child";
+  form.append(previewBtn);
+
+  const host = document.createElement("div");
+  host.className = "cpfp-preview-host";
+  details.append(form, host);
+
+  form.addEventListener("submit", async (ev) => {
+    ev.preventDefault();
+    host.replaceChildren();
+    const utxoVal = utxoInput.value.trim();
+    const wifVal = keyInput.value.trim();
+    const rateVal = Number(rateInput.value || "5");
+    const changeVal = changeInput.value.trim();
+    // Wipe the WIF input immediately before any async work or WASM call.
+    keyInput.value = "";
+    try {
+      if (!utxoVal) {
+        throw new Error("Enter the fee coin outpoint (txid:vout).");
+      }
+      if (!wifVal) {
+        throw new Error("Enter the fee coin's WIF private key.");
+      }
+      const { outpoint, fundingTxHex } = await loadVerifiedFeeCoin(esplora, utxoVal);
+      const child = wasm.call({
+        op: "bump_tx",
+        parent_hex: step.hex,
+        parent_fee_sat: step.fee_sat != null ? step.fee_sat : 0,
+        fee_rate_sat_vb: rateVal,
+        fee_utxo: outpoint,
+        funding_tx_hex: fundingTxHex,
+        fee_key_wif: wifVal,
+        change_address: changeVal,
+      });
+
+      const box = document.createElement("div");
+      box.className = "preview-box cpfp-preview-box";
+      const h4 = document.createElement("h4");
+      h4.textContent = "CPFP package preview — nothing is broadcast until you click Broadcast package";
+      box.append(h4);
+
+      const extraRows = [
+        [
+          "Package fee",
+          `${formatSats(child.package_fee_sat)} total (child pays ${formatSats(child.child_fee_sat)}, ~${child.effective_sat_vb.toFixed(1)} sat/vB over ${child.package_vsize} vB)`,
+        ],
+      ];
+      box.append(renderTxSummaryDl(child, "CPFP child", extraRows));
+
+      const hexLabel = document.createElement("label");
+      hexLabel.textContent = "Raw CPFP child hex";
+      const hexArea = document.createElement("textarea");
+      hexArea.className = "tx-hex";
+      hexArea.readOnly = true;
+      hexArea.value = child.hex;
+      box.append(hexLabel, hexArea);
+
+      const actions = document.createElement("div");
+      actions.className = "actions";
+
+      const broadcastPkgBtn = document.createElement("button");
+      broadcastPkgBtn.type = "button";
+      broadcastPkgBtn.className = "btn btn-primary";
+      broadcastPkgBtn.dataset.action = "broadcast-package";
+      broadcastPkgBtn.textContent = "Broadcast package (parent + CPFP child)";
+
+      const copyPkgBtn = document.createElement("button");
+      copyPkgBtn.type = "button";
+      copyPkgBtn.className = "btn btn-secondary";
+      copyPkgBtn.dataset.action = "copy-package";
+      copyPkgBtn.textContent = "Copy package JSON";
+
+      const logEl = document.createElement("pre");
+      logEl.className = "broadcast-log";
+
+      copyPkgBtn.addEventListener("click", async () => {
+        const pkgJson = JSON.stringify([child.parent_hex, child.hex]);
+        try {
+          await navigator.clipboard.writeText(pkgJson);
+          copyPkgBtn.textContent = "Copied package JSON";
+        } catch (_) {
+          logEl.textContent = `Package JSON:\n${pkgJson}`;
+        }
+      });
+
+      broadcastPkgBtn.addEventListener("click", async () => {
+        broadcastPkgBtn.disabled = true;
+        try {
+          const res = await esploraBroadcastPackage(
+            esplora,
+            child.parent_txid,
+            child.parent_hex,
+            child.txid,
+            child.hex,
+            `Broadcast CPFP package (${child.parent_txid.slice(0, 12)}… + ${child.txid.slice(0, 12)}…)`,
+          );
+          logEl.textContent = `Broadcast package (${res.method}): parent ${child.parent_txid} + child ${child.txid}`;
+        } catch (err) {
+          logEl.textContent = `Package broadcast error: ${err && err.message ? err.message : String(err)}`;
+          broadcastPkgBtn.disabled = false;
+        }
+      });
+
+      actions.append(broadcastPkgBtn, copyPkgBtn);
+      box.append(actions, logEl);
+      host.append(box);
+    } catch (err) {
+      const errEl = document.createElement("p");
+      errEl.className = "warning-banner";
+      errEl.textContent = `Cannot build CPFP child: ${err && err.message ? err.message : String(err)}`;
+      host.append(errEl);
+    }
+  });
+
+  container.append(details);
+}
+
+function renderPreview(container, wasm, esplora, plan, defaultFeeRate = 2) {
   container.replaceChildren();
   const box = document.createElement("div");
   box.className = "preview-box";
@@ -522,6 +835,16 @@ function renderPreview(container, esplora, plan) {
     p.className = "warning-banner";
     p.textContent = `Deadline: ${plan.deadline.reason}`;
     box.append(p);
+  }
+
+  for (const unc of plan.unconfirmed || []) {
+    const p = document.createElement("p");
+    p.className = "hint";
+    p.textContent = `In mempool: ${unc.label} (${unc.txid}) — ${unc.bump || "unconfirmed"}`;
+    box.append(p);
+    if (unc.bump_status && unc.bump_status.kind === "anchor") {
+      renderCpfpBumpSection(box, wasm, esplora, unc, Math.max(defaultFeeRate, 5), true);
+    }
   }
 
   const steps = plan.steps || [];
@@ -563,6 +886,10 @@ function renderPreview(container, esplora, plan) {
     hexArea.readOnly = true;
     hexArea.value = step.hex;
     box.append(hexLabel, hexArea);
+
+    if (step.bump_status && step.bump_status.kind === "anchor") {
+      renderCpfpBumpSection(box, wasm, esplora, step, Math.max(defaultFeeRate, 5), false);
+    }
   }
 
   if (plan.waiting) {
@@ -667,6 +994,39 @@ function createArkdClient(baseUrl) {
     return resp.json();
   }
 
+  async function getVtxoChain(txid, vout) {
+    const all = [];
+    let pageToken = "";
+    for (let page = 0; page < 32; page += 1) {
+      const qs = pageToken ? `?page_token=${encodeURIComponent(pageToken)}` : "";
+      const url = `${base}/v1/indexer/vtxo/${encodeURIComponent(txid)}/${vout}/chain${qs}`;
+      const resp = await network.http(url, {}, "Read Arkade escrow ancestry chain");
+      if (!resp.ok) {
+        throw new Error(`arkd /v1/indexer/vtxo/chain returned HTTP ${resp.status}: ${await resp.text()}`);
+      }
+      const data = await resp.json();
+      if (Array.isArray(data.chain)) all.push(...data.chain);
+      pageToken = data.nextPageToken || data.next_page_token || "";
+      if (!pageToken) break;
+    }
+    return { chain: all };
+  }
+
+  async function getVirtualTxs(txids) {
+    const txs = [];
+    for (let i = 0; i < txids.length; i += 20) {
+      const chunk = txids.slice(i, i + 20);
+      const url = `${base}/v1/indexer/virtualTx/${chunk.map(encodeURIComponent).join(",")}`;
+      const resp = await network.http(url, {}, "Read Arkade virtual transaction PSBTs");
+      if (!resp.ok) {
+        throw new Error(`arkd /v1/indexer/virtualTx returned HTTP ${resp.status}: ${await resp.text()}`);
+      }
+      const data = await resp.json();
+      if (Array.isArray(data.txs)) txs.push(...data.txs);
+    }
+    return { txs };
+  }
+
   async function postJson(path, body, purpose) {
     const send = async (info) => {
       const headers = { "Content-Type": "application/json" };
@@ -756,7 +1116,7 @@ function createArkdClient(baseUrl) {
     return events();
   }
 
-  return { getInfo, getVtxos, postJson, openBatchEvents };
+  return { getInfo, getVtxos, getVtxoChain, getVirtualTxs, postJson, openBatchEvents };
 }
 
 function isRecoverableVtxoError(err) {
@@ -1026,6 +1386,360 @@ function renderArkRefundCardSection(card, wasm, report, escrowTarget, defaultArk
   });
 }
 
+function renderArkUnrollCardSection(card, wasm, esplora, report, escrowTarget, defaultArkdUrl) {
+  const details = document.createElement("details");
+  details.className = "ark-unroll-details";
+  if (Array.isArray(report.now) && report.now.includes("unroll")) {
+    details.open = true;
+  }
+
+  const summary = document.createElement("summary");
+  summary.textContent = "Unroll escrow on chain (without Arkade server)";
+  details.append(summary);
+
+  const hint = document.createElement("p");
+  hint.className = "hint";
+  hint.textContent =
+    "Publish the escrow's virtual transactions to Bitcoin L1, then sweep the unilateral refund leaf once its relative timelock expires. Nothing is broadcast until you click Broadcast.";
+  details.append(hint);
+
+  const form = document.createElement("form");
+  form.className = "claim-form ark-unroll-form";
+
+  const makeField = (labelText, name, value, placeholder) => {
+    const wrap = document.createElement("div");
+    wrap.className = "field";
+    const lbl = document.createElement("label");
+    lbl.textContent = labelText;
+    const inp = document.createElement("input");
+    inp.type = "text";
+    inp.name = name;
+    inp.value = value;
+    inp.placeholder = placeholder || "";
+    inp.autocomplete = "off";
+    inp.spellcheck = false;
+    wrap.append(lbl, inp);
+    form.append(wrap);
+    return inp;
+  };
+
+  const arkdInput = makeField(
+    "Arkade server URL (for virtual tx ancestry before unroll)",
+    "unroll_arkd_url",
+    defaultArkdUrl || "",
+    "https://arkade.computer or https://mutinynet.arkade.sh",
+  );
+  const destInput = makeField(
+    "Destination Bitcoin address (for final sweep after timelock)",
+    "unroll_destination",
+    "",
+    "bc1… or tb1…",
+  );
+  const feeInput = makeField("Sweep fee rate (sat/vB)", "unroll_fee_rate", "2", "2");
+
+  const previewBtn = document.createElement("button");
+  previewBtn.type = "submit";
+  previewBtn.className = "btn btn-secondary";
+  previewBtn.dataset.action = "preview-unroll";
+  previewBtn.textContent = "Preview unroll step";
+  form.append(previewBtn);
+
+  const host = document.createElement("div");
+  host.className = "unroll-preview-host";
+  details.append(form, host);
+  card.append(details);
+
+  form.addEventListener("submit", async (ev) => {
+    ev.preventDefault();
+    host.replaceChildren();
+    const arkdUrl = arkdInput.value.trim();
+    const destAddr = destInput.value.trim();
+    const feeRate = Number(feeInput.value || "2");
+    const [escrowTxid, escrowVoutStr] = String(escrowTarget.outpoint || "").split(":");
+    const escrowVout = Number(escrowVoutStr || "0");
+
+    try {
+      // 1. Check whether the escrow output is already on chain.
+      const escrowStatus = await esploraTxStatus(
+        esplora,
+        escrowTxid,
+        `Check if escrow output ${escrowTxid.slice(0, 12)}… is on chain`,
+      );
+      if (escrowStatus) {
+        if (!escrowStatus.confirmed || escrowStatus.block_height == null) {
+          const p = document.createElement("p");
+          p.className = "hint";
+          p.textContent = `The escrow output ${escrowTarget.outpoint} is in the mempool; wait for it to confirm before sweeping.`;
+          host.append(p);
+          return;
+        }
+        const outspend = await esploraOutspend(
+          esplora,
+          escrowTxid,
+          escrowVout,
+          `Check if on-chain escrow ${escrowTarget.outpoint} is spent`,
+        );
+        if (outspend && outspend.spent) {
+          const p = document.createElement("p");
+          p.className = "hint";
+          p.textContent = `The escrow output was already spent${outspend.txid ? ` by ${outspend.txid}` : ""}.`;
+          host.append(p);
+          return;
+        }
+        const tipHashResp = await esploraGet(esplora, "/blocks/tip/hash", "Read current block tip hash");
+        const tipHash = (await tipHashResp.text()).trim();
+        const tipBlockResp = await esploraGet(esplora, `/block/${tipHash}`, "Read current block header");
+        const tipBlock = await tipBlockResp.json();
+        const tipHeight = Number(tipBlock.height || 0);
+        const tipMtp = Number(tipBlock.mediantime || 0);
+        const confirmedHeight = Number(escrowStatus.block_height);
+
+        let ready = true;
+        if (escrowTarget.unilateral_refund_delay_blocks != null) {
+          const opens = confirmedHeight + Number(escrowTarget.unilateral_refund_delay_blocks);
+          if (tipHeight + 1 < opens) {
+            ready = false;
+            const p = document.createElement("p");
+            p.className = "hint";
+            p.textContent = `The escrow confirmed at block ${confirmedHeight}. Your unilateral refund leaf opens at block ${opens} (current tip: ${tipHeight}).`;
+            host.append(p);
+          }
+        } else if (escrowTarget.unilateral_refund_delay_secs != null) {
+          const prevHeight = Math.max(0, confirmedHeight - 1);
+          const prevHashResp = await esploraGet(
+            esplora,
+            `/block-height/${prevHeight}`,
+            `Read block hash at height ${prevHeight}`,
+          );
+          const prevHash = (await prevHashResp.text()).trim();
+          const prevBlockResp = await esploraGet(
+            esplora,
+            `/block/${prevHash}`,
+            `Read block header at height ${prevHeight}`,
+          );
+          const prevBlock = await prevBlockResp.json();
+          const opensAt =
+            Number(prevBlock.mediantime || 0) + Number(escrowTarget.unilateral_refund_delay_secs);
+          if (tipMtp < opensAt) {
+            ready = false;
+            const p = document.createElement("p");
+            p.className = "hint";
+            p.textContent = `The escrow confirmed at block ${confirmedHeight}. Your unilateral refund leaf opens once chain median time passes ${formatTime(opensAt)}.`;
+            host.append(p);
+          }
+        }
+        if (!ready) return;
+
+        if (!destAddr) {
+          const p = document.createElement("p");
+          p.className = "hint";
+          p.textContent =
+            "Your unilateral refund leaf is open! Enter a destination Bitcoin address above and click Preview unroll step to build the sweep transaction.";
+          host.append(p);
+          return;
+        }
+
+        const sweep = wasm.call({
+          op: "unroll_sweep_tx",
+          entry_id: report.entry_id,
+          address: destAddr,
+          fee_rate_sat_vb: feeRate,
+        });
+
+        const box = document.createElement("div");
+        box.className = "preview-box unroll-sweep-preview";
+        const h4 = document.createElement("h4");
+        h4.textContent = "Unilateral sweep preview — nothing is broadcast until you click Broadcast sweep";
+        box.append(h4);
+        box.append(
+          renderTxSummaryDl(sweep, "Unilateral refund sweep", [
+            [
+              "Fee",
+              `${formatSats(sweep.fee_sat)} (~${(sweep.fee_sat / Math.max(sweep.vsize, 1)).toFixed(1)} sat/vB, ${sweep.vsize} vB)`,
+            ],
+          ]),
+        );
+
+        const hexLabel = document.createElement("label");
+        hexLabel.textContent = "Raw sweep transaction hex";
+        const hexArea = document.createElement("textarea");
+        hexArea.className = "tx-hex";
+        hexArea.readOnly = true;
+        hexArea.value = sweep.hex;
+        box.append(hexLabel, hexArea);
+
+        const actions = document.createElement("div");
+        actions.className = "actions";
+        const broadcastBtn = document.createElement("button");
+        broadcastBtn.type = "button";
+        broadcastBtn.className = "btn btn-primary";
+        broadcastBtn.dataset.action = "broadcast-unroll-sweep";
+        broadcastBtn.textContent = "Broadcast unilateral sweep";
+
+        const copyBtn = document.createElement("button");
+        copyBtn.type = "button";
+        copyBtn.className = "btn btn-secondary";
+        copyBtn.textContent = "Copy sweep hex";
+
+        const logEl = document.createElement("pre");
+        logEl.className = "broadcast-log";
+
+        copyBtn.addEventListener("click", async () => {
+          try {
+            await navigator.clipboard.writeText(sweep.hex);
+            copyBtn.textContent = "Copied sweep hex";
+          } catch (_) {
+            logEl.textContent = "Clipboard unavailable — copy from the hex box above.";
+          }
+        });
+        broadcastBtn.addEventListener("click", async () => {
+          broadcastBtn.disabled = true;
+          try {
+            await esploraBroadcastRaw(
+              esplora,
+              sweep.hex,
+              sweep.txid,
+              "Broadcast unilateral escrow sweep transaction",
+            );
+            logEl.textContent = `Broadcast unilateral sweep ${sweep.txid}`;
+          } catch (err) {
+            logEl.textContent = `Broadcast error: ${err && err.message ? err.message : String(err)}`;
+            broadcastBtn.disabled = false;
+          }
+        });
+        actions.append(broadcastBtn, copyBtn);
+        box.append(actions, logEl);
+        host.append(box);
+        return;
+      }
+
+      // 2. Escrow output is not on chain yet: load virtual tx ancestry from arkd indexer.
+      if (!arkdUrl) {
+        throw new Error("Unrolling needs arkd's indexer for the virtual transactions: enter the Arkade server URL.");
+      }
+      const arkd = createArkdClient(arkdUrl);
+      const vtxosResp = await arkd.getVtxos(escrowTarget.script_pubkey_hex);
+      const list = Array.isArray(vtxosResp.vtxos) ? vtxosResp.vtxos : [];
+      const matched = list.find(
+        (v) => v.outpoint && `${v.outpoint.txid}:${v.outpoint.vout || 0}` === escrowTarget.outpoint,
+      );
+      if (!matched) {
+        throw new Error(`arkd at ${arkdUrl} does not list escrow VTXO ${escrowTarget.outpoint}`);
+      }
+      const commitmentTxids = matched.commitmentTxids || matched.commitment_txids || [];
+      const chainResp = await arkd.getVtxoChain(escrowTxid, escrowVout);
+      const ordered = wasm.call({
+        op: "unroll_chain_txids",
+        entry_id: report.entry_id,
+        chain: chainResp,
+      });
+      const vtxResp = await arkd.getVirtualTxs(ordered.ordered_txids);
+      const commitmentHexes = [];
+      for (const cTxid of commitmentTxids) {
+        commitmentHexes.push(
+          await esploraTxHex(
+            esplora,
+            cTxid,
+            `Read commitment transaction ${String(cTxid).slice(0, 12)}…`,
+          ),
+        );
+      }
+      const tree = wasm.call({
+        op: "unroll_finalize_tree",
+        entry_id: report.entry_id,
+        ordered_txids: ordered.ordered_txids,
+        virtual_txs: vtxResp.txs || [],
+        commitment_txs: commitmentHexes,
+      });
+
+      const box = document.createElement("div");
+      box.className = "preview-box unroll-tree-preview";
+      const h4 = document.createElement("h4");
+      h4.textContent = "Escrow unroll preview — nothing is broadcast until you click Broadcast";
+      box.append(h4);
+
+      const finalizedTxs = tree.txs || [];
+      let nextStep = null;
+      for (const vtx of finalizedTxs) {
+        const st = await esploraTxStatus(
+          esplora,
+          vtx.txid,
+          `Check if virtual tx ${vtx.txid.slice(0, 12)}… is on chain`,
+        );
+        if (st) {
+          const doneEl = document.createElement("p");
+          doneEl.className = "hint";
+          doneEl.textContent = `Already on chain: ${vtx.txid}${st.confirmed ? ` (block ${st.block_height})` : " (in mempool)"}`;
+          box.append(doneEl);
+          continue;
+        }
+        nextStep = vtx;
+        break;
+      }
+
+      if (!nextStep) {
+        const doneEl = document.createElement("p");
+        doneEl.className = "hint";
+        doneEl.textContent = `Every virtual transaction is on chain; once ${escrowTxid} confirms, check unroll status again to sweep it.`;
+        box.append(doneEl);
+        host.append(box);
+        return;
+      }
+
+      const stepObj = { ...nextStep, label: "Next virtual transaction" };
+      box.append(
+        renderTxSummaryDl(stepObj, "Next virtual transaction", [
+          ["Fee", stepObj.bump || "0 sat (needs CPFP child spending its anchor)"],
+        ]),
+      );
+      const hexLabel = document.createElement("label");
+      hexLabel.textContent = "Raw virtual transaction hex";
+      const hexArea = document.createElement("textarea");
+      hexArea.className = "tx-hex";
+      hexArea.readOnly = true;
+      hexArea.value = stepObj.hex;
+      box.append(hexLabel, hexArea);
+
+      if (stepObj.bump_status && stepObj.bump_status.kind === "anchor") {
+        renderCpfpBumpSection(box, wasm, esplora, stepObj, Math.max(feeRate, 5), true);
+      } else {
+        const actions = document.createElement("div");
+        actions.className = "actions";
+        const sendBtn = document.createElement("button");
+        sendBtn.type = "button";
+        sendBtn.className = "btn btn-primary";
+        sendBtn.textContent = "Broadcast virtual transaction";
+        const logEl = document.createElement("pre");
+        logEl.className = "broadcast-log";
+        sendBtn.addEventListener("click", async () => {
+          sendBtn.disabled = true;
+          try {
+            await esploraBroadcastRaw(
+              esplora,
+              stepObj.hex,
+              stepObj.txid,
+              `Broadcast virtual tx ${stepObj.txid.slice(0, 12)}…`,
+            );
+            logEl.textContent = `Broadcast virtual tx ${stepObj.txid}`;
+          } catch (err) {
+            logEl.textContent = `Broadcast error: ${err && err.message ? err.message : String(err)}`;
+            sendBtn.disabled = false;
+          }
+        });
+        actions.append(sendBtn);
+        box.append(actions, logEl);
+      }
+
+      host.append(box);
+    } catch (err) {
+      const errEl = document.createElement("p");
+      errEl.className = "warning-banner";
+      errEl.textContent = `Cannot prepare unroll: ${err && err.message ? err.message : String(err)}`;
+      host.append(errEl);
+    }
+  });
+}
+
 function renderEntryCard(wasm, esplora, text, report, escrowTarget, defaultArkdUrl) {
   const card = document.createElement("article");
   card.className = "entry-card";
@@ -1071,8 +1785,17 @@ function renderEntryCard(wasm, esplora, text, report, escrowTarget, defaultArkdU
   if (canRefundArk) {
     renderArkRefundCardSection(card, wasm, report, escrowTarget, defaultArkdUrl);
   }
+  if (escrowTarget) {
+    renderArkUnrollCardSection(card, wasm, esplora, report, escrowTarget, defaultArkdUrl);
+  }
 
-  const canClaim = Array.isArray(report.now) && report.now.some((a) => CLAIM_ACTIONS.has(a));
+  const hasUnconfirmedContractTx =
+    report.location &&
+    (report.location.kind === "outcome" || report.location.kind === "split") &&
+    report.location.confirmed_height == null;
+  const canClaim =
+    (Array.isArray(report.now) && report.now.some((a) => CLAIM_ACTIONS.has(a))) ||
+    hasUnconfirmedContractTx;
   if (!canClaim) return card;
 
   const form = document.createElement("form");
@@ -1129,7 +1852,7 @@ function renderEntryCard(wasm, esplora, text, report, escrowTarget, defaultArkdU
           ticket_preimage: preimageInput.value.trim(),
         }),
       );
-      renderPreview(previewHost, esplora, claimed.plan);
+      renderPreview(previewHost, wasm, esplora, claimed.plan, Number(feeInput.value || "2"));
     } catch (err) {
       const errEl = document.createElement("p");
       errEl.className = "warning-banner";

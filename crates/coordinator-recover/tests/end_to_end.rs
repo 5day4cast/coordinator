@@ -1014,3 +1014,31 @@ fn takes_the_network_from_the_records() {
     session.set_coordinator(to_recover_pubkey(Keys::generate().public_key()));
     assert!(session.recorded_networks().is_empty());
 }
+
+/// Regenerate `tests/fixtures/v1/anchored-events.json`, a Signet dlctix 0.2 contract with P2A
+/// anchors on its outcome, expiry, and split transactions for browser CPFP recovery tests.
+#[test]
+#[ignore = "fixture generator; run with --ignored to refresh tests/fixtures/v1/anchored-events.json"]
+fn write_anchored_fixture() {
+    let world = world_with(Some(AnchorParams::default()));
+    let entry = world.entry_record(
+        &hex::encode(world.our_point().serialize()),
+        Some(&world.ticket_preimage),
+    );
+    let events = world.events(entry, Some(world.attestations[0]));
+    let bundle = json!({
+        "coordinator_pubkey": world.coordinator.public_key().to_hex(),
+        "player_secret_hex": world.player.secret_key().to_secret_hex(),
+        "network": "signet",
+        "entry_id": world.entry_id,
+        "funding_outpoint": world.signed.dlc().funding_outpoint().to_string(),
+        "events": events,
+    });
+    let out_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/v1/anchored-events.json");
+    std::fs::write(
+        out_path,
+        serde_json::to_string_pretty(&bundle).unwrap() + "\n",
+    )
+    .unwrap();
+}
