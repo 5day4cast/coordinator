@@ -85,11 +85,22 @@ writeFileSync(
 );
 
 const broadcasts = [];
+const arkSubmits = [];
+const arkFinalizes = [];
+const TEST_ARK_SERVER_PK = '02505f234a81fe3af88625ebda259dbaec44c72b181e2f64735f8b8ec8d7cf7377';
+const TEST_ARK_DEST =
+  'tark1qqellv77udfmr20tun8dvju5vgudpf9vxe8jwhthrkn26fz96pawqfdy8nk05rsmrf8h94j26905e7n6sng8y059z8ykn2j5xcuw4xt846qj6x';
+const [escrowTxid, escrowVoutStr] = bundle.escrow_outpoint.split(':');
+let arkDigestVersion = 1;
+let forceOneDigestMismatch = true;
 let browser;
 try {
   browser = await chromium.launch({ headless: true });
   const context = await browser.newContext();
   const page = await context.newPage();
+  await page.addInitScript((fixedNowMs) => {
+    Date.now = () => fixedNowMs;
+  }, (bundle.refund_locktime + 60) * 1000);
 
   const pageErrors = [];
   page.on('pageerror', (err) => pageErrors.push(String(err)));
@@ -182,6 +193,74 @@ try {
         });
       }
     }
+    if (url.startsWith('https://arkd.example')) {
+      const apiPath = url.slice('https://arkd.example'.length);
+      if (req.method() === 'GET' && apiPath === '/v1/info') {
+        return route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify({
+            signerPubkey: TEST_ARK_SERVER_PK,
+            forfeitPubkey: TEST_ARK_SERVER_PK,
+            checkpointTapscript: '51',
+            dust: '330',
+            vtxoMinAmount: '330',
+            digest: `digest-v${arkDigestVersion}`,
+          }),
+        });
+      }
+      if (req.method() === 'GET' && apiPath.startsWith('/v1/indexer/vtxos')) {
+        return route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify({
+            vtxos: [
+              {
+                outpoint: { txid: escrowTxid, vout: Number(escrowVoutStr) },
+                amount: '50000',
+                isSpent: false,
+                isUnrolled: false,
+                isSwept: false,
+                expiresAt: String(bundle.refund_locktime + 86400),
+              },
+            ],
+          }),
+        });
+      }
+      if (req.method() === 'POST' && apiPath === '/v1/tx/submit') {
+        const digestHeader = req.headers()['x-digest'] || '';
+        if (forceOneDigestMismatch) {
+          forceOneDigestMismatch = false;
+          arkDigestVersion += 1;
+          return route.fulfill({
+            status: 400,
+            contentType: 'application/json',
+            body: JSON.stringify({ code: 9, message: 'DIGEST_MISMATCH (49): invalid digest header' }),
+          });
+        }
+        assert.equal(digestHeader, `digest-v${arkDigestVersion}`, 'retry must send refreshed x-digest');
+        const body = JSON.parse(req.postData() || '{}');
+        assert.ok(body.signedArkTx && Array.isArray(body.checkpointTxs) && body.checkpointTxs.length === 1);
+        arkSubmits.push(body);
+        return route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify({
+            arkTxid: 'aa'.repeat(32),
+            finalArkTx: body.signedArkTx,
+            signedCheckpointTxs: body.checkpointTxs,
+          }),
+        });
+      }
+      if (req.method() === 'POST' && apiPath === '/v1/tx/finalize') {
+        assert.equal(req.headers()['x-digest'], `digest-v${arkDigestVersion}`);
+        const body = JSON.parse(req.postData() || '{}');
+        assert.equal(body.arkTxid, 'aa'.repeat(32));
+        assert.ok(Array.isArray(body.finalCheckpointTxs) && body.finalCheckpointTxs.length === 1);
+        arkFinalizes.push(body);
+        return route.fulfill({ status: 200, contentType: 'application/json', body: '{}' });
+      }
+    }
     return route.fulfill({ status: 404, body: 'not mocked' });
   });
 
@@ -248,14 +327,35 @@ try {
   assert.equal(broadcasts.length, 1);
   assert.equal(broadcasts[0], rawHex);
 
+  // Step 6: Arkade escrow live refund preview + DIGEST_MISMATCH retry + finalize.
+  const escrowCard = page.locator(`.entry-card[data-entry-id="${bundle.escrowed_entry_id}"]`);
+  await escrowCard.locator('input[name="ark_destination"]').fill(TEST_ARK_DEST);
+  await escrowCard.locator('.ark-refund-form button[type="submit"]').click();
+  await escrowCard.locator('.tx-preview').waitFor({ timeout: 10000 });
+  assert.equal(arkSubmits.length, 0, 'Arkade refund must not submit before explicit user click');
+  assert.equal(arkFinalizes.length, 0);
+
+  await escrowCard.locator('.tx-preview button', { hasText: 'Submit refund to Arkade' }).click();
+  await page.waitForFunction(
+    (id) => {
+      const el = document.querySelector(`.entry-card[data-entry-id="${id}"] .tx-preview .status`);
+      return el && el.textContent.includes('Refunded 50,000 sats');
+    },
+    bundle.escrowed_entry_id,
+    { timeout: 10000 },
+  );
+  assert.equal(arkSubmits.length, 1);
+  assert.equal(arkFinalizes.length, 1);
+
   // Request log must record hosts and purposes.
   const logText = await page.textContent('#recover-request-log');
   assert.ok(logText.includes('5day4cast.com'), 'request log should include relay host');
   assert.ok(logText.includes('mutinynet.com'), 'request log should include Esplora host');
+  assert.ok(logText.includes('arkd.example'), 'request log should include Arkade host');
   assert.ok(logText.includes('Broadcast outcome transaction'), 'request log should include purpose');
   assert.deepEqual(pageErrors, [], `unexpected page errors: ${pageErrors.join('; ')}`);
 
-  console.log('OK: file:// 5day4cast-recovery.html Mutinynet inspect + preview + broadcast verified');
+  console.log('OK: file:// 5day4cast-recovery.html Mutinynet inspect + preview + broadcast + Arkade refund verified');
 } finally {
   if (browser) await browser.close();
   rmSync(scratchDir, { recursive: true, force: true });

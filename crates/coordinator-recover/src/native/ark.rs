@@ -18,23 +18,18 @@
 
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use ark_core::send::{
-    build_offchain_transactions, sign_ark_transaction, sign_checkpoint_transaction, SendReceiver,
-    VtxoInput,
-};
 use ark_core::server::VirtualTxOutPoint;
 use ark_core::unilateral_exit::{finalize_unilateral_exit_tree, UnilateralExitTree};
 use ark_core::{build_unilateral_exit_tree_txids, ArkAddress};
 use bitcoin::consensus::encode::serialize_hex;
-use bitcoin::key::{Keypair, Secp256k1};
-use bitcoin::secp256k1::{schnorr, Message};
-use bitcoin::{psbt, Amount, FeeRate, Psbt, ScriptBuf, Transaction, Txid, XOnlyPublicKey};
+use bitcoin::{Amount, FeeRate, Psbt, ScriptBuf, Transaction, Txid};
 use coordinator_ark::{
     recover_escrow_into, ArkServer, ArkTransport, EscrowInput, KeypairSigner, KickoffConfig,
 };
-use coordinator_ark_escrow::{EscrowPath, RelativeTimelock};
+use coordinator_ark_escrow::RelativeTimelock;
 
 use super::esplora::Esplora;
+use crate::ark_refund::{self, ArkOutpointJson, ArkServerInfo, ArkVtxo, RefundPreparation};
 use crate::escrow::{unilateral_refund_tx, Escrow};
 use crate::fees::{bump_status, AnchorBumper, BumpStatus};
 use crate::inspect::{utc, EscrowState};
@@ -89,18 +84,6 @@ fn now() -> u64 {
         .unwrap_or_default()
 }
 
-fn signer(
-    keypair: Keypair,
-) -> impl Fn(
-    &mut psbt::Input,
-    Message,
-) -> Result<Vec<(schnorr::Signature, XOnlyPublicKey)>, ark_core::Error> {
-    move |_, message| {
-        let signature = Secp256k1::new().sign_schnorr_no_aux_rand(&message, &keypair);
-        Ok(vec![(signature, keypair.x_only_public_key().0)])
-    }
-}
-
 /// Refund the escrow to the Ark address `destination`, through the refund leaf with arkd.
 /// Returns what was done, line by line.
 pub async fn refund(
@@ -110,7 +93,7 @@ pub async fn refund(
     destination: &str,
     dry_run: bool,
 ) -> Result<Vec<String>, String> {
-    let destination = ArkAddress::decode(destination).map_err(|e| {
+    let parsed_dest = ArkAddress::decode(destination).map_err(|e| {
         format!(
             "{destination} is not an Ark address ({e}). A live escrow refunds offchain: give an \
              Ark address, and offboard from that wallet"
@@ -127,78 +110,88 @@ pub async fn refund(
     let vtxo = listed(&server, escrow)
         .await?
         .ok_or("arkd does not list the escrow VTXO")?;
-    let now = now();
-    if now < escrow.refund_at() {
-        return Err(format!(
-            "the refund leaf opens at {}",
-            utc(escrow.refund_at())
-        ));
-    }
-    match state_of(&vtxo) {
-        EscrowState::Spent { by } => {
-            return Err(format!(
-                "the escrow is already spent{}",
-                by.map(|txid| format!(" by {txid}")).unwrap_or_default()
-            ))
+    let info = server.info();
+    let ark_info = ArkServerInfo {
+        signer_pubkey: info.signer_pk.to_string(),
+        forfeit_pubkey: info.forfeit_pk.to_string(),
+        checkpoint_tapscript: hex::encode(info.checkpoint_tapscript.as_bytes()),
+        dust: info.dust.to_sat(),
+        vtxo_min_amount: info.vtxo_min_amount.map(|a| a.to_sat()),
+        digest: info.digest.clone(),
+    };
+    let ark_vtxo = ArkVtxo {
+        outpoint: ArkOutpointJson {
+            txid: vtxo.outpoint.txid.to_string(),
+            vout: vtxo.outpoint.vout,
+        },
+        amount: vtxo.amount.to_sat(),
+        is_spent: vtxo.is_spent,
+        is_unrolled: vtxo.is_unrolled,
+        is_swept: vtxo.is_swept,
+        expires_at: vtxo.expires_at,
+        spent_by: vtxo.spent_by.map(|t| t.to_string()).unwrap_or_default(),
+        ark_txid: vtxo.ark_txid.map(|t| t.to_string()).unwrap_or_default(),
+    };
+    let prepared = ark_refund::prepare_refund(
+        escrow,
+        key,
+        info.network,
+        destination,
+        &ark_info,
+        &ark_vtxo,
+        now(),
+    )?;
+    let (ark_txid_str, signed_ark_b64, checkpoints_b64) = match prepared {
+        RefundPreparation::Swept { .. } => {
+            return recover(&server, escrow, key, &parsed_dest, dry_run).await;
         }
-        EscrowState::Unrolled => {
-            return Err("the escrow is unrolled on chain: use unroll to spend it".into())
-        }
-        EscrowState::Swept => {
-            return recover(&server, escrow, key, &destination, dry_run).await;
-        }
-        EscrowState::Live { .. } | EscrowState::Unreachable { .. } => {}
-    }
-
-    let script = &escrow.script;
-    let input = VtxoInput::new(
-        script.script(EscrowPath::Refund).clone(),
-        Some(script.terms().refund_locktime),
-        script.control_block(EscrowPath::Refund),
-        script.vtxo_script().scripts().to_vec(),
-        script.script_pubkey(),
-        vtxo.amount,
-        vtxo.outpoint,
-        Vec::new(),
-    );
-    let built = build_offchain_transactions(
-        &[SendReceiver::bitcoin(destination, vtxo.amount)],
-        &destination,
-        &[input],
-        server.info(),
-    )
-    .map_err(|e| format!("cannot build the refund: {e}"))?;
-    let mut ark_tx = built.ark_tx;
-    sign_ark_transaction(signer(key.keypair()), &mut ark_tx, 0)
-        .map_err(|e| format!("cannot sign the refund: {e}"))?;
-    let ark_txid = ark_tx.unsigned_tx.compute_txid();
+        RefundPreparation::Live {
+            ark_txid,
+            signed_ark_tx,
+            checkpoint_txs,
+            ..
+        } => (ark_txid, signed_ark_tx, checkpoint_txs),
+    };
+    let ark_tx = ark_refund::decode_psbt_base64(&signed_ark_b64)?;
+    let checkpoint_txs: Vec<Psbt> = checkpoints_b64
+        .iter()
+        .map(|b64| ark_refund::decode_psbt_base64(b64))
+        .collect::<Result<_, _>>()?;
+    let ark_txid: Txid = ark_txid_str
+        .parse()
+        .map_err(|e| format!("invalid Ark txid: {e}"))?;
     if dry_run {
         let mut lines = vec![format!(
             "Would refund {} to {}: Ark transaction {ark_txid}",
             vtxo.amount,
-            destination.encode()
+            parsed_dest.encode()
         )];
         lines.push(format!("Ark transaction (PSBT): {ark_tx}"));
-        for checkpoint in &built.checkpoint_txs {
+        for checkpoint in &checkpoint_txs {
             lines.push(format!("Checkpoint (PSBT, unsigned): {checkpoint}"));
         }
         return Ok(lines);
     }
     let submitted = match server
         .client()
-        .submit_offchain(ark_tx, built.checkpoint_txs)
+        .submit_offchain(ark_tx, checkpoint_txs)
         .await
     {
         Err(e) if e.is_vtxo_recoverable() => {
-            return recover(&server, escrow, key, &destination, dry_run).await;
+            return recover(&server, escrow, key, &parsed_dest, dry_run).await;
         }
         submitted => submitted.map_err(|e| format!("arkd refused the refund: {e}"))?,
     };
-    let mut checkpoints: Vec<Psbt> = submitted.checkpoints;
-    for checkpoint in &mut checkpoints {
-        sign_checkpoint_transaction(signer(key.keypair()), checkpoint)
-            .map_err(|e| format!("cannot sign the refund's checkpoint: {e}"))?;
-    }
+    let signed_b64: Vec<String> = submitted
+        .checkpoints
+        .iter()
+        .map(ark_refund::encode_psbt_base64)
+        .collect();
+    let final_b64 = ark_refund::sign_refund_checkpoints(key, &signed_b64)?;
+    let checkpoints: Vec<Psbt> = final_b64
+        .iter()
+        .map(|b64| ark_refund::decode_psbt_base64(b64))
+        .collect::<Result<_, _>>()?;
     server
         .client()
         .finalize_offchain(ark_txid, checkpoints)
@@ -207,7 +200,7 @@ pub async fn refund(
     Ok(vec![format!(
         "Refunded {} to {} in Ark transaction {ark_txid}",
         vtxo.amount,
-        destination.encode()
+        parsed_dest.encode()
     )])
 }
 
