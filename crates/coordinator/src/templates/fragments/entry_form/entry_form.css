@@ -292,13 +292,6 @@
   margin: 0.5rem 0 0;
 }
 
-/* How many picks are left, right above Pay. */
-.picks-left {
-  margin-bottom: 0.5rem;
-  font-size: 0.85rem;
-  color: var(--dim);
-}
-
 .entry-submit .button {
   white-space: normal;
   height: auto;
@@ -329,8 +322,7 @@
     padding: 0.75rem;
   }
 
-  .pick-summary,
-  .picks-left {
+  .pick-summary {
     display: none;
   }
 
