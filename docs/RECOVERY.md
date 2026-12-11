@@ -192,7 +192,7 @@ A release carries the coordinator's recovery keys and relays, so a player needs 
 }
 ```
 
-This release carries the signet (Mutinynet) recovery key that `https://5day4cast.com/api/v1/recovery/info` serves, and that coordinator's own relay, `wss://5day4cast.com/relay`, the only one it publishes to for now.
+This release carries the signet (Mutinynet) recovery key that `https://5day4cast.com/api/v1/recovery/info` serves, its own relay (`wss://5day4cast.com/relay`), and three public relays (`wss://nos.lol`, `wss://relay.primal.net`, and `wss://relay.snort.social`) that accept 60 KB kind-30078 contract parts, `#b`/`#c` tag queries, and kind-5 deletions.
 
 - `coordinator_pubkeys`: the recovery key by network (`bitcoin`, `signet` for Mutinynet, `testnet4`, `regtest`), exactly as `GET /api/v1/recovery/info` returns it. List a key only once that coordinator publishes records with it, and keep a retired key listed while its records may still be needed.
 - `relays`: `wss://` relays to read records from when the recovery file and `--relays` name none. List the relays the coordinator publishes to (`[recovery].relays`), so the tool reads where records are written; the oracle's Nostr relays should overlap them, for attestations.
