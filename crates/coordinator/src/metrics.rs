@@ -197,6 +197,19 @@ pub static RECOVERY_RELAY_PUBLISHES: LazyLock<IntCounterVec> = LazyLock::new(|| 
     .expect("valid metric")
 });
 
+/// Recovery events offered to relays by relay class (`operator` or `player`) and result
+/// (`accepted` or `failed`). Never labeled by player relay URL.
+pub static RECOVERY_DELIVERY_PUBLISHES: LazyLock<IntCounterVec> = LazyLock::new(|| {
+    IntCounterVec::new(
+        Opts::new(
+            "coordinator_recovery_delivery_publishes_total",
+            "Recovery events offered to relays by class (operator or player) and result",
+        ),
+        &["class", "result"],
+    )
+    .expect("valid metric")
+});
+
 /// Recovery events not yet taken by every relay. Set by the recovery publisher.
 pub static RECOVERY_OUTBOX_DEPTH: LazyLock<IntGauge> = LazyLock::new(|| {
     IntGauge::new(
@@ -739,6 +752,9 @@ impl Metrics {
             .register(Box::new(RECOVERY_RELAY_PUBLISHES.clone()))?;
         metrics
             .registry
+            .register(Box::new(RECOVERY_DELIVERY_PUBLISHES.clone()))?;
+        metrics
+            .registry
             .register(Box::new(RECOVERY_OUTBOX_DEPTH.clone()))?;
         metrics
             .registry
@@ -826,6 +842,9 @@ impl Metrics {
         }
         for result in ["accepted", "failed"] {
             RECOVERY_RELAY_PUBLISHES.with_label_values(&[result]);
+            for class in ["operator", "player"] {
+                RECOVERY_DELIVERY_PUBLISHES.with_label_values(&[class, result]);
+            }
         }
         for kind in RECOVERY_RECORD_KINDS {
             RECOVERY_DELETIONS.with_label_values(&[kind]);

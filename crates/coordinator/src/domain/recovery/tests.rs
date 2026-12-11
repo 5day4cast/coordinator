@@ -1148,3 +1148,223 @@ async fn a_recovery_file_holds_only_its_players_records() {
         "coordinator-recovery-npub1qqqqqqqqqqq.json"
     );
 }
+
+#[tokio::test]
+async fn player_records_and_deletions_reach_player_relay_without_delaying_operator_relays() {
+    use super::publisher::{publish_due_player_relays_with, MAX_PLAYER_RELAY_ATTEMPTS};
+    use super::relay::test_relay;
+    use crate::domain::RecoveryDeletion;
+    use std::sync::{Arc, Mutex};
+
+    let (store, _dir) = store().await;
+    let recovery = recovery(Vec::new());
+    let alice = Keys::generate();
+    let alice_hex = alice.public_key().to_hex();
+    let bob = Keys::generate();
+    let bob_hex = bob.public_key().to_hex();
+
+    let op_received = Arc::new(Mutex::new(Vec::<String>::new()));
+    let good_received = Arc::new(Mutex::new(Vec::<String>::new()));
+    let op_capture = op_received.clone();
+    let good_capture = good_received.clone();
+
+    let op_relay = test_relay::spawn(Arc::new(move |ev| {
+        if let Some(id) = ev["id"].as_str() {
+            op_capture.lock().unwrap().push(id.to_string());
+        }
+        Some((true, String::new()))
+    }))
+    .await;
+    let good_player_relay = test_relay::spawn(Arc::new(move |ev| {
+        if let Some(id) = ev["id"].as_str() {
+            good_capture.lock().unwrap().push(id.to_string());
+        }
+        Some((true, String::new()))
+    }))
+    .await;
+    let refusing_player_relay =
+        test_relay::spawn(Arc::new(|_| Some((false, "restricted: paid relay".into())))).await;
+
+    // 1. Alice has a live wallet, entry, and competition contract BEFORE adding her relays
+    //    (verifies backfill on add) plus Bob has an unrelated competition contract.
+    let alice_comp = Uuid::now_v7();
+    let bob_comp = Uuid::now_v7();
+    let alice_entry_id = Uuid::now_v7();
+    let alice_wallet_ev = recovery
+        .wallet_event(
+            &alice.public_key(),
+            &recovery.wallet_record("alice-blob"),
+            100,
+        )
+        .unwrap();
+    let mut alice_entry = sample_record(&recovery, &alice.public_key());
+    alice_entry.competition_id = alice_comp;
+    alice_entry.entry_id = alice_entry_id;
+    let alice_entry_ev = recovery
+        .entry_event(&alice.public_key(), &alice_entry, 101)
+        .unwrap();
+    let alice_comp_ev = EventBuilder::new(RECOVERY_EVENT_KIND, r#"{"v":1,"type":"competition"}"#)
+        .tags([Tag::identifier(format!("competition:{alice_comp}"))])
+        .custom_created_at(Timestamp::from(102))
+        .sign_with_keys(&recovery.keys)
+        .unwrap();
+    let bob_comp_ev = EventBuilder::new(RECOVERY_EVENT_KIND, r#"{"v":1,"type":"competition"}"#)
+        .tags([Tag::identifier(format!("competition:{bob_comp}"))])
+        .custom_created_at(Timestamp::from(103))
+        .sign_with_keys(&recovery.keys)
+        .unwrap();
+
+    store
+        .put_recovery_events(
+            vec![
+                RecoveryOutboxEvent {
+                    d_tag: recovery.wallet_d_tag(&alice.public_key()),
+                    kind: "wallet",
+                    user_pubkey: Some(alice_hex.clone()),
+                    competition_id: None,
+                    content_sha256: "w1".into(),
+                    event_json: serde_json::to_string(&alice_wallet_ev).unwrap(),
+                    created_at: 100,
+                },
+                RecoveryOutboxEvent {
+                    d_tag: recovery.entry_d_tag(&alice.public_key(), alice_entry_id),
+                    kind: "entry",
+                    user_pubkey: Some(alice_hex.clone()),
+                    competition_id: Some(alice_comp),
+                    content_sha256: "e1".into(),
+                    event_json: serde_json::to_string(&alice_entry_ev).unwrap(),
+                    created_at: 101,
+                },
+                RecoveryOutboxEvent {
+                    d_tag: format!("competition:{alice_comp}"),
+                    kind: "competition",
+                    user_pubkey: None,
+                    competition_id: Some(alice_comp),
+                    content_sha256: "c1".into(),
+                    event_json: serde_json::to_string(&alice_comp_ev).unwrap(),
+                    created_at: 102,
+                },
+                RecoveryOutboxEvent {
+                    d_tag: format!("competition:{bob_comp}"),
+                    kind: "competition",
+                    user_pubkey: None,
+                    competition_id: Some(bob_comp),
+                    content_sha256: "c2".into(),
+                    event_json: serde_json::to_string(&bob_comp_ev).unwrap(),
+                    created_at: 103,
+                },
+            ],
+            100,
+            None,
+        )
+        .await
+        .unwrap();
+    let _ = bob_hex;
+
+    // 2. Alice adds both her good relay and her refusing relay, and backfills her live records.
+    store
+        .set_player_recovery_relays(
+            alice_hex.clone(),
+            vec![good_player_relay.clone(), refusing_player_relay.clone()],
+            110,
+        )
+        .await
+        .unwrap();
+    for relay in [&good_player_relay, &refusing_player_relay] {
+        let queued = store
+            .backfill_player_recovery_relay(alice_hex.clone(), relay.clone(), 110, 5, 5)
+            .await
+            .unwrap();
+        assert_eq!(
+            queued, 3,
+            "Alice's wallet, entry, and entered competition should backfill"
+        );
+    }
+
+    // 3. Operator relay publishing succeeds immediately and sets published_at even while
+    //    Alice's refusing player relay is still pending/failing.
+    let mut health = RelayHealth::default();
+    publish_due(&store, std::slice::from_ref(&op_relay), 120, &mut health)
+        .await
+        .unwrap();
+    assert_eq!(store.recovery_outbox_depth().await.unwrap(), 0);
+    assert_eq!(op_received.lock().unwrap().len(), 4);
+
+    // 4. Player relay fan-out delivers Alice's 3 records (and NOT Bob's) to good_player_relay,
+    //    and records refusal reason on refusing_player_relay.
+    publish_due_player_relays_with(&store, 120, |relay, batch| async move {
+        publish_to_relay(&relay, &batch, std::time::Duration::from_secs(5)).await
+    })
+    .await
+    .unwrap();
+    {
+        let got = good_received.lock().unwrap();
+        assert!(got.contains(&alice_wallet_ev.id.to_hex()));
+        assert!(got.contains(&alice_entry_ev.id.to_hex()));
+        assert!(got.contains(&alice_comp_ev.id.to_hex()));
+        assert!(!got.contains(&bob_comp_ev.id.to_hex()));
+    }
+
+    let saved = store.player_recovery_relays(&alice_hex).await.unwrap();
+    let good_row = saved.iter().find(|r| r.url == good_player_relay).unwrap();
+    assert_eq!(good_row.last_accepted_at, Some(120));
+    assert!(good_row.last_error.is_none());
+    let picky_row = saved
+        .iter()
+        .find(|r| r.url == refusing_player_relay)
+        .unwrap();
+    assert_eq!(
+        picky_row.last_error.as_deref(),
+        Some("restricted: paid relay")
+    );
+
+    // 5. After MAX_PLAYER_RELAY_ATTEMPTS, refusing_player_relay stops being retried.
+    for step in 1..=(MAX_PLAYER_RELAY_ATTEMPTS + 2) {
+        let t = 120 + i64::from(step) * 86_400;
+        publish_due_player_relays_with(&store, t, |relay, batch| async move {
+            publish_to_relay(&relay, &batch, std::time::Duration::from_secs(5)).await
+        })
+        .await
+        .unwrap();
+    }
+    let remaining = store
+        .due_player_deliveries(10_000_000, MAX_PLAYER_RELAY_ATTEMPTS, 50)
+        .await
+        .unwrap();
+    assert!(
+        remaining.is_empty(),
+        "refusing player relay must stop retrying after attempt cap"
+    );
+
+    // 6. Deletions of retired records go to player relays too.
+    let del_ts = 20_000_000;
+    let entry_d = recovery.entry_d_tag(&alice.public_key(), alice_entry_id);
+    store
+        .set_recovery_settled(vec![entry_d.clone()], vec![], del_ts - 10)
+        .await
+        .unwrap();
+    let del_ev = recovery
+        .deletion_event(&entry_d, &alice_entry_ev.id.to_hex(), del_ts)
+        .unwrap();
+    let retired = store
+        .put_recovery_deletions(
+            vec![RecoveryDeletion {
+                d_tag: entry_d,
+                content_sha256: "e1".into(),
+                created_at: 101,
+                deleted_at: del_ts,
+                deletion_json: serde_json::to_string(&del_ev).unwrap(),
+            }],
+            del_ts,
+            Some(del_ts),
+        )
+        .await
+        .unwrap();
+    assert_eq!(retired, 1);
+    publish_due_player_relays_with(&store, del_ts, |relay, batch| async move {
+        publish_to_relay(&relay, &batch, std::time::Duration::from_secs(5)).await
+    })
+    .await
+    .unwrap();
+    assert!(good_received.lock().unwrap().contains(&del_ev.id.to_hex()));
+}

@@ -16,16 +16,20 @@
 //! Nothing here runs in the entry, kickoff, payout or refund paths, and no error stops the
 //! publisher: a relay or database failure is logged and tried again on a later tick.
 
-use super::{content_digest, next_created_at, publish_to_relay, ticket_entry_id, Recovery};
+use super::{
+    content_digest, next_created_at, publish_to_player_relay, publish_to_relay, ticket_entry_id,
+    Recovery,
+};
 use crate::{
     domain::{
-        CompetitionStore, RecoveryAttempt, RecoveryDeletion, RecoveryOutboxEvent,
-        RecoveryOutboxState, UserInfo, WorkerLeases,
+        CompetitionStore, PlayerDeliveryResult, RecoveryAttempt, RecoveryDeletion,
+        RecoveryOutboxEvent, RecoveryOutboxState, UserInfo, WorkerLeases,
     },
     infra::oracle::Oracle,
     metrics::{
-        RECOVERY_DELETIONS, RECOVERY_OUTBOX_DEPTH, RECOVERY_RECORDS_LIVE, RECOVERY_RECORDS_SETTLED,
-        RECOVERY_RECORD_KINDS, RECOVERY_RELAY_MISSING, RECOVERY_RELAY_PUBLISHES,
+        RECOVERY_DELETIONS, RECOVERY_DELIVERY_PUBLISHES, RECOVERY_OUTBOX_DEPTH,
+        RECOVERY_RECORDS_LIVE, RECOVERY_RECORDS_SETTLED, RECOVERY_RECORD_KINDS,
+        RECOVERY_RELAY_MISSING, RECOVERY_RELAY_PUBLISHES,
     },
 };
 use futures::future::join_all;
@@ -135,6 +139,13 @@ struct Pass {
     relays: RelayHealth,
 }
 
+/// Best-effort attempt limit for a player-chosen relay before stopping retries and leaving the
+/// last error visible in the player's settings.
+pub const MAX_PLAYER_RELAY_ATTEMPTS: u32 = 8;
+/// Republish pace for player relay backfill: records queued per tick and seconds between ticks.
+pub const PLAYER_BACKFILL_PER_TICK: usize = 5;
+pub const PLAYER_BACKFILL_TICK_SECS: i64 = 5;
+
 pub struct RecoveryPublisher {
     recovery: Arc<Recovery>,
     store: Arc<CompetitionStore>,
@@ -142,6 +153,7 @@ pub struct RecoveryPublisher {
     oracle: Arc<dyn Oracle>,
     leases: Arc<WorkerLeases>,
     retention: Retention,
+    own_hosts: Vec<String>,
     cancel: CancellationToken,
 }
 
@@ -162,8 +174,14 @@ impl RecoveryPublisher {
             oracle,
             leases,
             retention,
+            own_hosts: Vec::new(),
             cancel,
         }
+    }
+
+    pub fn with_own_hosts(mut self, own_hosts: Vec<String>) -> Self {
+        self.own_hosts = own_hosts;
+        self
     }
 
     /// Run until cancelled. Only one coordinator publishes at a time, under a worker lease.
@@ -264,6 +282,13 @@ impl RecoveryPublisher {
         .await
         {
             warn!("Publishing recovery records: {error:#}");
+        }
+        // Best-effort fan-out to player-chosen relays: runs independently after operator relays
+        // so a slow or refusing player relay never delays operator relays or retention.
+        if let Err(error) =
+            publish_due_player_relays(&self.store, unix_now(), &self.own_hosts).await
+        {
+            warn!("Publishing recovery records to player relays: {error:#}");
         }
         RECOVERY_OUTBOX_DEPTH.set(self.store.recovery_outbox_depth().await?);
         Ok(())
@@ -677,11 +702,17 @@ pub async fn publish_due(
                     RECOVERY_RELAY_PUBLISHES
                         .with_label_values(&["accepted"])
                         .inc();
+                    RECOVERY_DELIVERY_PUBLISHES
+                        .with_label_values(&["operator", "accepted"])
+                        .inc();
                     accepted.push(relay.clone());
                 }
                 Some(failure) => {
                     RECOVERY_RELAY_PUBLISHES
                         .with_label_values(&["failed"])
+                        .inc();
+                    RECOVERY_DELIVERY_PUBLISHES
+                        .with_label_values(&["operator", "failed"])
                         .inc();
                     errors.push(failure);
                 }
@@ -724,6 +755,121 @@ pub async fn publish_due(
             recovered.join(", ")
         );
     }
+    Ok(())
+}
+
+/// Best-effort fan-out of due recovery records and NIP-09 deletions to player-chosen relays.
+/// Uses the SSRF-guarded, connection-capped `publish_to_player_relay`, never holds back operator
+/// relays or `published_at`, stops after `MAX_PLAYER_RELAY_ATTEMPTS`, and records class-only
+/// metrics (`class="player"`).
+pub async fn publish_due_player_relays(
+    store: &CompetitionStore,
+    now: i64,
+    own_hosts: &[String],
+) -> Result<(), anyhow::Error> {
+    let own = own_hosts.to_vec();
+    publish_due_player_relays_with(store, now, move |relay, batch| {
+        let own = own.clone();
+        async move { publish_to_player_relay(&relay, &batch, RELAY_TIMEOUT, &own).await }
+    })
+    .await
+}
+
+pub(crate) async fn publish_due_player_relays_with<F, Fut>(
+    store: &CompetitionStore,
+    now: i64,
+    publish_fn: F,
+) -> Result<(), anyhow::Error>
+where
+    F: Fn(String, Vec<(String, String)>) -> Fut + Send + Sync,
+    Fut: std::future::Future<Output = Result<super::relay::RelayAnswers, anyhow::Error>> + Send,
+{
+    let due = store
+        .due_player_deliveries(now, MAX_PLAYER_RELAY_ATTEMPTS, PUBLISH_BATCH)
+        .await?;
+    if due.is_empty() {
+        return Ok(());
+    }
+
+    // Group pending deliveries by relay URL so each relay gets one WebSocket connection per tick.
+    let mut by_relay: HashMap<String, Vec<(usize, String, String)>> = HashMap::new();
+    for (idx, delivery) in due.iter().enumerate() {
+        let event_id = serde_json::from_str::<Event>(&delivery.event_json)
+            .map(|ev| ev.id.to_hex())
+            .unwrap_or_default();
+        by_relay
+            .entry(delivery.relay_url.clone())
+            .or_default()
+            .push((idx, event_id, delivery.event_json.clone()));
+    }
+
+    let relay_batches: Vec<_> = by_relay.into_iter().collect();
+    let answers = join_all(relay_batches.iter().map(|(relay, items)| {
+        let relay_url = relay.clone();
+        // Deduplicate by event ID within one batch while preserving all delivery indices.
+        let mut seen = HashSet::new();
+        let batch: Vec<(String, String)> = items
+            .iter()
+            .filter(|(_, id, _)| seen.insert(id.clone()))
+            .map(|(_, id, json)| (id.clone(), json.clone()))
+            .collect();
+        publish_fn(relay_url, batch)
+    }))
+    .await;
+
+    let mut results = Vec::with_capacity(due.len());
+    for ((_relay, items), answer) in relay_batches.into_iter().zip(answers) {
+        for (idx, event_id, _) in items {
+            let delivery = &due[idx];
+            let failure = match &answer {
+                Ok(map) => match map.get(&event_id) {
+                    Some(Ok(())) => None,
+                    Some(Err(reason)) => Some(if reason.trim().is_empty() {
+                        "relay refused the event".to_string()
+                    } else {
+                        reason.clone()
+                    }),
+                    None => Some("relay gave no answer".to_string()),
+                },
+                Err(err) => Some(err.to_string()),
+            };
+            let tries = delivery.attempts + 1;
+            match failure {
+                None => {
+                    RECOVERY_DELIVERY_PUBLISHES
+                        .with_label_values(&["player", "accepted"])
+                        .inc();
+                    results.push(PlayerDeliveryResult {
+                        d_tag: delivery.d_tag.clone(),
+                        relay_url: delivery.relay_url.clone(),
+                        version: delivery.version,
+                        is_deletion: delivery.is_deletion,
+                        user_pubkey: delivery.user_pubkey.clone(),
+                        accepted_at: Some(now),
+                        next_attempt_at: now,
+                        error: None,
+                    });
+                }
+                Some(reason) => {
+                    RECOVERY_DELIVERY_PUBLISHES
+                        .with_label_values(&["player", "failed"])
+                        .inc();
+                    results.push(PlayerDeliveryResult {
+                        d_tag: delivery.d_tag.clone(),
+                        relay_url: delivery.relay_url.clone(),
+                        version: delivery.version,
+                        is_deletion: delivery.is_deletion,
+                        user_pubkey: delivery.user_pubkey.clone(),
+                        accepted_at: None,
+                        next_attempt_at: now + retry_delay(tries),
+                        error: Some(reason),
+                    });
+                }
+            }
+        }
+    }
+
+    store.record_player_delivery_results(results).await?;
     Ok(())
 }
 

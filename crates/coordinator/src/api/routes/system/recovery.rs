@@ -239,13 +239,41 @@ pub async fn put_recovery_destinations(
         ))));
     }
     let user_pubkey = pubkey.to_hex();
+    let existing_urls: Vec<String> = state
+        .coordinator
+        .competition_store
+        .player_recovery_relays(&user_pubkey)
+        .await
+        .map_err(domain::Error::from)?
+        .into_iter()
+        .map(|r| r.url)
+        .collect();
     let now = OffsetDateTime::now_utc().unix_timestamp();
     let relays = state
         .coordinator
         .competition_store
-        .set_player_recovery_relays(user_pubkey, normalized, now)
+        .set_player_recovery_relays(user_pubkey.clone(), normalized.clone(), now)
         .await
         .map_err(domain::Error::from)?;
+    // Backfill live records at the republish pace for every newly added relay.
+    for url in &normalized {
+        if !existing_urls.contains(url) {
+            if let Err(err) = state
+                .coordinator
+                .competition_store
+                .backfill_player_recovery_relay(
+                    user_pubkey.clone(),
+                    url.clone(),
+                    now,
+                    domain::recovery::PLAYER_BACKFILL_PER_TICK,
+                    domain::recovery::PLAYER_BACKFILL_TICK_SECS,
+                )
+                .await
+            {
+                error!("Could not backfill recovery records for {user_pubkey} -> {url}: {err}");
+            }
+        }
+    }
     Ok(Json(RecoveryDestinationsResponse {
         max_relays: MAX_PLAYER_RELAYS,
         relays,

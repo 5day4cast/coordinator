@@ -1071,6 +1071,18 @@ pub async fn build_app(
     // Kickoffs, payouts and refunds leave glibc holding what they freed; hand it back after.
     crate::infra::allocator::spawn_trimmer(&tracker, cancel_token.clone());
     if let Some(recovery) = recovery.clone() {
+        let own_hosts: Vec<String> = [
+            &config.ui_settings.remote_url,
+            &config.ui_settings.private_url,
+            &config.coordinator_settings.oracle_url,
+        ]
+        .iter()
+        .filter_map(|raw| nostr::Url::parse(raw).ok())
+        .filter_map(|u| {
+            u.host_str()
+                .map(|h| h.trim_end_matches('.').to_ascii_lowercase())
+        })
+        .collect();
         let publisher = RecoveryPublisher::new(
             recovery,
             coordinator.competition_store.clone(),
@@ -1079,7 +1091,8 @@ pub async fn build_app(
             coordinator.worker_leases().clone(),
             config.recovery_settings.retention(),
             cancel_token.clone(),
-        );
+        )
+        .with_own_hosts(own_hosts);
         let recovery_handle = spawn_supervised(
             &tracker,
             "recovery records",
