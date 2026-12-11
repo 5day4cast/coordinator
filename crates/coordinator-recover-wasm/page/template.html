@@ -1,0 +1,133 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-__SCRIPT_SHA256__' 'wasm-unsafe-eval'; style-src 'unsafe-inline'; connect-src https: wss:; base-uri 'none'; form-action 'none'">
+    <title>5day4cast Recovery Tool</title>
+    <style>__CSS__</style>
+  </head>
+  <body data-network="bitcoin" data-oracle="https://4casttruth.win">
+    <main class="page">
+      <header class="hero">
+        <h1>5day4cast Fund Recovery</h1>
+        <p class="lead">
+          Recover your entries and claim funds without the coordinator. Everything runs locally in
+          your browser: your recovery key never leaves this page.
+        </p>
+      </header>
+
+      <section class="panel" aria-labelledby="step1-heading">
+        <h2 id="step1-heading"><span class="step-badge">1</span> Who you are</h2>
+        <form id="recover-form">
+          <div class="field-row">
+            <div class="field">
+              <label for="recover-username">Account label (optional, for password managers)</label>
+              <input id="recover-username" name="username" type="text" autocomplete="username" spellcheck="false" placeholder="your-username recovery key">
+            </div>
+            <div class="field">
+              <label for="recover-nsec">Recovery key (nsec)</label>
+              <div class="input-with-btn">
+                <input id="recover-nsec" name="password" type="password" autocomplete="current-password" spellcheck="false" placeholder="nsec1…">
+                <button type="button" id="recover-toggle-nsec" class="btn btn-secondary" aria-label="Show or hide recovery key">Show</button>
+              </div>
+            </div>
+          </div>
+
+          <div class="field">
+            <label for="recover-key-file">Or choose your downloaded recovery key file (<code>5day4cast-recovery-key-*.txt</code>)</label>
+            <input id="recover-key-file" type="file" accept=".txt,text/plain">
+            <p class="hint" id="recover-key-file-status">Read locally in this page; never uploaded.</p>
+          </div>
+
+          <hr class="divider">
+
+          <h2 id="step2-heading"><span class="step-badge">2</span> Find your records</h2>
+          <p class="hint">
+            Uses built-in relays automatically — no settings needed for the default path.
+          </p>
+
+          <div class="field">
+            <label for="recover-kit">Recovery file (optional, <code>coordinator-recovery-*.json</code>)</label>
+            <input id="recover-kit" type="file" accept=".json,application/json">
+          </div>
+
+          <details class="settings">
+            <summary>Additional relays &amp; advanced settings</summary>
+            <div class="settings-body">
+              <div class="field">
+                <label for="recover-relays">Extra relays (one <code>wss://</code> URL per line)</label>
+                <textarea id="recover-relays" rows="3" spellcheck="false" placeholder="wss://relay.example"></textarea>
+              </div>
+              <div class="field-row">
+                <div class="field">
+                  <label for="recover-network">Network</label>
+                  <select id="recover-network">
+                    <option value="auto" selected>Auto-detect from records</option>
+                    <option value="bitcoin">Bitcoin (mainnet)</option>
+                    <option value="signet">Mutinynet (signet)</option>
+                  </select>
+                </div>
+                <div class="field">
+                  <label for="recover-coordinator">Coordinator recovery key (hex or npub)</label>
+                  <input id="recover-coordinator" autocomplete="off" spellcheck="false" placeholder="Uses built-in key">
+                </div>
+              </div>
+              <div class="field-row">
+                <div class="field">
+                  <label for="recover-esplora">Esplora API</label>
+                  <input id="recover-esplora" autocomplete="off" spellcheck="false" placeholder="Default for network">
+                </div>
+                <div class="field">
+                  <label for="recover-oracle">Oracle API</label>
+                  <input id="recover-oracle" autocomplete="off" spellcheck="false" placeholder="https://4casttruth.win">
+                </div>
+              </div>
+            </div>
+          </details>
+
+          <div class="actions">
+            <button type="submit" id="recover-start" class="btn btn-primary">Find my entries</button>
+          </div>
+        </form>
+        <p id="recover-status" class="status" aria-live="polite"></p>
+      </section>
+
+      <section class="panel" id="recover-entries-section" hidden aria-labelledby="step3-heading">
+        <h2 id="step3-heading"><span class="step-badge">3</span> Your entries</h2>
+        <div id="recover-warnings"></div>
+        <div id="recover-entries"></div>
+      </section>
+
+      <section class="panel" aria-labelledby="log-heading">
+        <details id="recover-log-details" open>
+          <summary id="log-heading">Network request log (<span id="recover-log-count">0</span>)</summary>
+          <p class="hint">Every outbound connection this page makes, with its host and purpose.</p>
+          <div class="table-wrap">
+            <table class="log-table">
+              <thead>
+                <tr>
+                  <th>Time</th>
+                  <th>Kind</th>
+                  <th>Host</th>
+                  <th>Purpose</th>
+                  <th>Result</th>
+                </tr>
+              </thead>
+              <tbody id="recover-request-log"></tbody>
+            </table>
+          </div>
+        </details>
+      </section>
+
+      <footer class="footer">
+        <span>5day4cast Recovery Tool v__VERSION__</span>
+        <span>·</span>
+        <span>Commit <code>__COMMIT__</code></span>
+        <span>·</span>
+        <span>Single-file offline-capable build</span>
+      </footer>
+    </main>
+    <script>__SCRIPT__</script>
+  </body>
+</html>

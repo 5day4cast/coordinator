@@ -66,6 +66,15 @@ fn main() -> Result<(), Box<dyn Error>> {
     // The public pages' typefaces; styles.css names each as `url("font:<stem>")`.
     let fonts_dir = Path::new(&manifest).join("../../vendor/fonts");
     println!("cargo::rerun-if-changed={}", fonts_dir.display());
+    // Single-file guided recovery page sources.
+    let recover_page_dir = Path::new(&manifest).join("../coordinator-recover-wasm/page");
+    println!("cargo::rerun-if-changed={}", recover_page_dir.display());
+    for name in ["recover.js", "recover.css", "template.html"] {
+        println!(
+            "cargo::rerun-if-changed={}",
+            recover_page_dir.join(name).display()
+        );
+    }
     let fonts = FONTS
         .iter()
         .map(|&(constant, stem)| {
@@ -149,13 +158,23 @@ fn main() -> Result<(), Box<dyn Error>> {
                 "pow-worker",
             )?,
         },
-        // The recovery page's only script; also shipped in its standalone copy.
+        // The recovery page's script and stylesheet (also inlined into 5day4cast-recovery.html).
         Asset {
             constant: "RECOVER_JS",
             stem: "recover",
             extension: "js",
             content_type: "text/javascript; charset=utf-8",
-            bytes: private_scope(bundle_scripts(&[static_dir.join("recover.js")], "recover")?),
+            bytes: private_scope(bundle_scripts(
+                &[recover_page_dir.join("recover.js")],
+                "recover",
+            )?),
+        },
+        Asset {
+            constant: "RECOVER_CSS",
+            stem: "recover",
+            extension: "css",
+            content_type: "text/css; charset=utf-8",
+            bytes: fs::read(recover_page_dir.join("recover.css"))?,
         },
         Asset {
             constant: "HTMX_JS",

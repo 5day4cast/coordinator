@@ -266,27 +266,43 @@ def package_recover(root, version, source, target, output):
         return archive(package, output)
 
 
-RECOVER_PAGE_FILES = {
-    "index.html": "crates/coordinator/src/templates/pages/recover/standalone.html",
-    "recover.js": "crates/coordinator/src/templates/static/recover.js",
-    "recover.css": "crates/coordinator/src/templates/pages/recover/recover.css",
-    "bulma.min.css": "vendor/bulma/1.0.2/bulma.min.css",
+RECOVER_PAGE_SOURCES = {
+    "template": "crates/coordinator-recover-wasm/page/template.html",
+    "css": "crates/coordinator-recover-wasm/page/recover.css",
+    "js": "crates/coordinator-recover-wasm/page/recover.js",
 }
 
 
 def package_recover_page(root, version, source, wasm, output):
-    """Package the recovery page as static files, to host anywhere once the coordinator is gone."""
-    require_files(wasm, ["coordinator_wasm.js", "coordinator_wasm_bg.wasm"])
+    """Package the single-file recovery page (`5day4cast-recovery.html`) with embedded WASM."""
+    require_files(wasm, ["coordinator_recover_wasm.wasm"])
+    for path in RECOVER_PAGE_SOURCES.values():
+        require_files(root, [path])
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location(
+        "assemble_recover_page",
+        Path(__file__).resolve().parent / "assemble-recover-page.py",
+    )
+    assembler = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(assembler)
+
     with tempfile.TemporaryDirectory() as temporary:
         package = Path(temporary) / f"coordinator-recover-page-{version}"
-        (package / "pkg").mkdir(parents=True)
-        for name, path in RECOVER_PAGE_FILES.items():
-            require_files(root, [path])
-            shutil.copy2(root / path, package / name)
-        for name in ("coordinator_wasm.js", "coordinator_wasm_bg.wasm"):
-            shutil.copy2(wasm / name, package / "pkg" / name)
+        package.mkdir(parents=True)
+        html_path = package / "5day4cast-recovery.html"
+        html_sha256 = assembler.assemble(
+            root / RECOVER_PAGE_SOURCES["template"],
+            root / RECOVER_PAGE_SOURCES["css"],
+            root / RECOVER_PAGE_SOURCES["js"],
+            wasm / "coordinator_recover_wasm.wasm",
+            version,
+            source,
+            html_path,
+        )
         provenance = metadata(root, version, source)
-        provenance["wasm_sha256"] = digest(package / "pkg" / "coordinator_wasm_bg.wasm")
+        provenance["wasm_sha256"] = digest(wasm / "coordinator_recover_wasm.wasm")
+        provenance["page_sha256"] = html_sha256
         (package / "RELEASE.json").write_text(json.dumps(provenance, indent=2) + "\n")
         return archive(package, output)
 

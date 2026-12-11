@@ -246,20 +246,31 @@ class ReleaseTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "missing or empty release asset"):
             release.package_recover(self.root, VERSION, SOURCE, TARGET, self.root / "release")
 
-    def test_recover_page_is_the_static_page_and_the_wasm(self):
-        for path in release.RECOVER_PAGE_FILES.values():
-            self.put(path, "page fixture")
-        self.put("wasm/coordinator_wasm.js", "export default function init() {}")
-        self.put("wasm/coordinator_wasm_bg.wasm", "wasm fixture")
-        self.put("wasm/coordinator_wasm_bg.wasm.br", "compressed copy")
+    def test_recover_page_is_the_single_guided_html_file(self):
+        self.put(
+            release.RECOVER_PAGE_SOURCES["template"],
+            "<meta content=\"script-src 'sha256-__SCRIPT_SHA256__' 'wasm-unsafe-eval'\">"
+            "<style>__CSS__</style><footer>__VERSION__ __COMMIT__</footer><script>__SCRIPT__</script>",
+        )
+        self.put(release.RECOVER_PAGE_SOURCES["css"], "body { margin: 0; }")
+        self.put(
+            release.RECOVER_PAGE_SOURCES["js"],
+            'const WASM="__WASM_BASE64__"; function n(){ fetch("/"); new WebSocket("wss://x"); }',
+        )
+        self.put("wasm/coordinator_recover_wasm.wasm", "wasm fixture")
         destination = release.package_recover_page(self.root, VERSION, SOURCE, self.root / "wasm", self.root / "release")
         with tarfile.open(destination) as archive:
             prefix = f"coordinator-recover-page-{VERSION}/"
             names = archive.getnames()
-            for name in ("index.html", "recover.js", "recover.css", "bulma.min.css",
-                         "pkg/coordinator_wasm.js", "pkg/coordinator_wasm_bg.wasm", "RELEASE.json", "SHA256SUMS"):
+            for name in ("5day4cast-recovery.html", "RELEASE.json", "SHA256SUMS"):
                 self.assertIn(prefix + name, names)
-            self.assertNotIn(prefix + "pkg/coordinator_wasm_bg.wasm.br", names)
+            self.assertNotIn(prefix + "bulma.min.css", names)
+            self.assertNotIn(prefix + "recover.js", names)
+            html = archive.extractfile(prefix + "5day4cast-recovery.html").read().decode("utf-8")
+            self.assertIn(VERSION, html)
+            self.assertIn(SOURCE, html)
+            self.assertNotIn("__WASM_BASE64__", html)
+            self.assertNotIn("__SCRIPT_SHA256__", html)
 
     def test_wasm_binary_is_required(self):
         self.put("wasm/coordinator_wasm.js", "binding fixture")

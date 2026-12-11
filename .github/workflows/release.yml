@@ -154,13 +154,15 @@ jobs:
       - name: Build locked browser module
         run: |
           scripts/build-wasm.sh wasm-pkg
+          scripts/build-recover-wasm.sh recover-wasm
+          cp recover-wasm/coordinator_recover_wasm.wasm wasm-pkg/
           # Brotli and gzip copies, which the server sends to browsers that
           # accept them instead of the full module.
           for f in wasm-pkg/*.js wasm-pkg/*.wasm; do
             brotli -q 11 -k "$f"
             gzip -9 -k -n "$f"
           done
-          ls -l wasm-pkg
+          ls -l wasm-pkg recover-wasm
         env:
           CC_wasm32_unknown_unknown: clang
           CFLAGS_wasm32_unknown_unknown: "-Wno-error=implicit-function-declaration"
@@ -170,8 +172,8 @@ jobs:
           SOURCE: ${{ needs.prepare-release.outputs.source }}
         run: |
           python3 scripts/release.py wasm --version "$VERSION" --source "$SOURCE" --wasm wasm-pkg
-          # The recovery page as static files, for hosting once the coordinator is gone.
-          python3 scripts/release.py recover-page --version "$VERSION" --source "$SOURCE" --wasm wasm-pkg
+          # The single-file recovery page (`5day4cast-recovery.html`), for running from disk or hosting anywhere.
+          python3 scripts/release.py recover-page --version "$VERSION" --source "$SOURCE" --wasm recover-wasm
       - uses: actions/upload-artifact@v4
         with:
           name: release-wasm

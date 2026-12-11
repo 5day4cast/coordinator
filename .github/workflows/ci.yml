@@ -287,10 +287,12 @@ jobs:
           # Workaround for secp256k1-sys WASM build with clang 16+
           CFLAGS_wasm32_unknown_unknown: "-Wno-error=implicit-function-declaration"
 
-      - name: Build and verify recovery-only WASM module
+      - name: Build and verify recovery-only WASM module and single-file recovery page
         run: |
           scripts/build-recover-wasm.sh target/recover-wasm
           node crates/coordinator-recover-wasm/tests/verify-wasm.mjs target/recover-wasm/coordinator_recover_wasm.wasm
+          cp target/recover-wasm/coordinator_recover_wasm.wasm crates/public_ui/pkg/
+          scripts/build-recover-page.sh crates/public_ui target/recover-wasm
         env:
           CFLAGS_wasm32_unknown_unknown: "-Wno-error=implicit-function-declaration"
 
@@ -367,6 +369,9 @@ jobs:
         run: npm run test:browser
         env:
           WASM_PACKAGE_DIR: ${{ github.workspace }}/crates/public_ui/pkg
+
+      - name: Verify single-file recovery page from disk (file://)
+        run: node crates/coordinator-recover-wasm/tests/recovery-page.spec.mjs crates/public_ui/5day4cast-recovery.html
 
       - name: Run Playwright tests
         working-directory: e2e

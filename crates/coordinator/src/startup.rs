@@ -2107,7 +2107,7 @@ mod startup_tests {
         );
         assert!(policy.contains("script-src 'self' 'wasm-unsafe-eval';"));
         assert!(body.contains("id=\"recover-form\""));
-        assert!(body.contains("/ui/pkg/coordinator_wasm.js"));
+        assert!(body.contains("/ui/pkg/coordinator_recover_wasm.wasm"));
         // Every other page keeps its narrow policy.
         let (_, headers, _) = send(&public, request("GET", "/help", &[], "")).await;
         let policy = headers["content-security-policy"].to_str().unwrap();
