@@ -760,7 +760,7 @@ fn publisher_records_in_every_status_inspect_and_claim() {
     // Drive the Won entry all the way through outcome -> split -> win claim.
     drive_full_claim(&mut session, &won_fx);
 
-    // Also verify the Recovery::kit path parses and claims the Won entry with no relays.
+    // Also verify the Recovery::kit (v2 signed events) path parses and claims the Won entry with no relays.
     let kit_value = recovery
         .kit(
             &player.public_key(),
@@ -769,7 +769,25 @@ fn publisher_records_in_every_status_inspect_and_claim() {
             1_700_000_100,
         )
         .unwrap();
-    let kit = Kit::parse(&serde_json::to_string(&kit_value).unwrap()).unwrap();
+    assert_eq!(kit_value.v, 2);
+    assert!(!kit_value.events.is_empty());
+    for ev in &kit_value.events {
+        ev.verify().unwrap();
+    }
+    let kit_json = serde_json::to_string(&kit_value).unwrap();
+    for forbidden in [
+        "\"username\"",
+        "\"encrypted_nsec\"",
+        "\"sealed_nsec\"",
+        "\"password\"",
+    ] {
+        assert!(
+            !kit_json.contains(forbidden),
+            "v2 recovery kit must not contain {forbidden}"
+        );
+    }
+    let kit = Kit::parse(&kit_json).unwrap();
+    assert_eq!(kit.v, 2);
     let mut kit_session = Session::new(Identity::from_nsec(&nsec_hex).unwrap(), Network::Signet);
     kit_session.add_kit(kit).unwrap();
     kit_session.load().unwrap();

@@ -2301,18 +2301,30 @@ mod startup_tests {
             .unwrap()
             .contains("no-store"));
         let kit: RecoveryKit = serde_json::from_str(&body).unwrap();
+        assert_eq!(kit.v, 2);
         assert_eq!(kit.user_pubkey, alice.public_key().to_hex());
-        // Alice has no account here, so no wallet backup.
-        assert_eq!(kit.wallet, None);
-        assert_eq!(kit.entries.len(), 1);
+        // Alice has no account here, so only her signed entry event is present (no wallet event).
+        assert_eq!(kit.events.len(), 1);
+        kit.events[0].verify().unwrap();
         let plaintext = nostr::nips::nip44::decrypt(
             alice.secret_key(),
             &recovery.public_key(),
-            &kit.entries[0],
+            &kit.events[0].content,
         )
         .unwrap();
         assert_eq!(plaintext, alice.public_key().to_hex());
         assert!(!body.contains(&bob.public_key().to_hex()));
+        for forbidden in [
+            "\"username\"",
+            "\"encrypted_nsec\"",
+            "\"sealed_nsec\"",
+            "\"password\"",
+        ] {
+            assert!(
+                !body.contains(forbidden),
+                "recovery kit must not include {forbidden}"
+            );
+        }
         test.stop().await;
     }
 

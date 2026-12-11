@@ -166,7 +166,7 @@ impl CompetitionRecord {
     }
 }
 
-/// The downloadable recovery file.
+/// The downloadable recovery file (v1 ciphertexts/objects or v2 signed events).
 #[derive(Debug, Clone, Deserialize)]
 pub struct Kit {
     #[serde(rename = "type")]
@@ -178,19 +178,25 @@ pub struct Kit {
     pub user_pubkey: String,
     #[serde(default)]
     pub relays: Vec<String>,
+    /// v1: NIP-44 ciphertext of the wallet record.
     #[serde(default)]
     pub wallet: Option<String>,
+    /// v1: NIP-44 ciphertexts of the entry records.
     #[serde(default)]
     pub entries: Vec<String>,
+    /// v1: competition event contents.
     #[serde(default)]
     pub competitions: Vec<Value>,
+    /// v2: full signed kind-30078 Nostr events.
+    #[serde(default)]
+    pub events: Vec<Event>,
 }
 
 impl Kit {
     pub fn parse(json: &str) -> Result<Self> {
         let kit: Kit = serde_json::from_str(json)
             .map_err(|e| Error::Invalid(format!("recovery file: {e}")))?;
-        if kit.kind != "coordinator-recovery-kit" || kit.v != 1 {
+        if kit.kind != "coordinator-recovery-kit" || !matches!(kit.v, 1 | 2) {
             return Err(Error::Invalid(format!(
                 "recovery file: unsupported {} v{}",
                 kit.kind, kit.v
@@ -501,6 +507,20 @@ mod tests {
             Kit::parse(r#"{"type":"other","v":1,"coordinator_pubkey":"","user_pubkey":""}"#)
                 .is_err()
         );
+        assert!(Kit::parse(
+            r#"{"type":"coordinator-recovery-kit","v":3,"coordinator_pubkey":"","user_pubkey":""}"#
+        )
+        .is_err());
+        let kit_v2 = Kit::parse(
+            r#"{ "type": "coordinator-recovery-kit", "v": 2, "network": "signet", "created_at": 0,
+              "coordinator_pubkey": "79be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798",
+              "user_pubkey": "c6047f9441ed7d6d3045406e95c07cd85c778e4b8cef3ca7abac09b95c709ee5",
+              "relays": ["wss://relay.example"], "events": [] }"#,
+        )
+        .unwrap();
+        assert_eq!(kit_v2.v, 2);
+        assert!(kit_v2.events.is_empty());
+        assert_eq!(kit_v2.relays, ["wss://relay.example"]);
     }
 
     #[test]
