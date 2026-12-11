@@ -17,6 +17,7 @@
 //!
 //! The `native` feature adds the CLI's I/O: relays, Esplora, the oracle and Arkade.
 
+pub mod ark_refund;
 pub mod attestation;
 pub mod chain;
 pub mod contract;
@@ -36,7 +37,7 @@ pub mod native;
 pub use identity::Identity;
 pub use keys::{EntryKey, WalletSeed};
 pub use nostr_min::{Event, PublicKey};
-pub use session::{network as parse_network, ClaimPlan, ClaimTx, Deadline, Session};
+pub use session::{network as parse_network, ClaimPlan, ClaimTx, Deadline, EscrowTarget, Session};
 
 use uuid::Uuid;
 

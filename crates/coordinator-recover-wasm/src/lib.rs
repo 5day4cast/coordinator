@@ -9,6 +9,7 @@
 use std::str::FromStr;
 
 use bitcoin::{Address, FeeRate};
+use coordinator_recover::ark_refund::{ArkServerInfo, ArkVtxo, ArkVtxosResponse, BatchRecovery};
 use coordinator_recover::chain::Answer;
 use coordinator_recover::inspect::EscrowState;
 use coordinator_recover::{attestation, defaults, parse_network, spec::Kit, Identity, Session};
@@ -76,17 +77,53 @@ enum Request {
         #[serde(default)]
         ticket_preimage: String,
     },
+    /// Entries with funded Arkade escrows to query against arkd's indexer.
+    EscrowTargets,
+    /// Classify an entry's escrow state from arkd's `/v1/indexer/vtxos` JSON response.
+    ApplyEscrowVtxos {
+        entry_id: String,
+        vtxos: Value,
+        now: u64,
+    },
+    /// Prepare an offchain Arkade refund (or detect a swept VTXO needing batch recovery).
+    ArkRefundPrepare {
+        entry_id: String,
+        destination: String,
+        info: Value,
+        vtxo: Value,
+        now: u64,
+    },
+    /// Sign server-countersigned checkpoint PSBTs returned by `POST /v1/tx/submit`.
+    ArkRefundSignCheckpoints {
+        entry_id: String,
+        signed_checkpoint_txs: Vec<String>,
+    },
+    /// Start an Arkade recovery batch for an expired/swept escrow.
+    ArkBatchStart {
+        entry_id: String,
+        destination: String,
+        info: Value,
+        now: u64,
+    },
+    /// Record the `intentId` returned by `POST /v1/batch/registerIntent`.
+    ArkBatchRegistered { intent_id: String },
+    /// Process one SSE event JSON frame from `GET /v1/batch/events`.
+    ArkBatchEvent { event: Value },
 }
 
 /// Stateful wrapper around one optional [`Session`].
 #[derive(Default)]
 pub struct Core {
     session: Option<Session>,
+    active_batch: Option<BatchRecovery>,
 }
 
 impl Core {
     pub fn new() -> Self {
-        Self { session: None }
+        Self {
+            session: None,
+            active_batch: None,
+        }
     }
 
     /// Execute one JSON request and return a JSON response (`{"ok": ...}` or `{"err": "..."}`).
@@ -132,6 +169,7 @@ impl Core {
                 let identity = identity.map_err(|e| e.to_string())?;
                 let pubkey = identity.pubkey().to_hex();
                 self.session = Some(Session::new(identity, network));
+                self.active_batch = None;
                 Ok(json!({
                     "pubkey": pubkey,
                     "network": network.to_string(),
@@ -139,6 +177,7 @@ impl Core {
             }
             Request::Reset => {
                 self.session = None;
+                self.active_batch = None;
                 Ok(json!(true))
             }
             Request::SetNetwork { network } => {
@@ -356,6 +395,116 @@ impl Core {
                     "missing": [],
                 }))
             }
+            Request::EscrowTargets => {
+                let targets = self.session()?.escrow_targets();
+                Ok(json!({ "targets": targets }))
+            }
+            Request::ApplyEscrowVtxos {
+                entry_id,
+                vtxos,
+                now,
+            } => {
+                let entry_id = Uuid::parse_str(&entry_id).map_err(|e| e.to_string())?;
+                let list: Vec<ArkVtxo> = if vtxos.is_array() {
+                    serde_json::from_value(vtxos)
+                        .map_err(|e| format!("invalid arkd vtxos array: {e}"))?
+                } else {
+                    let wrapped: ArkVtxosResponse = serde_json::from_value(vtxos)
+                        .map_err(|e| format!("invalid arkd vtxos response: {e}"))?;
+                    wrapped.vtxos
+                };
+                let state = self
+                    .session_mut()?
+                    .apply_escrow_vtxos(entry_id, &list, now)
+                    .map_err(|e| e.to_string())?;
+                Ok(json!({ "state": state }))
+            }
+            Request::ArkRefundPrepare {
+                entry_id,
+                destination,
+                info,
+                vtxo,
+                now,
+            } => {
+                let entry_id = Uuid::parse_str(&entry_id).map_err(|e| e.to_string())?;
+                let info: ArkServerInfo =
+                    serde_json::from_value(info).map_err(|e| format!("invalid arkd info: {e}"))?;
+                let vtxo: ArkVtxo =
+                    serde_json::from_value(vtxo).map_err(|e| format!("invalid arkd vtxo: {e}"))?;
+                let prep = self.session()?.prepare_ark_refund(
+                    entry_id,
+                    &destination,
+                    &info,
+                    &vtxo,
+                    now,
+                )?;
+                serde_json::to_value(prep).map_err(|e| e.to_string())
+            }
+            Request::ArkRefundSignCheckpoints {
+                entry_id,
+                signed_checkpoint_txs,
+            } => {
+                let entry_id = Uuid::parse_str(&entry_id).map_err(|e| e.to_string())?;
+                let final_checkpoint_txs = self
+                    .session()?
+                    .sign_ark_refund_checkpoints(entry_id, &signed_checkpoint_txs)?;
+                Ok(json!({ "final_checkpoint_txs": final_checkpoint_txs }))
+            }
+            Request::ArkBatchStart {
+                entry_id,
+                destination,
+                info,
+                now,
+            } => {
+                let entry_id = Uuid::parse_str(&entry_id).map_err(|e| e.to_string())?;
+                let info: ArkServerInfo =
+                    serde_json::from_value(info).map_err(|e| format!("invalid arkd info: {e}"))?;
+                let mut secret = [0u8; 32];
+                fill_random_bytes(&mut secret)?;
+                let result = self.session()?.start_ark_batch_recovery(
+                    entry_id,
+                    &destination,
+                    &info,
+                    now,
+                    secret,
+                );
+                secret.zeroize();
+                let (batch, reg) = result?;
+                self.active_batch = Some(batch);
+                serde_json::to_value(reg).map_err(|e| e.to_string())
+            }
+            Request::ArkBatchRegistered { intent_id } => {
+                let batch = self
+                    .active_batch
+                    .as_mut()
+                    .ok_or_else(|| "no active Arkade recovery batch".to_owned())?;
+                batch.set_intent_id(intent_id);
+                Ok(json!(true))
+            }
+            Request::ArkBatchEvent { event } => {
+                let batch = self
+                    .active_batch
+                    .as_mut()
+                    .ok_or_else(|| "no active Arkade recovery batch".to_owned())?;
+                let mut rng_err: Option<String> = None;
+                let action = batch.step(&event, &mut |buf| {
+                    if rng_err.is_none() {
+                        if let Err(err) = fill_random_bytes(buf) {
+                            rng_err = Some(err);
+                        }
+                    }
+                })?;
+                if let Some(err) = rng_err {
+                    return Err(err);
+                }
+                if matches!(
+                    action,
+                    coordinator_recover::ark_refund::BatchAction::Finalized { .. }
+                ) {
+                    self.active_batch = None;
+                }
+                serde_json::to_value(action).map_err(|e| e.to_string())
+            }
         }
     }
 }
@@ -373,11 +522,25 @@ fn verify_host_rng() -> Result<(), String> {
     Ok(())
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+fn fill_random_bytes(dest: &mut [u8]) -> Result<(), String> {
+    getrandom_02::getrandom(dest).map_err(|e| format!("host randomness failed: {e}"))
+}
+
 #[cfg(target_arch = "wasm32")]
 fn verify_host_rng() -> Result<(), String> {
     let mut probe = [0u8; 32];
-    let rc = unsafe { wasm_abi::random_bytes(probe.as_mut_ptr(), probe.len()) };
+    let rc = fill_random_bytes(&mut probe);
     probe.zeroize();
+    rc
+}
+
+#[cfg(target_arch = "wasm32")]
+fn fill_random_bytes(dest: &mut [u8]) -> Result<(), String> {
+    if dest.is_empty() {
+        return Ok(());
+    }
+    let rc = unsafe { wasm_abi::random_bytes(dest.as_mut_ptr(), dest.len()) };
     if rc == 0 {
         Ok(())
     } else {
@@ -783,5 +946,145 @@ mod tests {
     fn v1_fixture_events_and_kit_claim_through_json_interface() {
         run_v1_fixture_through_interface(false);
         run_v1_fixture_through_interface(true);
+    }
+
+    #[test]
+    fn ark_live_refund_and_swept_batch_through_json_interface() {
+        let bundle: EventsBundle = serde_json::from_str(include_str!(
+            "../../coordinator-recover/tests/fixtures/v1/events.json"
+        ))
+        .unwrap();
+        let mut core = Core::new();
+        call(
+            &mut core,
+            json!({"op": "init", "nsec": bundle.player_secret_hex, "network": bundle.network}),
+        )
+        .unwrap();
+        call(
+            &mut core,
+            json!({"op": "set_coordinator", "pubkey": bundle.coordinator_pubkey}),
+        )
+        .unwrap();
+        call(
+            &mut core,
+            json!({"op": "add_events", "events": bundle.events}),
+        )
+        .unwrap();
+        call(&mut core, json!({"op": "load"})).unwrap();
+
+        let targets = call(&mut core, json!({"op": "escrow_targets"})).unwrap();
+        let list = targets["targets"].as_array().unwrap();
+        assert_eq!(list.len(), 1);
+        assert_eq!(list[0]["entry_id"], bundle.escrowed_entry_id);
+        let outpoint_str = list[0]["outpoint"].as_str().unwrap().to_owned();
+        let (txid, vout_str) = outpoint_str.split_once(':').unwrap();
+        let vout: u32 = vout_str.parse().unwrap();
+        let amount_sat = list[0]["amount_sat"].as_u64().unwrap();
+
+        let secp = bitcoin::secp256k1::Secp256k1::new();
+        let server_sk = bitcoin::secp256k1::SecretKey::from_slice(&[31u8; 32]).unwrap();
+        let server_pk = bitcoin::secp256k1::PublicKey::from_secret_key(&secp, &server_sk);
+        let info = json!({
+            "signerPubkey": server_pk.to_string(),
+            "forfeitPubkey": server_pk.to_string(),
+            "checkpointTapscript": "51",
+            "dust": "330",
+            "vtxoMinAmount": "330",
+            "digest": "digest-1",
+        });
+        let live_vtxo = json!({
+            "outpoint": { "txid": txid, "vout": vout },
+            "amount": amount_sat.to_string(),
+            "isSpent": false,
+            "isUnrolled": false,
+            "isSwept": false,
+            "expiresAt": (bundle.refund_locktime + 86_400).to_string(),
+        });
+
+        let applied = call(
+            &mut core,
+            json!({
+                "op": "apply_escrow_vtxos",
+                "entry_id": bundle.escrowed_entry_id,
+                "vtxos": { "vtxos": [live_vtxo] },
+                "now": bundle.refund_locktime + 10,
+            }),
+        )
+        .unwrap();
+        assert_eq!(applied["state"]["kind"], "live");
+
+        let dest = "tark1qqellv77udfmr20tun8dvju5vgudpf9vxe8jwhthrkn26fz96pawqfdy8nk05rsmrf8h94j26905e7n6sng8y059z8ykn2j5xcuw4xt846qj6x";
+        let prep = call(
+            &mut core,
+            json!({
+                "op": "ark_refund_prepare",
+                "entry_id": bundle.escrowed_entry_id,
+                "destination": dest,
+                "info": info,
+                "vtxo": live_vtxo,
+                "now": bundle.refund_locktime + 10,
+            }),
+        )
+        .unwrap();
+        assert_eq!(prep["mode"], "live");
+        let signed_ark_b64 = prep["signed_ark_tx"].as_str().unwrap();
+        let signed_ark =
+            coordinator_recover::ark_refund::decode_psbt_base64(signed_ark_b64).unwrap();
+        assert_eq!(signed_ark.inputs[0].tap_script_sigs.len(), 1);
+        let cp_b64 = prep["checkpoint_txs"][0].as_str().unwrap().to_owned();
+
+        let finalized = call(
+            &mut core,
+            json!({
+                "op": "ark_refund_sign_checkpoints",
+                "entry_id": bundle.escrowed_entry_id,
+                "signed_checkpoint_txs": [cp_b64],
+            }),
+        )
+        .unwrap();
+        let final_cp_b64 = finalized["final_checkpoint_txs"][0].as_str().unwrap();
+        let final_cp = coordinator_recover::ark_refund::decode_psbt_base64(final_cp_b64).unwrap();
+        assert_eq!(final_cp.inputs[0].tap_script_sigs.len(), 1);
+
+        // Swept VTXO triggers mode="swept" and starts a recovery batch intent.
+        let swept_vtxo = json!({
+            "outpoint": { "txid": txid, "vout": vout },
+            "amount": amount_sat.to_string(),
+            "isSpent": false,
+            "isUnrolled": false,
+            "isSwept": true,
+            "expiresAt": (bundle.refund_locktime - 1).to_string(),
+        });
+        let swept_prep = call(
+            &mut core,
+            json!({
+                "op": "ark_refund_prepare",
+                "entry_id": bundle.escrowed_entry_id,
+                "destination": dest,
+                "info": info,
+                "vtxo": swept_vtxo,
+                "now": bundle.refund_locktime + 10,
+            }),
+        )
+        .unwrap();
+        assert_eq!(swept_prep["mode"], "swept");
+
+        let reg = call(
+            &mut core,
+            json!({
+                "op": "ark_batch_start",
+                "entry_id": bundle.escrowed_entry_id,
+                "destination": dest,
+                "info": info,
+                "now": bundle.refund_locktime + 10,
+            }),
+        )
+        .unwrap();
+        assert_eq!(reg["topics"].as_array().unwrap().len(), 2);
+        let proof =
+            coordinator_recover::ark_refund::decode_psbt_base64(reg["proof"].as_str().unwrap())
+                .unwrap();
+        assert_eq!(proof.inputs[0].tap_script_sigs.len(), 1);
+        assert_eq!(proof.inputs[1].tap_script_sigs.len(), 1);
     }
 }

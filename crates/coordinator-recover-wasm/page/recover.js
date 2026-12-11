@@ -12,12 +12,19 @@ const ESPLORA_DEFAULTS = {
   testnet4: "https://mempool.space/testnet4/api",
 };
 
+const ARKD_DEFAULTS = {
+  bitcoin: "https://arkade.computer",
+  signet: "https://mutinynet.arkade.sh",
+};
+
 const CLAIM_ACTIONS = new Set([
   "broadcast_outcome",
   "broadcast_expiry",
   "broadcast_split",
   "claim_win",
 ]);
+
+const ARK_REFUND_ACTIONS = new Set(["refund_escrow", "recover_expired_escrow"]);
 
 const textEncoder = new TextEncoder();
 const textDecoder = new TextDecoder();
@@ -526,7 +533,389 @@ function renderPreview(container, esplora, plan) {
   container.append(box);
 }
 
-function renderEntryCard(wasm, esplora, text, report) {
+function createArkdClient(baseUrl) {
+  const base = String(baseUrl || "").replace(/\/+$/, "");
+  let cachedInfo = null;
+
+  async function getInfo(force = false) {
+    if (cachedInfo && !force) return cachedInfo;
+    const resp = await network.http(`${base}/v1/info`, {}, "Read Arkade server info");
+    if (!resp.ok) {
+      throw new Error(`arkd /v1/info returned HTTP ${resp.status}: ${await resp.text()}`);
+    }
+    cachedInfo = await resp.json();
+    return cachedInfo;
+  }
+
+  async function getVtxos(scriptHex) {
+    const url = `${base}/v1/indexer/vtxos?scripts=${encodeURIComponent(scriptHex)}`;
+    const resp = await network.http(url, {}, "Check Arkade escrow VTXO state");
+    if (!resp.ok) {
+      throw new Error(`arkd /v1/indexer/vtxos returned HTTP ${resp.status}: ${await resp.text()}`);
+    }
+    return resp.json();
+  }
+
+  async function postJson(path, body, purpose) {
+    const send = async (info) => {
+      const headers = { "Content-Type": "application/json" };
+      if (info && info.digest) headers["x-digest"] = info.digest;
+      return network.http(
+        `${base}${path}`,
+        { method: "POST", headers, body: JSON.stringify(body) },
+        purpose,
+      );
+    };
+    let info = await getInfo(false);
+    let resp = await send(info);
+    if (!resp.ok) {
+      const text = await resp.text();
+      if (text.includes("DIGEST_MISMATCH")) {
+        info = await getInfo(true);
+        resp = await send(info);
+        if (resp.ok) {
+          const okText = await resp.text();
+          return okText ? JSON.parse(okText) : {};
+        }
+        const retryText = await resp.text();
+        const err = new Error(`arkd ${path} failed (${resp.status}): ${retryText}`);
+        err.responseText = retryText;
+        throw err;
+      }
+      const err = new Error(`arkd ${path} failed (${resp.status}): ${text}`);
+      err.responseText = text;
+      throw err;
+    }
+    const okText = await resp.text();
+    return okText ? JSON.parse(okText) : {};
+  }
+
+  async function openBatchEvents(topics, signal) {
+    const info = await getInfo(false);
+    const params = new URLSearchParams();
+    for (const topic of topics) params.append("topics", topic);
+    const headers = { Accept: "text/event-stream" };
+    if (info && info.digest) headers["x-digest"] = info.digest;
+    const resp = await network.http(
+      `${base}/v1/batch/events?${params.toString()}`,
+      { method: "GET", headers, signal },
+      "Subscribe to Arkade recovery batch events",
+    );
+    if (!resp.ok) {
+      throw new Error(`arkd /v1/batch/events returned HTTP ${resp.status}: ${await resp.text()}`);
+    }
+    if (!resp.body) {
+      throw new Error("browser did not expose a readable stream for Arkade batch events");
+    }
+    const reader = resp.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = "";
+
+    async function* events() {
+      try {
+        while (true) {
+          const { value, done } = await reader.read();
+          if (done) break;
+          buffer += decoder.decode(value, { stream: true });
+          let idx;
+          while ((idx = buffer.indexOf("\n")) !== -1) {
+            const line = buffer.slice(0, idx).replace(/\r$/, "");
+            buffer = buffer.slice(idx + 1);
+            if (!line.startsWith("data:")) continue;
+            const payload = line.slice(5).trim();
+            if (!payload) continue;
+            let parsed;
+            try {
+              parsed = JSON.parse(payload);
+            } catch (_) {
+              continue;
+            }
+            yield parsed;
+          }
+        }
+      } finally {
+        try {
+          await reader.cancel();
+        } catch (_) {
+          // Ignore stream cancel errors.
+        }
+      }
+    }
+
+    return events();
+  }
+
+  return { getInfo, getVtxos, postJson, openBatchEvents };
+}
+
+function isRecoverableVtxoError(err) {
+  const msg = String((err && (err.responseText || err.message)) || "").toLowerCase();
+  return (
+    msg.includes("vtxo_recoverable") ||
+    msg.includes("recoverable") ||
+    msg.includes("swept") ||
+    msg.includes("expired")
+  );
+}
+
+async function runSweptBatchRecovery(wasm, arkd, entryId, destination, info, statusEl) {
+  const now = Math.floor(Date.now() / 1000);
+  const reg = wasm.call({
+    op: "ark_batch_start",
+    entry_id: entryId,
+    destination,
+    info,
+    now,
+  });
+  statusEl.textContent = "Subscribing to Arkade recovery batch stream…";
+  const controller = new AbortController();
+  const stream = await arkd.openBatchEvents(reg.topics, controller.signal);
+  try {
+    statusEl.textContent = "Registering recovery intent with Arkade…";
+    const regResp = await arkd.postJson(
+      "/v1/batch/registerIntent",
+      { intent: { proof: reg.proof, message: reg.message } },
+      "Register expired-escrow recovery intent",
+    );
+    const intentId = regResp.intentId || regResp.intent_id;
+    if (!intentId) {
+      throw new Error("arkd /v1/batch/registerIntent did not return intentId");
+    }
+    wasm.call({ op: "ark_batch_registered", intent_id: intentId });
+    statusEl.textContent = `Recovery intent ${intentId} registered; waiting for next Arkade batch…`;
+
+    for await (const event of stream) {
+      const next = wasm.call({ op: "ark_batch_event", event });
+      if (next.action === "confirm_registration") {
+        statusEl.textContent = "Batch selected recovery intent; confirming registration…";
+        await arkd.postJson(
+          "/v1/batch/ack",
+          { intentId: next.intent_id },
+          "Confirm recovery intent in Arkade batch",
+        );
+      } else if (next.action === "submit_nonces") {
+        statusEl.textContent = `Verified batch ${next.batch_id} VTXO tree; submitting MuSig2 nonces…`;
+        await arkd.postJson(
+          "/v1/batch/tree/submitNonces",
+          {
+            batchId: next.batch_id,
+            pubkey: next.pubkey,
+            treeNonces: next.tree_nonces,
+          },
+          "Submit Arkade batch tree nonces",
+        );
+      } else if (next.action === "submit_signatures") {
+        statusEl.textContent = `Signing batch ${next.batch_id} VTXO tree…`;
+        await arkd.postJson(
+          "/v1/batch/tree/submitSignatures",
+          {
+            batchId: next.batch_id,
+            pubkey: next.pubkey,
+            treeSignatures: next.tree_signatures,
+          },
+          "Submit Arkade batch tree signatures",
+        );
+      } else if (next.action === "finalized") {
+        controller.abort();
+        return next;
+      }
+    }
+    throw new Error("Arkade batch event stream closed before finalization");
+  } finally {
+    controller.abort();
+  }
+}
+
+function renderArkRefundCardSection(card, wasm, report, escrowTarget, defaultArkdUrl) {
+  const form = document.createElement("form");
+  form.className = "claim-form ark-refund-form";
+
+  const makeField = (labelText, name, value, placeholder) => {
+    const wrap = document.createElement("div");
+    wrap.className = "field";
+    const lbl = document.createElement("label");
+    lbl.textContent = labelText;
+    const inp = document.createElement("input");
+    inp.type = "text";
+    inp.name = name;
+    inp.value = value;
+    inp.placeholder = placeholder || "";
+    inp.autocomplete = "off";
+    inp.spellcheck = false;
+    wrap.append(lbl, inp);
+    form.append(wrap);
+    return inp;
+  };
+
+  const destInput = makeField(
+    "Destination Ark address (ark1… or tark1…)",
+    "ark_destination",
+    "",
+    "ark1… or tark1…",
+  );
+  const arkdInput = makeField(
+    "Arkade server URL",
+    "arkd_url",
+    defaultArkdUrl || "",
+    "https://arkade.computer or https://mutinynet.arkade.sh",
+  );
+
+  const previewBtn = document.createElement("button");
+  previewBtn.type = "submit";
+  previewBtn.className = "btn btn-primary";
+  previewBtn.textContent = "Preview refund";
+  form.append(previewBtn);
+
+  const previewHost = document.createElement("div");
+  card.append(form, previewHost);
+
+  form.addEventListener("submit", async (ev) => {
+    ev.preventDefault();
+    previewHost.replaceChildren();
+    const destination = destInput.value.trim();
+    const arkdUrl = arkdInput.value.trim();
+    if (!destination) {
+      const errEl = document.createElement("p");
+      errEl.className = "warning-banner";
+      errEl.textContent = "Enter a destination Ark address (ark1… or tark1…).";
+      previewHost.append(errEl);
+      return;
+    }
+    if (!arkdUrl) {
+      const errEl = document.createElement("p");
+      errEl.className = "warning-banner";
+      errEl.textContent = "Enter an Arkade server URL.";
+      previewHost.append(errEl);
+      return;
+    }
+    try {
+      const arkd = createArkdClient(arkdUrl);
+      const info = await arkd.getInfo(true);
+      const vtxosResp = await arkd.getVtxos(escrowTarget.script_pubkey_hex);
+      const list = Array.isArray(vtxosResp.vtxos) ? vtxosResp.vtxos : [];
+      const matched = list.find(
+        (v) => v.outpoint && `${v.outpoint.txid}:${v.outpoint.vout || 0}` === escrowTarget.outpoint,
+      );
+      if (!matched) {
+        throw new Error(`arkd at ${arkdUrl} does not list escrow VTXO ${escrowTarget.outpoint}`);
+      }
+      const now = Math.floor(Date.now() / 1000);
+      const prep = wasm.call({
+        op: "ark_refund_prepare",
+        entry_id: report.entry_id,
+        destination,
+        info,
+        vtxo: matched,
+        now,
+      });
+
+      const box = document.createElement("div");
+      box.className = "tx-preview";
+      const h4 = document.createElement("h4");
+      h4.textContent =
+        prep.mode === "live"
+          ? "Preview: Live Arkade escrow refund"
+          : "Preview: Expired Arkade escrow recovery batch";
+      const summary = document.createElement("p");
+      summary.textContent =
+        prep.mode === "live"
+          ? `Refund ${formatSats(prep.amount_sat)} to ${prep.destination} (Ark tx ${prep.ark_txid}).`
+          : `VTXO expired/swept: recover ${formatSats(prep.amount_sat)} to ${prep.destination} in the next Arkade batch.`;
+      const actionRow = document.createElement("div");
+      actionRow.className = "tx-actions";
+      const submitBtn = document.createElement("button");
+      submitBtn.type = "button";
+      submitBtn.className = "btn btn-primary";
+      submitBtn.textContent = "Submit refund to Arkade";
+      const resultEl = document.createElement("p");
+      resultEl.className = "hint";
+      actionRow.append(submitBtn);
+      box.append(h4, summary, actionRow, resultEl);
+      previewHost.append(box);
+
+      submitBtn.addEventListener("click", async () => {
+        submitBtn.disabled = true;
+        try {
+          if (prep.mode === "swept") {
+            const done = await runSweptBatchRecovery(
+              wasm,
+              arkd,
+              report.entry_id,
+              destination,
+              info,
+              resultEl,
+            );
+            resultEl.className = "status";
+            resultEl.textContent = `Recovered ${formatSats(done.amount_sat)} into ${done.swap_vtxo} (batch ${done.batch_id}, commitment ${done.commitment_txid}).`;
+            return;
+          }
+
+          resultEl.textContent = "Submitting signed refund transaction to Arkade…";
+          let submitted;
+          try {
+            submitted = await arkd.postJson(
+              "/v1/tx/submit",
+              {
+                signedArkTx: prep.signed_ark_tx,
+                checkpointTxs: prep.checkpoint_txs,
+              },
+              "Submit Arkade escrow refund transaction",
+            );
+          } catch (submitErr) {
+            if (isRecoverableVtxoError(submitErr)) {
+              resultEl.textContent =
+                "Escrow VTXO was swept; falling back to Arkade recovery batch…";
+              const done = await runSweptBatchRecovery(
+                wasm,
+                arkd,
+                report.entry_id,
+                destination,
+                info,
+                resultEl,
+              );
+              resultEl.className = "status";
+              resultEl.textContent = `Recovered ${formatSats(done.amount_sat)} into ${done.swap_vtxo} (batch ${done.batch_id}, commitment ${done.commitment_txid}).`;
+              return;
+            }
+            throw submitErr;
+          }
+
+          const signedCheckpoints =
+            submitted.signedCheckpointTxs || submitted.signed_checkpoint_txs || [];
+          const arkTxid = submitted.arkTxid || submitted.ark_txid || prep.ark_txid;
+          resultEl.textContent = "Countersigning checkpoint transaction locally…";
+          const finalized = wasm.call({
+            op: "ark_refund_sign_checkpoints",
+            entry_id: report.entry_id,
+            signed_checkpoint_txs: signedCheckpoints,
+          });
+          resultEl.textContent = "Finalizing refund with Arkade…";
+          await arkd.postJson(
+            "/v1/tx/finalize",
+            {
+              arkTxid,
+              finalCheckpointTxs: finalized.final_checkpoint_txs,
+            },
+            "Finalize Arkade escrow refund checkpoint",
+          );
+          resultEl.className = "status";
+          resultEl.textContent = `Refunded ${formatSats(prep.amount_sat)} to ${prep.destination} in Ark transaction ${arkTxid}.`;
+        } catch (err) {
+          resultEl.className = "warning-banner";
+          resultEl.textContent = `Arkade refund failed: ${err && err.message ? err.message : String(err)}`;
+          submitBtn.disabled = false;
+        }
+      });
+    } catch (err) {
+      const errEl = document.createElement("p");
+      errEl.className = "warning-banner";
+      errEl.textContent = `Cannot prepare Arkade refund: ${err && err.message ? err.message : String(err)}`;
+      previewHost.append(errEl);
+    }
+  });
+}
+
+function renderEntryCard(wasm, esplora, text, report, escrowTarget, defaultArkdUrl) {
   const card = document.createElement("article");
   card.className = "entry-card";
   card.dataset.entryId = report.entry_id;
@@ -563,6 +952,14 @@ function renderEntryCard(wasm, esplora, text, report) {
   pre.textContent = text;
   details.append(summary, pre);
   card.append(details);
+
+  const canRefundArk =
+    escrowTarget &&
+    Array.isArray(report.now) &&
+    report.now.some((a) => ARK_REFUND_ACTIONS.has(a));
+  if (canRefundArk) {
+    renderArkRefundCardSection(card, wasm, report, escrowTarget, defaultArkdUrl);
+  }
 
   const canClaim = Array.isArray(report.now) && report.now.some((a) => CLAIM_ACTIONS.has(a));
   if (!canClaim) return card;
@@ -768,6 +1165,45 @@ async function handleSubmit(ev) {
       }
     }
 
+    const arkdOverride = (byId("recover-arkd")?.value || "").trim().replace(/\/+$/, "");
+    const { targets: escrowTargets } = wasm.call({ op: "escrow_targets" });
+    const escrowTargetMap = new Map();
+    const escrowArkdMap = new Map();
+    if (Array.isArray(escrowTargets) && escrowTargets.length > 0) {
+      setStatus("Checking Arkade escrow status…");
+      const nowSecs = Math.floor(Date.now() / 1000);
+      for (const target of escrowTargets) {
+        escrowTargetMap.set(target.entry_id, target);
+        const arkdBase = (
+          arkdOverride ||
+          target.arkd_url ||
+          ARKD_DEFAULTS[activeNetwork] ||
+          ""
+        ).replace(/\/+$/, "");
+        escrowArkdMap.set(target.entry_id, arkdBase);
+        if (!arkdBase) continue;
+        try {
+          const arkd = createArkdClient(arkdBase);
+          const vtxos = await arkd.getVtxos(target.script_pubkey_hex);
+          wasm.call({
+            op: "apply_escrow_vtxos",
+            entry_id: target.entry_id,
+            vtxos,
+            now: nowSecs,
+          });
+        } catch (err) {
+          wasm.call({
+            op: "set_escrow_state",
+            entry_id: target.entry_id,
+            state: {
+              state: "unreachable",
+              reason: `cannot reach arkd at ${arkdBase}: ${err && err.message ? err.message : String(err)}`,
+            },
+          });
+        }
+      }
+    }
+
     const esplora = (
       byId("recover-esplora").value.trim() ||
       ESPLORA_DEFAULTS[activeNetwork] ||
@@ -824,7 +1260,16 @@ async function handleSubmit(ev) {
     }
 
     for (const { text, report } of inspected.reports) {
-      entriesEl.append(renderEntryCard(wasm, esplora, text, report));
+      entriesEl.append(
+        renderEntryCard(
+          wasm,
+          esplora,
+          text,
+          report,
+          escrowTargetMap.get(report.entry_id) || null,
+          escrowArkdMap.get(report.entry_id) || "",
+        ),
+      );
     }
   } catch (err) {
     setStatus(`Stopped: ${err && err.message ? err.message : String(err)}`);

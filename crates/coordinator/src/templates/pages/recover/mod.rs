@@ -147,6 +147,11 @@ fn recover_body() -> Markup {
                                       placeholder="https://4casttruth.win";
                             }
                         }
+                        div class="field" {
+                            label for="recover-arkd" { "Arkade server URL (optional override)" }
+                            input id="recover-arkd" autocomplete="off" spellcheck="false"
+                                  placeholder="Uses escrow record or network default";
+                        }
                     }
                 }
                 div class="actions" {

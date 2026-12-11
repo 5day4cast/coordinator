@@ -17,6 +17,9 @@ serde_json.workspace = true
 uuid.workspace = true
 zeroize.workspace = true
 
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+getrandom_02 = { package = "getrandom", version = "0.2" }
+
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 getrandom_02 = { package = "getrandom", version = "0.2", features = ["custom"] }
 getrandom_03 = { package = "getrandom", version = "0.3" }

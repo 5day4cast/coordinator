@@ -11,6 +11,9 @@ use serde::Serialize;
 use serde_json::Value;
 use uuid::Uuid;
 
+use crate::ark_refund::{
+    self, ArkServerInfo, ArkVtxo, BatchRecovery, BatchRegistration, RefundPreparation,
+};
 use crate::attestation;
 use crate::chain::ChainView;
 use crate::contract::{parse_preimage, EntryContract};
@@ -70,6 +73,17 @@ pub struct ClaimPlan {
     pub waiting: Option<String>,
     /// By when the next step must confirm, if something else can take the money after that.
     pub deadline: Option<Deadline>,
+}
+
+/// Metadata needed to query arkd for one entry's funded escrow.
+#[derive(Debug, Clone, Serialize)]
+pub struct EscrowTarget {
+    pub entry_id: Uuid,
+    pub arkd_url: String,
+    pub script_pubkey_hex: String,
+    pub outpoint: String,
+    pub amount_sat: u64,
+    pub refund_locktime: u64,
 }
 
 /// When a step must have confirmed by, and what happens after.
@@ -428,6 +442,96 @@ impl Session {
 
     pub fn set_escrow_state(&mut self, entry_id: Uuid, state: EscrowState) {
         self.escrow_states.insert(entry_id, state);
+    }
+
+    /// Entries with a funded Arkade escrow and no contract yet, with the info needed to query
+    /// arkd's indexer.
+    pub fn escrow_targets(&self) -> Vec<EscrowTarget> {
+        self.entries
+            .values()
+            .filter(|entry| !self.contracts.contains_key(&entry.entry_id))
+            .filter_map(|entry| {
+                let record = entry.escrow.as_ref()?;
+                let escrow = self.escrow(entry.entry_id).ok().flatten()?;
+                Some(EscrowTarget {
+                    entry_id: entry.entry_id,
+                    arkd_url: record.arkd_url.clone(),
+                    script_pubkey_hex: hex::encode(escrow.script.script_pubkey().as_bytes()),
+                    outpoint: escrow.outpoint.to_string(),
+                    amount_sat: escrow.amount.to_sat(),
+                    refund_locktime: escrow.refund_at(),
+                })
+            })
+            .collect()
+    }
+
+    /// Classify an entry's escrow state from arkd's `/v1/indexer/vtxos` list and store it.
+    pub fn apply_escrow_vtxos(
+        &mut self,
+        entry_id: Uuid,
+        vtxos: &[ArkVtxo],
+        now: u64,
+    ) -> Result<EscrowState> {
+        let escrow = self
+            .escrow(entry_id)?
+            .ok_or_else(|| Error::NotYet(format!("entry {entry_id} has no funded escrow")))?;
+        let state = ark_refund::escrow_state_from_vtxos(&escrow, vtxos, now);
+        self.set_escrow_state(entry_id, state.clone());
+        Ok(state)
+    }
+
+    /// Prepare an offchain Arkade refund (or report that the VTXO is swept and needs a recovery
+    /// batch) without doing any I/O.
+    pub fn prepare_ark_refund(
+        &self,
+        entry_id: Uuid,
+        destination: &str,
+        info: &ArkServerInfo,
+        vtxo: &ArkVtxo,
+        now: u64,
+    ) -> std::result::Result<RefundPreparation, String> {
+        let entry = self.entry(entry_id).map_err(|e| e.to_string())?;
+        let key = self.entry_key(entry).map_err(|e| e.to_string())?;
+        let escrow = Escrow::new(entry, &key)
+            .map_err(|e| e.to_string())?
+            .ok_or_else(|| format!("entry {entry_id} has no funded escrow"))?;
+        ark_refund::prepare_refund(&escrow, &key, self.network, destination, info, vtxo, now)
+    }
+
+    /// Sign the server-countersigned checkpoint PSBTs returned by `POST /v1/tx/submit`.
+    pub fn sign_ark_refund_checkpoints(
+        &self,
+        entry_id: Uuid,
+        signed_checkpoints_b64: &[String],
+    ) -> std::result::Result<Vec<String>, String> {
+        let entry = self.entry(entry_id).map_err(|e| e.to_string())?;
+        let key = self.entry_key(entry).map_err(|e| e.to_string())?;
+        ark_refund::sign_refund_checkpoints(&key, signed_checkpoints_b64)
+    }
+
+    /// Start an I/O-free Arkade recovery batch for an expired/swept escrow.
+    pub fn start_ark_batch_recovery(
+        &self,
+        entry_id: Uuid,
+        destination: &str,
+        info: &ArkServerInfo,
+        now: u64,
+        cosigner_secret: [u8; 32],
+    ) -> std::result::Result<(BatchRecovery, BatchRegistration), String> {
+        let entry = self.entry(entry_id).map_err(|e| e.to_string())?;
+        let key = self.entry_key(entry).map_err(|e| e.to_string())?;
+        let escrow = Escrow::new(entry, &key)
+            .map_err(|e| e.to_string())?
+            .ok_or_else(|| format!("entry {entry_id} has no funded escrow"))?;
+        BatchRecovery::start(
+            &escrow,
+            &key,
+            self.network,
+            destination,
+            info,
+            now,
+            cosigner_secret,
+        )
     }
 
     /// Competitions with a contract and no attestation yet, with their oracle event ids.
