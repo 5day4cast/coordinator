@@ -1,5 +1,5 @@
-//! Operator routes for curating the Watch party's satellite video channels ("22,000 Miles Up"
-//! live NOAA GOES loops and "Highlights" media-folder clips).
+//! Operator routes for curating the Watch party's satellite video channels ("Orbit Today"
+//! NOAA GOES loops and "Satellite Classics" media-folder clips).
 
 use std::{collections::BTreeSet, sync::Arc, time::Duration};
 
