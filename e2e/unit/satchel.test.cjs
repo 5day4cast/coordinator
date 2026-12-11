@@ -7,7 +7,7 @@ const INVOICE = "lntbs53000n1ticket";
 
 // A page with Satchel configured (or not), and a player logged in with `signer` (or nobody).
 // `answer` is Satchel's answer to the address lookup.
-function page({ satchel = SATCHEL, signer = null, username = "alice", elements = {}, answer = null, blocked = false } = {}) {
+function page({ satchel = SATCHEL, signer = null, username = "alice", elements = {}, answer = null, blocked = false, href = "" } = {}) {
   const listeners = {};
   const forms = [];
   const opened = [];
@@ -37,7 +37,7 @@ function page({ satchel = SATCHEL, signer = null, username = "alice", elements =
     },
   };
   const window = {
-    location: { href: "" },
+    location: { href },
     open: (...args) => {
       opened.push(args);
       return blocked ? null : tab;
@@ -59,7 +59,7 @@ function page({ satchel = SATCHEL, signer = null, username = "alice", elements =
   };
   const session = { nostrClient: signer };
   const satchel_js = loadBundle(["shared/satchel.js"],
-    { document, window, session, AuthorizedClient, fetch, touchScreen: () => false, console: { warn: () => {} } },
+    { document, window, session, AuthorizedClient, fetch, URL, touchScreen: () => false, console: { warn: () => {} } },
     ["handOffToSatchel", "offerSatchelAddress", "setupSatchel"]);
   return { ...satchel_js, listeners, forms, opened, lookups, fetched, tab, session, window };
 }
@@ -258,4 +258,29 @@ test("the line hides when the account already uses its Satchel address", async (
   await offerSatchelAddress(elements.satchelAddress);
   assert.ok(elements.satchelAddress.classes.has("is-hidden"));
   assert.equal(elements.satchelAddress.children, undefined);
+});
+
+test("deep links and handoffs pass the current page URL as return_to", async () => {
+  const current = "https://5day4cast.com/competitions/42";
+  const signedState = page({ signer: signer(), href: current });
+  await signedState.handOffToSatchel(click(payLink()));
+  const fields = Object.fromEntries(signedState.forms[0].children.map((input) => [input.name, input.value]));
+  assert.equal(fields.return_to, current);
+
+  const link = payLink();
+  const signedOut = page({ signer: null, href: current });
+  const event = click(link);
+  await signedOut.handOffToSatchel(event);
+  assert.ok(!event.prevented);
+  assert.equal(
+    link.href,
+    `${SATCHEL}/launch/lightning/${INVOICE}?return_to=${encodeURIComponent(current)}`,
+  );
+
+  const refused = page({ signer: signer({ refuse: true }), href: current });
+  await refused.handOffToSatchel(click(payLink()));
+  assert.equal(
+    refused.tab.location.href,
+    `${SATCHEL}/launch/lightning/${INVOICE}?return_to=${encodeURIComponent(current)}`,
+  );
 });

@@ -17,7 +17,7 @@ test('Open Satchel and Pay with Satchel navigate the tab after asynchronous sign
       const chunks = [];
       for await (const chunk of req) chunks.push(chunk);
       const form = new URLSearchParams(Buffer.concat(chunks).toString());
-      posts.push({ path: req.url, event: JSON.parse(form.get('event')), next: form.get('next') });
+      posts.push({ path: req.url, event: JSON.parse(form.get('event')), next: form.get('next'), returnTo: form.get('return_to') });
       res.writeHead(303, { Location: form.get('next') }); return res.end();
     }
     res.setHeader('Content-Type', 'text/html'); res.end('<!doctype html><h1>Wallet destination</h1>');
@@ -61,7 +61,7 @@ test('Open Satchel and Pay with Satchel navigate the tab after asynchronous sign
     await page.click('#pay');
     await popup.waitForURL(walletOrigin + '/launch/lightning/lntbs1fixture', {timeout: 5000});
     assert.deepEqual(posts.map(p => p.next), ['/wallet', '/launch/lightning/lntbs1fixture']);
-    assert.ok(posts.every(p => p.path === '/auth/nostr/handoff' && p.event.kind === 27235));
+    assert.ok(posts.every(p => p.path === '/auth/nostr/handoff' && p.event.kind === 27235 && p.returnTo === `${origin}/`));
     assert.equal(await page.getAttribute('body', 'data-logged-out'), null, 'opening or paying with Satchel keeps the game login');
     await page.click('#logoutNavClick');
     await page.waitForFunction(() => document.body.dataset.loggedOut === 'true');
