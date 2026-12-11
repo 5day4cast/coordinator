@@ -191,6 +191,9 @@ pub struct CreateQueuedCompetition {
     /// 20. One if unset.
     #[serde(default = "one_place")]
     pub number_of_places_win: usize,
+    /// Scoring rules for every pool (`lines` by default; `showdown` also supported).
+    #[serde(default)]
+    pub scoring_rules: Option<ScoringRules>,
 }
 
 fn one_entry_per_player() -> u32 {
@@ -242,6 +245,10 @@ impl CreateQueuedCompetition {
     /// oracle's public list, and as many entries as its largest pool can hold. It never gets
     /// entries; it freezes the lines every pool copies.
     pub fn reference_event(&self) -> Result<CreateEvent, String> {
+        let scoring_rules = self.scoring_rules.unwrap_or(ScoringRules::Lines);
+        if !scoring_rules.uses_lines() {
+            return Err("queued competitions require showdown or lines scoring rules".into());
+        }
         let entries = self.max_pool_size;
         let total_competition_pool = self
             .entry_fee
@@ -261,7 +268,7 @@ impl CreateQueuedCompetition {
             total_competition_pool,
             relative_locktime_block_delta: self.relative_locktime_block_delta,
             unlisted: true,
-            scoring_rules: Some(ScoringRules::Lines),
+            scoring_rules: Some(scoring_rules),
             scoring_fields: None,
             // Pools copy it, so the limit holds in every pool as it did in the queue.
             max_entries_per_player: self.max_entries_per_player,
@@ -341,9 +348,7 @@ pub fn build_terms(
     }
     let observation: ObservationTerms =
         reference.observation().map_err(|error| error.to_string())?;
-    if observation.scoring_rules != coordinator_escrow::oracle_statement::ScoringRules::Lines
-        || observation.lines.is_empty()
-    {
+    if !observation.scoring_rules.uses_lines() || observation.lines.is_empty() {
         return Err("the oracle did not freeze lines for the reference event".into());
     }
     let expiry = reference

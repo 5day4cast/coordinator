@@ -75,17 +75,18 @@ impl StatsWindow {
     }
 }
 
-/// Optional filter by scoring rule (`Lines` vs `Fixed`).
+/// Optional filter by scoring rule (`Showdown`, `Lines`, or `Fixed`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum RulesFilter {
     #[default]
     All,
+    Showdown,
     Lines,
     Fixed,
 }
 
 impl RulesFilter {
-    pub const ALL: [Self; 3] = [Self::All, Self::Lines, Self::Fixed];
+    pub const ALL: [Self; 4] = [Self::All, Self::Showdown, Self::Lines, Self::Fixed];
 
     pub fn parse(text: &str) -> Option<Self> {
         Self::ALL.into_iter().find(|r| r.as_str() == text)
@@ -94,6 +95,7 @@ impl RulesFilter {
     pub fn as_str(self) -> &'static str {
         match self {
             Self::All => "all",
+            Self::Showdown => "showdown",
             Self::Lines => "lines",
             Self::Fixed => "fixed",
         }
@@ -102,6 +104,7 @@ impl RulesFilter {
     pub fn label(self) -> &'static str {
         match self {
             Self::All => "All rules",
+            Self::Showdown => "Showdown",
             Self::Lines => "Lines",
             Self::Fixed => "Fixed",
         }
@@ -110,6 +113,7 @@ impl RulesFilter {
     pub fn matches(self, rules: ScoringRules) -> bool {
         match self {
             Self::All => true,
+            Self::Showdown => matches!(rules, ScoringRules::Showdown),
             Self::Lines => matches!(rules, ScoringRules::Lines),
             Self::Fixed => matches!(rules, ScoringRules::Fixed),
         }
@@ -339,6 +343,7 @@ pub struct StatsReport {
     pub total_entries: u64,
     pub total_picks: u64,
     pub overall_picks: SideCounts,
+    pub showdown_picks: SideCounts,
     pub lines_picks: SideCounts,
     pub fixed_picks: SideCounts,
     pub by_metric: Vec<MetricBreakdown>,
@@ -379,6 +384,7 @@ fn actual_side(
 
 fn rules_label(rules: ScoringRules) -> &'static str {
     match rules {
+        ScoringRules::Showdown => "Showdown",
         ScoringRules::Lines => "Lines",
         ScoringRules::Fixed => "Fixed",
     }
@@ -392,7 +398,7 @@ fn rule_for(
 ) -> Option<Rule> {
     match rules {
         ScoringRules::Fixed => Some(Rule::Fixed),
-        ScoringRules::Lines => snap
+        ScoringRules::Lines | ScoringRules::Showdown => snap
             .lines
             .iter()
             .find(|l| l.target == station && l.metric == metric.id())
@@ -469,6 +475,7 @@ pub fn build_stats_report(
     }
 
     let mut overall = SideCounts::default();
+    let mut showdown_counts = SideCounts::default();
     let mut lines_counts = SideCounts::default();
     let mut fixed_counts = SideCounts::default();
     let mut metric_counts: BTreeMap<Metric, SideCounts> = Metric::ALL
@@ -490,6 +497,7 @@ pub fn build_stats_report(
             if let Some(actual) = actual_side(rule, metric, reading.baseline, reading.observed) {
                 record_actual_outcome(&mut overall, &actual);
                 match rules {
+                    ScoringRules::Showdown => record_actual_outcome(&mut showdown_counts, &actual),
                     ScoringRules::Lines => record_actual_outcome(&mut lines_counts, &actual),
                     ScoringRules::Fixed => record_actual_outcome(&mut fixed_counts, &actual),
                 }
@@ -556,6 +564,9 @@ pub fn build_stats_report(
                 });
                 record_side_pick(&mut overall, pick, actual.as_ref());
                 match rules {
+                    ScoringRules::Showdown => {
+                        record_side_pick(&mut showdown_counts, pick, actual.as_ref())
+                    }
                     ScoringRules::Lines => {
                         record_side_pick(&mut lines_counts, pick, actual.as_ref())
                     }
@@ -847,6 +858,7 @@ pub fn build_stats_report(
         total_entries,
         total_picks,
         overall_picks: overall,
+        showdown_picks: showdown_counts,
         lines_picks: lines_counts,
         fixed_picks: fixed_counts,
         by_metric,
@@ -1005,6 +1017,7 @@ mod tests {
                     temp_low: Some(low),
                     wind_speed: Some(wind),
                 }],
+                captain: None,
             },
             paid_sats: 5_000,
             won_sats,

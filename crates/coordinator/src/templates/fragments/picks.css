@@ -201,3 +201,18 @@
 #entryScore .modal-content {
   overflow-x: hidden;
 }
+
+.pick-tile.is-captain {
+  box-shadow: 0 0 0 1px var(--gold);
+}
+
+.captain-badge {
+  display: inline-block;
+  padding: 0 0.35rem;
+  border-radius: 999px;
+  background: var(--gold);
+  color: #101622;
+  font-size: 0.65rem;
+  font-weight: 800;
+  vertical-align: middle;
+}

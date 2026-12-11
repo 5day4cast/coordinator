@@ -229,8 +229,9 @@ pub struct CreateArgs {
     /// Keep the event off the oracle's public events list.
     #[arg(long)]
     pub unlisted: bool,
-    /// How picks score: `lines` (a Par band per station fitted on recent forecast misses,
-    /// 10 points a right pick) or `fixed` (exact Par 20, Over or Under 10).
+    /// How picks score: `showdown` (DFS Showdown on calibrated lines, 10.0–15.0 pts with 2×
+    /// Captain), `lines` (calibrated Par band, 10 pts a right pick), or `fixed` (exact Par 20,
+    /// Over or Under 10).
     #[arg(long, default_value = "lines", value_parser = parse_scoring_rules)]
     pub scoring_rules: ScoringRules,
     /// Make a single competition with a fixed seat count (--max-entries) instead. By default
@@ -386,12 +387,14 @@ impl CreateArgs {
             max_entries: self.entry_cap,
             max_entries_per_player: self.max_entries_per_player,
             number_of_places_win: self.places_win,
+            scoring_rules: Some(self.scoring_rules),
         })
     }
 }
 
 fn parse_scoring_rules(text: &str) -> Result<ScoringRules, String> {
-    ScoringRules::parse(text).ok_or_else(|| format!("{text:?} is not `lines` or `fixed`"))
+    ScoringRules::parse(text)
+        .ok_or_else(|| format!("{text:?} is not `showdown`, `lines`, or `fixed`"))
 }
 
 fn parse_coordinator_fee(text: &str) -> Result<CoordinatorFee, String> {

@@ -1181,3 +1181,39 @@ html.site #ticketPaymentModal .progress:indeterminate {
     margin-left: 0;
   }
 }
+
+.captain-toggle {
+  margin-top: 0.35rem;
+  padding: 0.2rem 0.55rem;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: transparent;
+  color: var(--dim);
+  font-size: 0.72rem;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  cursor: pointer;
+  transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease;
+}
+
+.captain-toggle:hover:not(:disabled) {
+  border-color: var(--gold);
+  color: var(--gold);
+}
+
+.captain-toggle.is-captain,
+.captain-toggle[aria-pressed="true"] {
+  border-color: var(--gold);
+  background: var(--gold);
+  color: #101622;
+}
+
+.captain-toggle:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.pick-summary li.is-captain span {
+  color: var(--gold);
+  font-weight: 600;
+}

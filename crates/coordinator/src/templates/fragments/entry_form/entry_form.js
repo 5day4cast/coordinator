@@ -35,6 +35,7 @@ class Entry {
       id,
       competition_id: this.competition.id,
       submit: {},
+      captain: null,
       payout_hash,
       ephemeral_pubkey,
     };
@@ -346,6 +347,7 @@ class Entry {
         event_id: this.competition.id,
         ticket_id: this.ticket.id,
         expected_observations: expectedObservations,
+        ...(this.entry.captain ? { captain: this.entry.captain } : {}),
         encrypted_keymeld_private_key,
         keymeld_auth_pubkey,
         keymeld_registration_context,
@@ -417,6 +419,60 @@ function collectPicks(form) {
     picks[stationId][metric] = input.value;
   }
   return picks;
+}
+
+// The starred 2× Captain pick (`{ target, metric }`), if set on a picked row.
+function collectCaptain(form) {
+  const active = form?.querySelector?.('.captain-toggle[aria-pressed="true"]');
+  if (!active) return null;
+  const target = active.dataset.captainTarget;
+  const metric = active.dataset.captainMetric;
+  if (!target || !metric) return null;
+  const picks = collectPicks(form);
+  if (!picks[target]?.[metric]) return null;
+  return { target, metric };
+}
+
+function isShowdownForm(form) {
+  return form?.dataset?.scoringRules === "showdown";
+}
+
+function toggleCaptain(button) {
+  const form = button.closest("form");
+  if (!form) return;
+  const target = button.dataset.captainTarget;
+  const metric = button.dataset.captainMetric;
+  const wasActive = button.getAttribute("aria-pressed") === "true";
+  for (const other of form.querySelectorAll(".captain-toggle")) {
+    other.setAttribute("aria-pressed", "false");
+    other.classList.remove("is-captain");
+  }
+  if (!wasActive) {
+    // Only allow starring a row that already has a pick; otherwise nudge the user to pick it first.
+    const picks = collectPicks(form);
+    if (!picks[target]?.[metric]) {
+      const row = button.closest(".pick-row");
+      const firstRadio = row?.querySelector?.(`${PICK}:not(:disabled)`);
+      firstRadio?.focus();
+      const counter = document.getElementById("picksLeft");
+      if (counter) counter.textContent = "Pick Under, In range or Over on that row first, then star it as your 2× Captain.";
+      return;
+    }
+    button.setAttribute("aria-pressed", "true");
+    button.classList.add("is-captain");
+  }
+  showPicksLeft(form);
+}
+
+// Clear a Captain star if its row was unpicked.
+function syncCaptainToPicks(form) {
+  const active = form?.querySelector?.('.captain-toggle[aria-pressed="true"]');
+  if (!active) return;
+  const picks = collectPicks(form);
+  if (!picks[active.dataset.captainTarget]?.[active.dataset.captainMetric]) {
+    active.setAttribute("aria-pressed", "false");
+    active.classList.remove("is-captain");
+  }
 }
 
 // Pay while signed out: log in first. The wallet starts loading now, not
@@ -597,19 +653,29 @@ function picksLeft(made, need, rows) {
 function showPicksLeft(form) {
   const counter = document.getElementById("picksLeft");
   if (!counter || !form) return;
+  syncCaptainToPicks(form);
   const need = parseInt(form.dataset.maxValues, 10) || 1;
   const rows = parseInt(form.dataset.pickRows, 10) || need;
   const made = Object.values(collectPicks(form)).reduce((n, station) => n + Object.keys(station).length, 0);
-  counter.textContent = picksLeft(made, need, rows);
-  // Pay looks unavailable until the picks are exactly right; a click still says what's missing.
-  document.getElementById("submitEntry")?.setAttribute("aria-disabled", String(made !== need));
-  showEntryPanel(form, made, need);
+  const showdown = isShowdownForm(form);
+  const captain = showdown ? collectCaptain(form) : null;
+  let text = picksLeft(made, need, rows);
+  if (showdown && made === need) {
+    text = captain
+      ? `All ${need} ${need === 1 ? "pick" : "picks"} made · 2× Captain set.`
+      : `All ${need} ${need === 1 ? "pick" : "picks"} made — star one pick as your 2× Captain.`;
+  }
+  counter.textContent = text;
+  const ready = made === need && (!showdown || Boolean(captain));
+  // Pay looks unavailable until the picks (and Captain for Showdown) are set; a click still says what's missing.
+  document.getElementById("submitEntry")?.setAttribute("aria-disabled", String(!ready));
+  showEntryPanel(form, made, need, captain);
 }
 
 // The entry panel beside the picks: how many are made, a bar segment for each, and a line for
 // each pick, "Afton, WY High · In range 34.1–37.1°F". A button's label reads its target, which
 // for the middle pick needs its word.
-function showEntryPanel(form, made, need) {
+function showEntryPanel(form, made, need, captain = null) {
   const count = document.getElementById("pickCount");
   if (count) count.textContent = `${made} of ${need}`;
   document.querySelectorAll("#pickMeter i").forEach((segment, index) => {
@@ -619,13 +685,18 @@ function showEntryPanel(form, made, need) {
   if (!summary) return;
   const text = (root, selector) => root?.querySelector(selector)?.textContent.trim() ?? "";
   summary.replaceChildren(...[...form.querySelectorAll(`${PICK}:checked`)].map((input) => {
+    const separator = input.name.indexOf("_");
+    const stationId = input.name.slice(0, separator);
+    const metric = input.name.slice(separator + 1);
+    const isCaptain = Boolean(captain && captain.target === stationId && captain.metric === metric);
     const target = input.getAttribute("aria-label");
     const what = document.createElement("span");
-    what.textContent = `${text(input.closest(".station-picks"), ".station-city")} ${text(input.closest(".pick-row"), ".pick-label")}`;
+    what.textContent = `${isCaptain ? "★ 2× " : ""}${text(input.closest(".station-picks"), ".station-city")} ${text(input.closest(".pick-row"), ".pick-label")}`;
     const pick = document.createElement("b");
     pick.className = `is-${input.value}`;
     pick.textContent = input.value === "par" ? `${text(input.closest(".pick-option"), ".pick-choice")} ${target}` : target;
     const line = document.createElement("li");
+    if (isCaptain) line.className = "is-captain";
     line.append(what, pick);
     return line;
   }));
@@ -769,6 +840,15 @@ async function submitEntry() {
     errorMsg.classList.remove("hidden");
     return;
   }
+  const captain = isShowdownForm(form) ? collectCaptain(form) : null;
+  if (isShowdownForm(form) && !captain) {
+    window.fdcMark?.("picks_incomplete");
+    errorMsg.textContent = "Star one of your picks as your 2× Captain before paying.";
+    errorMsg.classList.remove("hidden");
+    const firstPickedRow = form.querySelector?.(`${PICK}:checked`)?.closest?.(".pick-row");
+    firstPickedRow?.querySelector?.(".captain-toggle")?.focus();
+    return;
+  }
 
   if (!isLoggedIn() || !session.nostrClient || !session.dlcWallet) {
     window.fdcMark?.("entry_auth_gate");
@@ -795,6 +875,7 @@ async function submitEntry() {
   const pending = pendingEntry;
   if (pending?.awaitingPayment) {
     pending.entry.submit = picks;
+    pending.entry.captain = captain;
     setBusy(submitBtn, true);
     pending.reopenPayment();
     return;
@@ -817,12 +898,13 @@ async function submitEntry() {
     if (currentEntry) {
       // Paid, but the entry didn't go through: enter it again, never pay again.
       currentEntry.entry.submit = picks;
+      currentEntry.entry.captain = captain;
     } else if (paid) {
       // Paid before the page reloaded, never entered: enter it, never pay again.
-      currentEntry = paidEntry(form, picks, paid);
+      currentEntry = paidEntry(form, picks, paid, captain);
       pendingEntry = currentEntry;
     } else {
-      currentEntry = await newEntry(form, picks, takeUnpaidTicket(competitionId));
+      currentEntry = await newEntry(form, picks, takeUnpaidTicket(competitionId), captain);
       pendingEntry = currentEntry;
     }
     try {
@@ -830,7 +912,7 @@ async function submitEntry() {
     } catch (refused) {
       const retry = await retryAfter(refused, currentEntry);
       if (!retry) throw refused;
-      currentEntry = await newEntry(form, picks, retry.unpaid);
+      currentEntry = await newEntry(form, picks, retry.unpaid, captain);
       pendingEntry = currentEntry;
       await enter(currentEntry, payButton);
     }
@@ -949,7 +1031,7 @@ function paidTicket(competitionId) {
 
 // The entry for `paid`, the player's paid ticket, with `picks`. The wallet derives the entry key
 // from the entry id; a key other than the one the ticket was paid with is another wallet's.
-function paidEntry(form, picks, paid) {
+function paidEntry(form, picks, paid, captain = null) {
   const { ephemeral_pubkey, payout_hash } = session.dlcWallet.entryRegistration(paid.entry_id);
   if (paid.ephemeral_pubkey && ephemeral_pubkey !== paid.ephemeral_pubkey) {
     throw new Error("This entry was paid for from another account; log in with that account to finish it");
@@ -958,7 +1040,7 @@ function paidEntry(form, picks, paid) {
   const entry = new Entry(body.dataset.apiBase || "", body.dataset.oracleBase || "", {
     id: form.dataset.competitionId,
   });
-  entry.entry = { id: paid.entry_id, competition_id: entry.competition.id, submit: picks, payout_hash, ephemeral_pubkey };
+  entry.entry = { id: paid.entry_id, competition_id: entry.competition.id, submit: picks, captain, payout_hash, ephemeral_pubkey };
   entry.ticket = { id: paid.ticket_id };
   entry.paid = true;
   entry.preparedRegistration = null;
@@ -979,7 +1061,7 @@ function labelPay() {
 
 // A new entry for `picks`, checked against the terms the form showed, with its payout address.
 // `unpaid` is an unpaid ticket of the player's to pay instead of starting a new entry.
-async function newEntry(form, picks, unpaid = null) {
+async function newEntry(form, picks, unpaid = null, captain = null) {
   const payoutTerms = await loadEntryTerms(form);
   // Automatic payouts go to the account's address; without one, or for a
   // legacy competition, the winner submits an invoice instead.
@@ -1016,6 +1098,7 @@ async function newEntry(form, picks, unpaid = null) {
     release_entry_key_after_payment: true,
   };
   currentEntry.entry.submit = picks;
+  currentEntry.entry.captain = captain;
   return currentEntry;
 }
 
@@ -1215,6 +1298,8 @@ function setupEntryForm() {
     if (view) showSatelliteView(view);
     const about = event.target.closest?.(".satellite-about-toggle");
     if (about) toggleSatelliteAbout(about);
+    const captainBtn = event.target.closest?.(".captain-toggle");
+    if (captainBtn) toggleCaptain(captainBtn);
     if (event.target instanceof HTMLInputElement && event.target.matches(PICK)) {
       togglePick(event.target);
       hidePicksMessage();

@@ -909,6 +909,7 @@ fn stats_preview(out: &std::path::Path) -> anyhow::Result<()> {
             actual_par: 41,
             actual_under: 34,
         },
+        showdown_picks: SideCounts::default(),
         lines_picks: SideCounts {
             over: 172,
             par: 132,

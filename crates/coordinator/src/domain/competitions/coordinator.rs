@@ -3657,7 +3657,7 @@ impl Coordinator {
     ) -> Result<Competition, Error> {
         self.require_new_money_allowed()?;
         self.require_winning_places_allowed(create_event.number_of_places_win)?;
-        // New competitions score against the oracle's lines unless they ask for fixed rules.
+        // New competitions score against the oracle's lines unless they ask for showdown or fixed rules.
         create_event
             .scoring_rules
             .get_or_insert(crate::infra::oracle::ScoringRules::Lines);
@@ -6040,6 +6040,37 @@ async fn validate_entry(entry: AddEventEntry, competition: Competition) -> Resul
             entry.id
         )));
     }
+    match competition.event_submission.scoring_rules() {
+        crate::infra::oracle::ScoringRules::Showdown => {
+            let Some(captain) = &entry.captain else {
+                return Err(Error::BadRequest(
+                    "Star one of your picks as your 2× Captain".into(),
+                ));
+            };
+            let matches_pick = entry.expected_observations.iter().any(|choice| {
+                choice.stations == captain.target
+                    && match captain.metric.as_str() {
+                        "temp_high" => choice.temp_high.is_some(),
+                        "temp_low" => choice.temp_low.is_some(),
+                        "wind_speed" => choice.wind_speed.is_some(),
+                        _ => false,
+                    }
+            });
+            if !matches_pick {
+                return Err(Error::BadRequest(format!(
+                    "Captain pick {}/{} must be one of your selected picks",
+                    captain.target, captain.metric
+                )));
+            }
+        }
+        crate::infra::oracle::ScoringRules::Lines | crate::infra::oracle::ScoringRules::Fixed => {
+            if entry.captain.is_some() {
+                return Err(Error::BadRequest(
+                    "Captain picks are only supported for Showdown competitions".into(),
+                ));
+            }
+        }
+    }
     Ok(())
 }
 
@@ -6090,6 +6121,7 @@ mod oracle_payout_order_tests {
                     ephemeral_pubkey: hex::encode(players[player].pubkey.serialize()),
                     payout_hash: hex::encode(players[player].payout_hash),
                     expected_observations: vec![],
+                    captain: None,
                     encrypted_keymeld_private_key: None,
                     keymeld_auth_pubkey: None,
                     keymeld_registration_context: None,
@@ -6426,6 +6458,7 @@ mod tests {
             ephemeral_pubkey: hex::encode(key.serialize()).to_uppercase(),
             payout_hash: format!("0x{}", hex::encode([0xab; 32]).to_uppercase()),
             expected_observations: vec![],
+            captain: None,
             encrypted_keymeld_private_key: None,
             keymeld_auth_pubkey: None,
             keymeld_registration_context: None,
@@ -6649,10 +6682,33 @@ mod required_pick_tests {
             id: Uuid::now_v7(),
             event_id: event.id,
             expected_observations: vec![choice("KORD"), choice("KJFK")],
+            captain: None,
         };
         assert!(validate_entry(entry.clone(), Competition::new(&event))
             .await
             .is_ok());
+        // Showdown requires a Captain matching one of the entry's picks.
+        let mut showdown_event = event.clone();
+        showdown_event.scoring_rules = Some(crate::infra::oracle::ScoringRules::Showdown);
+        assert!(
+            validate_entry(entry.clone(), Competition::new(&showdown_event))
+                .await
+                .is_err()
+        );
+        let mut showdown_entry = entry.clone();
+        showdown_entry.captain = Some(crate::infra::oracle::CaptainPick {
+            target: "KORD".into(),
+            metric: "temp_high".into(),
+        });
+        assert!(
+            validate_entry(showdown_entry.clone(), Competition::new(&showdown_event))
+                .await
+                .is_ok()
+        );
+        // Captain is rejected on non-Showdown competitions.
+        assert!(validate_entry(showdown_entry, Competition::new(&event))
+            .await
+            .is_err());
         entry.expected_observations[1].wind_speed = None;
         assert!(validate_entry(entry.clone(), Competition::new(&event))
             .await

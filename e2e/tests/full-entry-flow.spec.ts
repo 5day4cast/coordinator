@@ -46,6 +46,11 @@ async function chooseRequiredPicks(page: Page): Promise<void> {
     await categories.nth(i).locator(".pick-option").first().click();
   }
   await expect(form.locator("input[type=radio]:checked")).toHaveCount(required);
+  if ((await form.getAttribute("data-requires-captain")) === "true") {
+    const captain = form.locator(".captain-toggle").first();
+    await captain.click();
+    await expect(captain).toHaveAttribute("aria-pressed", "true");
+  }
 }
 
 async function expectPaymentHelp(page: Page, messages: string[]): Promise<void> {

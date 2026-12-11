@@ -405,12 +405,28 @@ pub async fn admin_create_competition_handler(
             Err(error) => return Html(competition_error(&error.to_string()).into_string()),
         };
 
+    let scoring_rules = match form
+        .scoring_rules
+        .as_deref()
+        .filter(|text| !text.is_empty())
+    {
+        None => crate::infra::oracle::ScoringRules::Lines,
+        Some(text) => match crate::infra::oracle::ScoringRules::parse(text) {
+            Some(rules) => rules,
+            None => {
+                return Html(
+                    competition_error("Scoring must be showdown, lines, or fixed").into_string(),
+                )
+            }
+        },
+    };
+
     if form
         .queued
         .as_deref()
         .is_some_and(|queued| !queued.is_empty() && queued != "false")
     {
-        // Pools score lines; pools of ten or more pay the places asked for, smaller ones one.
+        // Pools score showdown (or lines); pools of ten or more pay the places asked for, smaller ones one.
         let request = crate::domain::CreateQueuedCompetition {
             id: form.id,
             signing_date,
@@ -430,6 +446,7 @@ pub async fn admin_create_competition_handler(
             max_entries: form.max_entries,
             max_entries_per_player,
             number_of_places_win: form.number_of_places_win,
+            scoring_rules: Some(scoring_rules),
         };
         return match state.coordinator.create_queued_competition(request).await {
             Ok(competition) => {
@@ -440,18 +457,6 @@ pub async fn admin_create_competition_handler(
             Err(e) => Html(competition_error(&e.to_string()).into_string()),
         };
     }
-
-    let scoring_rules = match form
-        .scoring_rules
-        .as_deref()
-        .filter(|text| !text.is_empty())
-    {
-        None => crate::infra::oracle::ScoringRules::Lines,
-        Some(text) => match crate::infra::oracle::ScoringRules::parse(text) {
-            Some(rules) => rules,
-            None => return Html(competition_error("Scoring must be lines or fixed").into_string()),
-        },
-    };
 
     // Calculate total pool
     let Some(total_competition_pool) = form.entry_fee.checked_mul(form.total_allowed_entries)

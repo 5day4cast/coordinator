@@ -46,6 +46,8 @@ pub struct PickSquare {
     pub mark: PickMark,
     /// Which pick it is, for its tip: `Topeka, KS High · Over 72.0°F`.
     pub pick: String,
+    /// True when this pick is the entry's 2× Captain under Showdown scoring.
+    pub captain: bool,
 }
 
 /// How a pick stands, as one square in its row.
@@ -442,7 +444,10 @@ pub fn leaderboard_scores(
                 div class="podium" {
                     @for (place, (row, (_, amount))) in board.rows.iter().zip(competition.prizes()).take(paid).enumerate() {
                         div class="podium-place" {
-                            span class="podium-rank" { (ordinal(place + 1)) " · " (row.score) " pts" }
+                            span class="podium-rank" {
+                                (ordinal(place + 1)) " · "
+                                (competition.scoring_rules.format_points(row.score.max(0) as u64)) " pts"
+                            }
                             span class="podium-amount" { (sats(amount)) }
                             span class="podium-player" { (row.player) }
                         }
@@ -452,7 +457,7 @@ pub fn leaderboard_scores(
             (conditions(board))
             @if !board.ownership.is_empty() { (ownership(&board.ownership)) }
             (scores_table(
-                leaderboard_rows(
+                leaderboard_rows_with_rules(
                     &board.rows,
                     ran(board.phase) && competition.has_ranked_prizes(),
                     paid,
@@ -461,6 +466,7 @@ pub fn leaderboard_scores(
                         board.phase,
                         board.rows.iter().any(|row| row.score > 0),
                     ),
+                    competition.scoring_rules,
                 ),
                 live,
             ))
@@ -860,6 +866,22 @@ pub fn leaderboard_rows(
     paid: usize,
     money: &[u64],
 ) -> Markup {
+    leaderboard_rows_with_rules(
+        rows,
+        scored,
+        paid,
+        money,
+        crate::infra::oracle::ScoringRules::Lines,
+    )
+}
+
+pub fn leaderboard_rows_with_rules(
+    rows: &[LeaderboardRow],
+    scored: bool,
+    paid: usize,
+    money: &[u64],
+    scoring_rules: crate::infra::oracle::ScoringRules,
+) -> Markup {
     // Until someone scores, everyone would share first place: no ranks yet.
     let ranked = scored && rows.iter().any(|row| row.score != 0);
     let columns = if rows.iter().any(|row| row.max.is_some()) {
@@ -874,7 +896,7 @@ pub fn leaderboard_rows(
     let tied = line.is_some_and(|line| rows[line - 1].score == rows[line].score);
     html! {
         @for (position, row) in rows.iter().enumerate() {
-            (leaderboard_row(row, scored, ranked, avatars, position < paid, line.and_then(|_| money.get(position).copied())))
+            (leaderboard_row(row, scored, ranked, avatars, position < paid, line.and_then(|_| money.get(position).copied()), scoring_rules))
             @if line == Some(position + 1) {
                 tr class="money-line" aria-hidden="true" {
                     td colspan=(columns) {
@@ -906,6 +928,7 @@ fn leaderboard_row(
     avatars: bool,
     paid: bool,
     money: Option<u64>,
+    scoring_rules: crate::infra::oracle::ScoringRules,
 ) -> Markup {
     html! {
         tr class=(if money.is_some() { "is-clickable is-in-the-money" } else { "is-clickable" }) data-owner=(row.owner)
@@ -935,17 +958,28 @@ fn leaderboard_row(
                          aria-label=(pick_summary(&row.picks)) {
                         // Focusable without a tab stop each, so a tap shows the tip.
                         @for square in &row.picks {
-                            i class=(square.mark.class()) tabindex="-1"
-                              data-tip=(format!("{} · {}", square.pick, square.mark.label())) {}
+                            @let tip = if square.captain {
+                                format!("★ 2× {} · {}", square.pick, square.mark.label())
+                            } else {
+                                format!("{} · {}", square.pick, square.mark.label())
+                            };
+                            i class={ (square.mark.class()) @if square.captain { " is-captain" } } tabindex="-1"
+                              data-tip=(tip) {}
                         }
                     }
                 }
             }
             td data-label="Points" class="has-text-right points-cell" {
-                @if scored { (row.score) " pts" } @else { "not scored" }
+                @if scored {
+                    (scoring_rules.format_points(row.score.max(0) as u64)) " pts"
+                } @else {
+                    "not scored"
+                }
             }
             @if let Some(max) = row.max {
-                td data-label="Max" class="has-text-right max-column" { (max) }
+                td data-label="Max" class="has-text-right max-column" {
+                    (scoring_rules.format_points(max.max(0) as u64))
+                }
             }
             td class="has-text-right" {
                 button type="button" class="button is-small is-text picks-button" { "Picks" }
@@ -1355,6 +1389,7 @@ mod tests {
         entry.picks = vec![PickSquare {
             mark: PickMark::LeaningRight,
             pick: "Topeka, KS High · Over 72.0°F".into(),
+            captain: false,
         }];
         let html = leaderboard_rows(&[entry], true, 0, &[]).into_string();
         assert!(

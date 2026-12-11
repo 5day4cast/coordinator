@@ -328,8 +328,11 @@ pub fn stats_page(report: &StatsReport) -> Markup {
                         }
                     }
                 }
-                @if report.rules == RulesFilter::All && (report.lines_picks.total() > 0 || report.fixed_picks.total() > 0) {
+                @if report.rules == RulesFilter::All && (report.showdown_picks.total() > 0 || report.lines_picks.total() > 0 || report.fixed_picks.total() > 0) {
                     div.split-grid {
+                        @if report.showdown_picks.total() > 0 {
+                            (side_counts_card("Showdown scoring", &report.showdown_picks))
+                        }
                         (side_counts_card("Lines scoring", &report.lines_picks))
                         (side_counts_card("Fixed scoring", &report.fixed_picks))
                     }
@@ -553,6 +556,7 @@ mod tests {
                 actual_par: 10,
                 actual_under: 8,
             },
+            showdown_picks: SideCounts::default(),
             lines_picks: SideCounts::default(),
             fixed_picks: SideCounts::default(),
             by_metric: vec![MetricBreakdown {

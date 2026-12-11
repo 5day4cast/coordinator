@@ -478,6 +478,7 @@ mod tests {
                     temp_low: None,
                     wind_speed: None,
                 }],
+                captain: None,
             })
             .unwrap();
             let competition_id = event.id.to_string();
@@ -1059,6 +1060,7 @@ mod tests {
                     payout_hash: hex::encode([1; 32]),
                     event_id: open.id,
                     expected_observations: vec![],
+                    captain: None,
                     encrypted_keymeld_private_key: None,
                     keymeld_auth_pubkey: None,
                     keymeld_registration_context: None,

@@ -121,7 +121,7 @@ impl CompetitionWeather {
     pub fn rule(&self, rules: ScoringRules, station: &str, metric: Metric) -> Option<Rule> {
         match rules {
             ScoringRules::Fixed => Some(Rule::Fixed),
-            ScoringRules::Lines => self
+            ScoringRules::Lines | ScoringRules::Showdown => self
                 .event
                 .line(station, metric.id())
                 .map(|line| Rule::Line {
@@ -214,6 +214,10 @@ pub struct PickProgress {
     pub station_id: String,
     pub metric: Metric,
     pub pick: ValueOptions,
+    /// True when this pick is the entry's 2× Captain under Showdown rules.
+    pub captain: bool,
+    /// Scoring rules used to interpret `points` (Showdown uses integer tenths).
+    pub rules: ScoringRules,
     /// What the pick is scored against; `None` until the oracle gives a lines event's band.
     pub rule: Option<Rule>,
     /// What the oracle compares with; fixed once the window opens.
@@ -231,12 +235,14 @@ pub struct PickProgress {
 
 impl PickProgress {
     /// The most the pick can finish with. Settled picks count what they scored; the rest what a
-    /// right pick scores.
+    /// right pick can score at its ceiling. Under Showdown a `LockedIn` pick can still gain
+    /// margin bonus up to the +5.0 cap, so its ceiling stays `best_points_for`.
     pub fn max_points(&self) -> u64 {
         match self.state {
-            PickState::LockedIn | PickState::Final => self.points,
+            PickState::Final => self.points,
+            PickState::LockedIn if self.rules != ScoringRules::Showdown => self.points,
             PickState::Out => 0,
-            _ => progress::best_points(&self.pick, self.rule),
+            _ => progress::best_points_for(self.rules, &self.pick, self.rule, self.captain),
         }
     }
 }
@@ -784,6 +790,7 @@ fn entry_picks(
     end: OffsetDateTime,
     hours_total: f64,
 ) -> Vec<PickProgress> {
+    let captain_ref = entry.entry_submission.captain.as_ref();
     entry
         .entry_submission
         .expected_observations
@@ -797,10 +804,13 @@ fn entry_picks(
             .into_iter()
             .filter_map(|(metric, pick)| Some((metric, pick.as_ref()?)))
             .map(|(metric, pick)| {
+                let captain = captain_ref
+                    .is_some_and(|cap| cap.target == choice.stations && cap.metric == metric.id());
                 pick_progress(
                     &choice.stations,
                     metric,
                     pick,
+                    captain,
                     rules,
                     weather,
                     window,
@@ -819,6 +829,7 @@ fn pick_progress(
     station: &str,
     metric: Metric,
     pick: &ValueOptions,
+    captain: bool,
     rules: ScoringRules,
     weather: Option<&CompetitionWeather>,
     window: Window,
@@ -830,9 +841,11 @@ fn pick_progress(
     let observed = weather.and_then(|weather| weather.observed(station, metric));
     let rule = match rules {
         ScoringRules::Fixed => Some(Rule::Fixed),
-        ScoringRules::Lines => weather.and_then(|weather| weather.rule(rules, station, metric)),
+        ScoringRules::Lines | ScoringRules::Showdown => {
+            weather.and_then(|weather| weather.rule(rules, station, metric))
+        }
     };
-    let points = progress::points(pick, metric, rule, forecast, observed);
+    let points = progress::scored_points(rules, pick, metric, rule, forecast, observed, captain);
     let state = match window {
         Window::Scored => PickState::Final,
         Window::Closed => PickState::AwaitingResult,
@@ -850,6 +863,8 @@ fn pick_progress(
         station_id: station.to_owned(),
         metric,
         pick: pick.clone(),
+        captain,
+        rules,
         rule,
         forecast,
         observed,

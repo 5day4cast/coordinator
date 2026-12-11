@@ -169,6 +169,10 @@ fn content(
     viewer: Viewer,
 ) -> Markup {
     let any_observed = picks.iter().any(|view| view.pick.observed.is_some());
+    let rules = picks
+        .first()
+        .map(|view| view.pick.rules)
+        .unwrap_or_default();
     let total: u64 = picks.iter().map(|view| view.pick.points).sum();
     let max: u64 = picks.iter().map(|view| view.pick.max_points()).sum();
     let mut stations: Vec<&str> = Vec::new();
@@ -187,9 +191,9 @@ fn content(
             }
             @if any_observed {
                 div class="entry-detail-score" {
-                    (total) " pts"
+                    (rules.format_points(total)) " pts"
                     @match phase {
-                        Phase::Live => { span class="fact-note" { "so far · " (max) " max" } }
+                        Phase::Live => { span class="fact-note" { "so far · " (rules.format_points(max)) " max" } }
                         Phase::AwaitingResult => { span class="fact-note" { "pending" } }
                         Phase::Scored => { span class="fact-note" { "final" } }
                         _ => {}
@@ -310,11 +314,16 @@ fn pick_tile(pick: &PickProgress, phase: Phase) -> Markup {
     let tip = state_tip(pick.state)
         .filter(|_| mark != PickMark::Open && (unsettled(phase) || phase == Phase::Scored));
     html! {
-        div class={ "pick-tile " (mark.class()) } tabindex=[tip.map(|_| "0")] data-tip=[tip] {
+        div class={ "pick-tile " (mark.class()) @if pick.captain { " is-captain" } } tabindex=[tip.map(|_| "0")] data-tip=[tip] {
             p class="pick-tile-head" {
-                span { (pick.metric.label()) }
+                span {
+                    (pick.metric.label())
+                    @if pick.captain { " " span class="captain-badge" title="2× Captain pick" { "★ 2×" } }
+                }
                 @if mark != PickMark::Open {
-                    span class="pick-points" { @if pick.hit { "+" (pick.points) } @else { "0" } }
+                    span class="pick-points" {
+                        @if pick.hit { "+" (pick.rules.format_points(pick.points)) } @else { "0" }
+                    }
                 }
             }
             @if let Some(observed) = pick.observed { p class="pick-reading" { (bound(pick.metric, observed)) } }
@@ -349,6 +358,8 @@ mod tests {
             station_id: "KJFK".into(),
             metric,
             pick: choice,
+            captain: false,
+            rules: crate::infra::oracle::ScoringRules::Fixed,
             rule: Some(Rule::Fixed),
             forecast: Some(forecast),
             observed,

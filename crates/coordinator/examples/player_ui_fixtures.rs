@@ -163,6 +163,7 @@ fn main() -> Result<(), Box<dyn Error>> {
                     _ => PickMark::Open,
                 },
                 pick: pick.into(),
+                captain: false,
             })
             .collect(),
         max: Some([50, 50, 40, 30][index]),
@@ -576,6 +577,8 @@ fn pick(
         station_id: station.into(),
         metric,
         pick: choice,
+        captain: false,
+        rules: ScoringRules::Lines,
         rule: Some(line(lower, upper)),
         forecast: Some(forecast),
         observed,
