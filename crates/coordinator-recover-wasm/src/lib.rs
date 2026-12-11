@@ -169,6 +169,18 @@ enum Request {
         address: String,
         fee_rate_sat_vb: f64,
     },
+    /// Build a NIP-65 kind `10002` filter for the active session's (or given) public key.
+    Nip65Filter {
+        #[serde(default)]
+        pubkey: Option<String>,
+    },
+    /// Verify and extract `wss://` relays from NIP-65 kind `10002` events for the active session's
+    /// (or given) public key.
+    ParseNip65 {
+        #[serde(default)]
+        pubkey: Option<String>,
+        events: Vec<Value>,
+    },
 }
 
 /// Stateful wrapper around one optional [`Session`].
@@ -218,6 +230,7 @@ impl Core {
                 Ok(json!({
                     "coordinator_pubkey": built_in.coordinator(network).map(|k| k.to_hex()),
                     "relays": built_in.relays,
+                    "index_relays": coordinator_recover::nip65::DEFAULT_INDEX_RELAYS,
                 }))
             }
             Request::Init { mut nsec, network } => {
@@ -827,6 +840,27 @@ impl Core {
                     obj.insert("escrow_outpoint".into(), json!(escrow.outpoint.to_string()));
                 }
                 Ok(item)
+            }
+            Request::Nip65Filter { pubkey } => {
+                let author = match pubkey.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                    Some(raw) => coordinator_recover::spec::parse_pubkey(raw, "user pubkey")
+                        .map_err(|e| e.to_string())?,
+                    None => self.session()?.pubkey(),
+                };
+                Ok(json!({
+                    "filter": coordinator_recover::nip65::relay_list_filter(&author),
+                    "index_relays": coordinator_recover::nip65::DEFAULT_INDEX_RELAYS,
+                }))
+            }
+            Request::ParseNip65 { pubkey, events } => {
+                let author = match pubkey.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                    Some(raw) => coordinator_recover::spec::parse_pubkey(raw, "user pubkey")
+                        .map_err(|e| e.to_string())?,
+                    None => self.session()?.pubkey(),
+                };
+                let parsed_events = parse_events(events);
+                let result = coordinator_recover::nip65::extract_relays(&parsed_events, &author);
+                serde_json::to_value(result).map_err(|e| e.to_string())
             }
         }
     }

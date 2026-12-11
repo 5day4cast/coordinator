@@ -126,14 +126,14 @@ const network = (() => {
     return new WebSocket(url);
   }
 
-  function relayQuery(url, filters, purpose) {
+  function relayQueryDetailed(url, filters, purpose, timeoutMs = 15000) {
     const done = logEntry("WSS", url, purpose);
     return new Promise((resolve) => {
       const events = [];
       const subId = `recover-${Math.random().toString(36).slice(2, 10)}`;
       let socket = null;
       let settled = false;
-      const finish = (note) => {
+      const finish = (note, error = null) => {
         if (settled) return;
         settled = true;
         clearTimeout(timer);
@@ -143,13 +143,17 @@ const network = (() => {
         } catch (_) {
           // Ignore close errors.
         }
-        resolve(events);
+        resolve({ relay: url, events, events_found: events.length, error });
       };
-      const timer = setTimeout(() => finish(`${events.length} events (timeout)`), 15000);
+      const timer = setTimeout(
+        () => finish(`${events.length} events (timeout)`, "timed out"),
+        timeoutMs,
+      );
       try {
         socket = openSocket(url);
       } catch (err) {
-        finish(`error: ${err && err.message ? err.message : String(err)}`);
+        const msg = err && err.message ? err.message : String(err);
+        finish(`error: ${msg}`, msg);
         return;
       }
       socket.onopen = () => {
@@ -164,13 +168,22 @@ const network = (() => {
         }
         if (!Array.isArray(parsed) || parsed[1] !== subId) return;
         if (parsed[0] === "EVENT" && parsed[2]) events.push(parsed[2]);
-        if (parsed[0] === "EOSE" || parsed[0] === "CLOSED") {
+        if (parsed[0] === "EOSE") {
           finish(`${events.length} events`);
         }
+        if (parsed[0] === "CLOSED") {
+          const reason = typeof parsed[2] === "string" && parsed[2] ? parsed[2] : "closed subscription";
+          finish(`${events.length} events (${reason})`, events.length === 0 ? reason : null);
+        }
       };
-      socket.onerror = () => finish("connection error");
+      socket.onerror = () => finish("connection error", "connection error");
       socket.onclose = () => finish(`${events.length} events`);
     });
+  }
+
+  async function relayQuery(url, filters, purpose, timeoutMs = 15000) {
+    const res = await relayQueryDetailed(url, filters, purpose, timeoutMs);
+    return res.events;
   }
 
   function relayPublish(url, events, purpose) {
@@ -254,7 +267,7 @@ const network = (() => {
     });
   }
 
-  return { http, relayQuery, relayPublish };
+  return { http, relayQuery, relayQueryDetailed, relayPublish };
 })();
 
 function decodeBase64(b64) {
@@ -409,11 +422,79 @@ async function settleChainQueries(wasm, esplora, runStep) {
   throw new Error("Chain lookups did not settle after 8 rounds");
 }
 
-async function queryRelays(relays, filters, purpose) {
-  const lists = await Promise.all(
-    relays.map((url) => network.relayQuery(url, filters, purpose)),
+function normalizeRelayUrl(raw) {
+  return String(raw || "").trim().replace(/\/+$/, "");
+}
+
+function mergeRelaysInOrder(groups) {
+  const seen = new Set();
+  const ordered = [];
+  for (const [source, list] of groups) {
+    for (const raw of list || []) {
+      const url = normalizeRelayUrl(raw);
+      if (!url || seen.has(url)) continue;
+      seen.add(url);
+      ordered.push({ url, source });
+    }
+  }
+  return ordered;
+}
+
+async function queryRelaysDetailed(relays, filters, purpose, timeoutMs = 15000) {
+  const results = await Promise.all(
+    relays.map((url) => network.relayQueryDetailed(url, filters, purpose, timeoutMs)),
   );
-  return lists.flat();
+  const seenIds = new Set();
+  const events = [];
+  for (const res of results) {
+    for (const ev of res.events) {
+      const dedupeKey = ev && ev.id ? `${ev.id}:${ev.sig || ""}` : "";
+      if (dedupeKey && seenIds.has(dedupeKey)) continue;
+      if (dedupeKey) seenIds.add(dedupeKey);
+      events.push(ev);
+    }
+  }
+  return { events, reports: results };
+}
+
+function renderRelayTrialReport(trials, nip65Summary) {
+  const section = byId("recover-relay-report-section");
+  const host = byId("recover-relay-report");
+  if (!section || !host) return;
+  host.replaceChildren();
+  if (trials.length === 0 && !nip65Summary) {
+    section.hidden = true;
+    return;
+  }
+  section.hidden = false;
+  if (nip65Summary) {
+    const summaryEl = document.createElement("p");
+    summaryEl.className = "hint";
+    summaryEl.textContent = nip65Summary;
+    host.append(summaryEl);
+  }
+  const list = document.createElement("ul");
+  list.className = "relay-trial-list";
+  for (const item of trials) {
+    const li = document.createElement("li");
+    li.dataset.relay = item.url;
+    li.dataset.source = item.source;
+    const statusParts = [];
+    if (item.events > 0 || item.errors.length === 0) {
+      statusParts.push(`${item.events} event${item.events === 1 ? "" : "s"}`);
+    }
+    if (item.errors.length > 0) {
+      statusParts.push(`error: ${item.errors.join("; ")}`);
+    }
+    li.textContent = `${item.url} (${item.source}): ${statusParts.join(", ")}`;
+    list.append(li);
+  }
+  host.append(list);
+}
+
+async function queryRelays(relays, filters, purpose) {
+  const { events } = await queryRelaysDetailed(relays, filters, purpose);
+  return events;
 }
 
 function describeActionNow(action) {
@@ -2104,6 +2185,7 @@ async function runRecovery(auth) {
   entriesEl.replaceChildren();
   warningsEl.replaceChildren();
   entriesSection.hidden = true;
+  renderRelayTrialReport([], null);
 
   try {
     setStatus("Loading recovery WASM module…");
@@ -2155,7 +2237,7 @@ async function runRecovery(auth) {
     const extraRelays = parseLines(byId("recover-relays").value);
     const oracleBase = (byId("recover-oracle").value.trim() || document.body.dataset.oracle || "").replace(/\/+$/, "");
 
-    let relays = [];
+    let kitRelays = [];
     const builtInFor = (net) => wasm.call({ op: "defaults", network: net });
     let builtIn = builtInFor(activeNetwork);
 
@@ -2164,7 +2246,7 @@ async function runRecovery(auth) {
     }
     if (kitText) {
       const kitRes = wasm.call({ op: "add_kit", kit: kitText });
-      relays = relays.concat(kitRes.relays || []);
+      kitRelays = kitRelays.concat(kitRes.relays || []);
     }
     if (!coordinatorOverride && !kitText) {
       if (builtIn.coordinator_pubkey) {
@@ -2181,12 +2263,70 @@ async function runRecovery(auth) {
       }
     }
 
-    relays = [...new Set([...(builtIn.relays || []), ...relays, ...extraRelays])];
+    // FCAST-23 discovery order:
+    // 1. built-in relays, 2. relays in the recovery file, 3. player's NIP-65 list (kind 10002)
+    // read from index relays, 4. relays the player typed.
+    let nip65Relays = [];
+    let nip65Summary = null;
+    try {
+      const nip65Req = wasm.call({ op: "nip65_filter" });
+      const indexRelays = Array.isArray(nip65Req.index_relays) ? nip65Req.index_relays : [];
+      if (indexRelays.length > 0 && nip65Req.filter) {
+        setStatus(`Checking ${indexRelays.length} index relay(s) for your NIP-65 relay list…`);
+        const { events: nip65Events } = await queryRelaysDetailed(
+          indexRelays,
+          [nip65Req.filter],
+          "Read player NIP-65 relay list (kind 10002)",
+          6000,
+        );
+        const parsedNip65 = wasm.call({ op: "parse_nip65", events: nip65Events });
+        if (parsedNip65 && parsedNip65.found_list) {
+          nip65Relays = Array.isArray(parsedNip65.relays) ? parsedNip65.relays : [];
+          nip65Summary =
+            nip65Relays.length > 0
+              ? `NIP-65 relay list found (${nip65Relays.length} relay${nip65Relays.length === 1 ? "" : "s"}): ${nip65Relays.join(", ")}`
+              : "NIP-65 relay list found with no wss:// relays.";
+        } else {
+          nip65Summary = `Checked ${indexRelays.length} index relay(s) for a NIP-65 relay list (none found).`;
+        }
+      }
+    } catch (_) {
+      // Index relay discovery is best-effort; continue with remaining relay sources.
+    }
+
+    const discoveredRelays = mergeRelaysInOrder([
+      ["built-in", builtIn.relays || []],
+      ["recovery file", kitRelays],
+      ["NIP-65", nip65Relays],
+      ["typed", extraRelays],
+    ]);
+    const relays = discoveredRelays.map((r) => r.url);
+    const trialMap = new Map(
+      discoveredRelays.map((r) => [r.url, { url: r.url, source: r.source, events: 0, errors: [] }]),
+    );
+    const recordRelayReports = (reports) => {
+      for (const rep of reports) {
+        const key = normalizeRelayUrl(rep.relay);
+        const entry = trialMap.get(key);
+        if (!entry) continue;
+        entry.events += rep.events_found || 0;
+        if (rep.error && !entry.errors.includes(rep.error)) {
+          entry.errors.push(rep.error);
+        }
+      }
+      renderRelayTrialReport([...trialMap.values()], nip65Summary);
+    };
+    renderRelayTrialReport([...trialMap.values()], nip65Summary);
 
     if (relays.length > 0) {
       setStatus(`Reading your records from ${relays.length} relay(s)…`);
       const playerFilter = wasm.call({ op: "player_filter" });
-      const playerEvents = await queryRelays(relays, [playerFilter], "Read player recovery records");
+      const { events: playerEvents, reports: playerReports } = await queryRelaysDetailed(
+        relays,
+        [playerFilter],
+        "Read player recovery records",
+      );
+      recordRelayReports(playerReports);
       wasm.call({ op: "add_events", events: playerEvents });
     }
 
@@ -2205,11 +2345,12 @@ async function runRecovery(auth) {
     let loaded = wasm.call({ op: "load" });
     if (loaded.competition_filter && relays.length > 0) {
       setStatus("Downloading competition contracts from relays…");
-      const compEvents = await queryRelays(
+      const { events: compEvents, reports: compReports } = await queryRelaysDetailed(
         relays,
         [loaded.competition_filter],
         "Read competition contracts",
       );
+      recordRelayReports(compReports);
       wasm.call({ op: "add_events", events: compEvents });
       loaded = wasm.call({ op: "load" });
     }
