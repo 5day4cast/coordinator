@@ -1188,6 +1188,12 @@ html.site #ticketPaymentModal .progress:indeterminate {
   .station-source {
     margin-left: 0;
   }
+
+  /* Centred over the picks, past the 48 px tube. */
+  .entry-form .captain-toggle {
+    justify-self: center;
+    margin-left: 48px;
+  }
 }
 
 .captain-toggle {
