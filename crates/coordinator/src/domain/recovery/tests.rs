@@ -1073,26 +1073,53 @@ async fn a_recovery_file_holds_only_its_players_records() {
         .kit(&alice.public_key(), Some("alice blob"), &rows, 20)
         .unwrap();
     assert_eq!(kit.kit_type, "coordinator-recovery-kit");
+    assert_eq!(kit.v, 2);
     assert_eq!(kit.user_pubkey, alice.public_key().to_hex());
     assert_eq!(kit.coordinator_pubkey, recovery.public_key().to_hex());
     assert_eq!(kit.relays, vec!["wss://relay.example".to_string()]);
-    assert_eq!(kit.entries.len(), 1);
+    assert_eq!(kit.events.len(), 3);
+    for event in &kit.events {
+        event.verify().unwrap();
+        assert_eq!(event.pubkey, recovery.public_key());
+        assert_eq!(event.kind, RECOVERY_EVENT_KIND);
+    }
+    let event_by_d = |prefix: &str| {
+        kit.events
+            .iter()
+            .find(|ev| {
+                ev.tags.iter().any(|tag| {
+                    matches!(tag.as_slice(), [key, val, ..] if key == "d" && val.starts_with(prefix))
+                })
+            })
+            .cloned()
+            .expect("expected event by d tag")
+    };
+    let alice_blind = recovery.blind(&alice.public_key());
+    let wallet_ev = event_by_d(&format!("{alice_blind}:wallet"));
+    let entry_ev = event_by_d(&format!("{alice_blind}:entry:"));
+    let comp_ev = event_by_d(&format!("competition:{alice_competition}"));
+
     let record: EntryRecord = serde_json::from_str(
-        &nip44::decrypt(alice.secret_key(), &recovery.public_key(), &kit.entries[0]).unwrap(),
+        &nip44::decrypt(
+            alice.secret_key(),
+            &recovery.public_key(),
+            &entry_ev.content,
+        )
+        .unwrap(),
     )
     .unwrap();
     assert_eq!(record.user_pubkey, alice.public_key().to_hex());
     assert_eq!(record.competition_id, alice_competition);
-    assert!(nip44::decrypt(bob.secret_key(), &recovery.public_key(), &kit.entries[0]).is_err());
+    assert!(nip44::decrypt(bob.secret_key(), &recovery.public_key(), &entry_ev.content).is_err());
     assert_eq!(
-        kit.competitions,
-        vec![json!({ "v": 1, "type": "competition", "competition_id": alice_competition })]
+        serde_json::from_str::<serde_json::Value>(&comp_ev.content).unwrap(),
+        json!({ "v": 1, "type": "competition", "competition_id": alice_competition })
     );
     let wallet: WalletRecord = serde_json::from_str(
         &nip44::decrypt(
             alice.secret_key(),
             &recovery.public_key(),
-            kit.wallet.as_ref().unwrap(),
+            &wallet_ev.content,
         )
         .unwrap(),
     )
@@ -1101,6 +1128,21 @@ async fn a_recovery_file_holds_only_its_players_records() {
     let file = serde_json::to_string(&kit).unwrap();
     assert!(!file.contains(&bob_competition.to_string()));
     assert!(!file.contains(&bob.public_key().to_hex()));
+    // Recovery file v2 must never carry a sealed nsec or username.
+    let kit_json: serde_json::Value = serde_json::from_str(&file).unwrap();
+    let obj = kit_json.as_object().unwrap();
+    for forbidden in [
+        "username",
+        "encrypted_nsec",
+        "sealed_nsec",
+        "nsec",
+        "password",
+    ] {
+        assert!(
+            !obj.contains_key(forbidden),
+            "kit must not contain {forbidden}"
+        );
+    }
     assert_eq!(
         kit_file_name("npub1qqqqqqqqqqqqqqqqqqqqqqq"),
         "coordinator-recovery-npub1qqqqqqqqqqq.json"

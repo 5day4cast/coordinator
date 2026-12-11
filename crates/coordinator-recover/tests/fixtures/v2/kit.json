@@ -1,0 +1,193 @@
+{
+  "type": "coordinator-recovery-kit",
+  "v": 2,
+  "network": "signet",
+  "created_at": 1700000100,
+  "coordinator_pubkey": "a0434d9e47f3c86235477c7b1ae6ae5d3442d49b1943c2b752a68e2a47e247c7",
+  "user_pubkey": "774ae7f858a9411e5ef4246b70c65aac5649980be5c17891bbec17895da008cb",
+  "relays": [
+    "wss://5day4cast.com/relay"
+  ],
+  "events": [
+    {
+      "content": "AoT+zhek1q3HDwYpOihvFfDKT+kjBCENi66dfNwOqyvdwE6f8gT0B68klpAGZWvl1iSmPSPEHbrkyJglLMf4NQcsX+wg1Ry08dSVTeGiHIfm+8CnC3xXoID1TtdZxKqACmCljyAMjZnp1DwpdLf69iod7j2c4QayDxjdW2FoAiL2tdjcrAHLeb9kdHE12Z9HFdWPAr6aYmWT/5vH1yeNYRcw1EHhM972stipAe3ZaDigEi2je327XcuUvQwMgNCOiJGVjv87whdcjaef76x89kE1UFTTJ5NJvnGSLyzhCSC+UdxybRVbtRsQXXDPLH1HbdtglHuh5e0t0My67rMWSVv4FbRb6tp8SFISjUO/SU+ILGtj8UHs5rR0A1A64Vs5Ur7QPmZgtnUmhjEf852GTG1pmGclAyEx+geW4P/f6wuZZLHMu6I6OpL7vviBPxeB7ZX1QG9RStP6HjdfPqdK+w5yBrU9qeW+MeJbyrije3QgcYZebjcIKAm4AxvUTu3ghej8",
+      "created_at": 1700000000,
+      "id": "8243ea7e371a8678c2c30320cc8034aeb218ab6d6f52c13c6a7b803c920f6ba1",
+      "kind": 30078,
+      "pubkey": "a0434d9e47f3c86235477c7b1ae6ae5d3442d49b1943c2b752a68e2a47e247c7",
+      "sig": "afa4b7fcf0a2ab80fb9585b13ac544955dc3a648d7accd03def836720083d1ddcc9da8695f02b433f7fd4e47c0323f36cdb32f1bb91fbf97a54a8d30f26fc8b8",
+      "tags": [
+        [
+          "d",
+          "2c8043b63ca9160292735c9c31bb52ee9665d1fa4615bd7ac4c865c4ade09bb2:wallet"
+        ],
+        [
+          "b",
+          "2c8043b63ca9160292735c9c31bb52ee9665d1fa4615bd7ac4c865c4ade09bb2"
+        ]
+      ]
+    },
+    {
+      "content": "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",
+      "created_at": 1700000001,
+      "id": "f62c6a7e66aef65934a7c4b8d2d8c6a1f3f563d57ce70767df5fd13ce27adc55",
+      "kind": 30078,
+      "pubkey": "a0434d9e47f3c86235477c7b1ae6ae5d3442d49b1943c2b752a68e2a47e247c7",
+      "sig": "19e85050a77e530590038a4e425fc628bcc3fb22f33abfb41dbd323311d7e8bc51c30265335007384cd9fe2c3e4454d6ecc11bb1f0065f581ea0422cf6c3950d",
+      "tags": [
+        [
+          "d",
+          "2c8043b63ca9160292735c9c31bb52ee9665d1fa4615bd7ac4c865c4ade09bb2:entry:0192f2a4-7b1c-7a00-8000-0000000003e9"
+        ],
+        [
+          "b",
+          "2c8043b63ca9160292735c9c31bb52ee9665d1fa4615bd7ac4c865c4ade09bb2"
+        ]
+      ]
+    },
+    {
+      "content": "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",
+      "created_at": 1700000010,
+      "id": "f3dc44494bb9b4d82f9a06ffb1d89878a4a7c01d19ab90c094644419c5fc3331",
+      "kind": 30078,
+      "pubkey": "a0434d9e47f3c86235477c7b1ae6ae5d3442d49b1943c2b752a68e2a47e247c7",
+      "sig": "c1a41d5fe7fc6ad27f5c97c7bc9698c351b6f5f09acfb1f3127160579ef626074c18d09cd82fe35717e35aa66e0c5dd54883827f6ad9209c2dc88aad4abe8a88",
+      "tags": [
+        [
+          "d",
+          "2c8043b63ca9160292735c9c31bb52ee9665d1fa4615bd7ac4c865c4ade09bb2:entry:0192f2a4-7b1c-7a00-8000-0000000003ea"
+        ],
+        [
+          "b",
+          "2c8043b63ca9160292735c9c31bb52ee9665d1fa4615bd7ac4c865c4ade09bb2"
+        ]
+      ]
+    },
+    {
+      "content": "{\"v\":1,\"type\":\"competition\",\"network\":\"signet\",\"competition_id\":\"0192f2a4-7b1c-7a00-8000-0000000007d1\",\"contract_parameters\":{\"market_maker\":{\"pubkey\":\"03fdef0f2ac961b01a61772652771c23297199877c6d262a132b16f1c060704df8\"},\"players\":[{\"pubkey\":\"02f476c47249c324d47b9c7269ca2aa11094288ec5d65ae29e8f2bbb81b5fd03a0\",\"ticket_hash\":\"0c67152843e98edec1812e8ca53b54eaed19413bb166b4e2a62f55fb2a363319\",\"payout_hash\":\"3726f4e2a9e3da63f5999ce3f99bf28b476c1930682e339d4af7cedcd5e75ea6\"},{\"pubkey\":\"0280c6e6044276095af8f1fe370ac440ea24038fbb8e45c518441f3646812d973c\",\"ticket_hash\":\"e4f9cfc9bf9577676c859a1b92c3ef28e4ef6959758213990cb15f7224c5bccf\",\"payout_hash\":\"6e98d0ce0a129ddc0fcf046c72419e7966193576da1239e5ffe800ea01e8e427\"}],\"event\":{\"locking_points\":[\"02c800c8b23f0111eacf2890dbe3f92c56534bb771f2ecdf5012b2a97531f3b9a3\",\"030b3d17e89c94b8c5114c17737f4b9864c97ce8a53b0f8643ed23f98d61cd2e64\"],\"expiry\":1900000000},\"outcome_payouts\":{\"att0\":{\"0\":1},\"att1\":{\"1\":1},\"exp\":{\"0\":1,\"1\":1}},\"fee_rate\":2500,\"funding_value\":200000,\"relative_locktime_block_delta\":72},\"signed_contract\":{\"signatures\":{\"expiry_tx_signature\":\"02201e3d285a67167dd0c02966b2bdeeac959705858dcaa64d80fd8166377e242b9d0a353857f93d07e4b37f5109a3ad4428801ee323bc0b34bff2a189849edd\",\"outcome_tx_signatures\":{\"0\":\"02ddc3bef1f7cf4f97320bce0eb5fa565dc7e9f6ca0e47e7d99a45caf3af8a343f3412dbcfc234e2b1f0336dfa39e63b5f008ec04667b5868dd05d110e682ddb12\",\"1\":\"0375972d791022245505e090835d26edebbee8238d5b6e558ac78500ccd869159284a7c175cdf57862e5210d579775e09f14c1c0ce6d4ae2543e8d0afcfc57a205\"},\"split_tx_signatures\":{\"att0:p0\":\"e56188ad648d9cc30061a98558ad569d35fad781e284f2d36bd476ee172a046ec8f6c6b52d9e858a1d9f1f39b5c44bbb5d857ce8212fbc7babf6e7e353853edf\",\"att1:p1\":\"d94f8e8feb9e928d65519d0eb30d0d77c51589acfde213cb2477c010c3d7959c2fd3d91867b2f8a4d546e28bd53f6548651b5663e657b405ce45079937695a24\",\"exp:p0\":\"0c0b6285fac16474c8aee315fe6683a858c7362b3efd8d3484fab2fe04f85c7a2bd7fcabfc7a1db8f7d00b5b80a5d5be1e9de2f1e21ef1ace847719084ee1834\",\"exp:p1\":\"ed15d64f77b70e7a0e2ec9c7df512f25c793bd1e45714df05763a91e79907514514c638b46e9c761529cc0c5a681f2a6b4c3d60934f72eb20f672cef721b2128\"}},\"dlc\":{\"params\":{\"market_maker\":{\"pubkey\":\"03fdef0f2ac961b01a61772652771c23297199877c6d262a132b16f1c060704df8\"},\"players\":[{\"pubkey\":\"02f476c47249c324d47b9c7269ca2aa11094288ec5d65ae29e8f2bbb81b5fd03a0\",\"ticket_hash\":\"0c67152843e98edec1812e8ca53b54eaed19413bb166b4e2a62f55fb2a363319\",\"payout_hash\":\"3726f4e2a9e3da63f5999ce3f99bf28b476c1930682e339d4af7cedcd5e75ea6\"},{\"pubkey\":\"0280c6e6044276095af8f1fe370ac440ea24038fbb8e45c518441f3646812d973c\",\"ticket_hash\":\"e4f9cfc9bf9577676c859a1b92c3ef28e4ef6959758213990cb15f7224c5bccf\",\"payout_hash\":\"6e98d0ce0a129ddc0fcf046c72419e7966193576da1239e5ffe800ea01e8e427\"}],\"event\":{\"locking_points\":[\"02c800c8b23f0111eacf2890dbe3f92c56534bb771f2ecdf5012b2a97531f3b9a3\",\"030b3d17e89c94b8c5114c17737f4b9864c97ce8a53b0f8643ed23f98d61cd2e64\"],\"expiry\":1900000000},\"outcome_payouts\":{\"att0\":{\"0\":1},\"att1\":{\"1\":1},\"exp\":{\"0\":1,\"1\":1}},\"fee_rate\":2500,\"funding_value\":200000,\"relative_locktime_block_delta\":72},\"funding_outpoint\":\"7171717171717171717171717171717171717171717171717171717171717171:0\"}},\"funding_outpoint\":\"7171717171717171717171717171717171717171717171717171717171717171:0\",\"funding_tx\":null,\"oracle\":{\"pubkey\":\"0331b670e060b6b4ede19e83a12eac2db8c03ee2532b5bda153d8e78a75d59e582\",\"event_id\":\"0192f2a4-7b1c-7a00-8000-0000000007d1\",\"expiry\":1900000000},\"attestation\":\"4a18491dd38a429ff540946b6beea6d548daccb640e856b7a0a0357aba63cabd\"}",
+      "created_at": 1700000010,
+      "id": "3eee3e08af1f9f9c4d49ad6ef7727cc2402000c021da919ab442e18a1cbee283",
+      "kind": 30078,
+      "pubkey": "a0434d9e47f3c86235477c7b1ae6ae5d3442d49b1943c2b752a68e2a47e247c7",
+      "sig": "a99d6c93fea35b264c63da9ee9bec790421203c006f8332cd30f9508eb42ab10e5e06a8a103910c149acab583fa6b552d14ca41b7fa7aa387a31789f1023f299",
+      "tags": [
+        [
+          "d",
+          "competition:0192f2a4-7b1c-7a00-8000-0000000007d1"
+        ],
+        [
+          "c",
+          "0192f2a4-7b1c-7a00-8000-0000000007d1"
+        ]
+      ]
+    },
+    {
+      "content": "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",
+      "created_at": 1700000011,
+      "id": "468cd6d1e816061adab402625ff30b2b5a4ac28eaf297f340f5d4aa620e67b51",
+      "kind": 30078,
+      "pubkey": "a0434d9e47f3c86235477c7b1ae6ae5d3442d49b1943c2b752a68e2a47e247c7",
+      "sig": "ff568d49f5fd15d69c867fda8007d2df4dfb5a9e4324ac770ef4779c6750c56fdcfa32a7e79a75dc29e34a2ba611c90e3424a075244f1b801cebbc02066abcb4",
+      "tags": [
+        [
+          "d",
+          "2c8043b63ca9160292735c9c31bb52ee9665d1fa4615bd7ac4c865c4ade09bb2:entry:0192f2a4-7b1c-7a00-8000-0000000003eb"
+        ],
+        [
+          "b",
+          "2c8043b63ca9160292735c9c31bb52ee9665d1fa4615bd7ac4c865c4ade09bb2"
+        ]
+      ]
+    },
+    {
+      "content": "{\"competition_id\":\"0192f2a4-7b1c-7a00-8000-0000000007d2\",\"data\":\"H4sIAAAAAAAC/+1X7Y4cuQ18l/69BkRKIqV9lSAYUBJ5N/B4dzDb69g4+N1TPeu9+OD8CYIA+eFdzEereyiyWFXs/mP7vD3Sw7Z/vfr2uM3nT1ffz/v5+Wl72J58/8fz7SPWX86/4QBLP1xwOi+cSdQ52MoHHTQ/qKX0oSW8pfc/XXz/3dN+s7mfrnazT7777WV7/GP7ZLePvp8+2Ue/HcfX1/HRvx5h8zA3aqOv1MJDm0pWH7VSWS26c2qKjadrmqsRjbJiSqXWekjgtX172K4X+3rf6W8/hmYJ59yyp7JqatMTe4iNUqWkXKwulVhamhcK6bNjrXRqris3a2ugnv08j8R/t5ffEZK8iba0FjOJpWHFVYTGQqia3LELlWCfZc5lwYNXTqzCs+BUCgS82tfn1z8DNiu0eovkXKkr5dpnnrUsypwsNzbgYiuy9zpKSSkm5yUp95SbDELxfwGz2SpOeeUM0KRMHxNoIi9hq9pqGYlaidry0rGGp9Vaq8nQ27Dk+aeKvUSfMfuIXlVFZbbajUbnmT0Y0AHSXrvWxpR7T3NQDWUus445f65YvLeV0Asj7mtNVBSpyFQu1F074Oy5qiycz91rhINnbgnYe2Hdvv39YfPP/rQfPLo8z4/np99O1+fz0370H11fXnKUQmyWco1GQktTd5c8VpfSQYPEJaFupboQudSaBxoaA3V0pJxyaM2kmqOJT/HcG66cKxG30l3UJnKjtYqmDMzBpTRLayFVeindtiPLL9fzDX2h/q4RUBVQQFt+ekPlLg7b93R84o1wBQ7pOKS3Q0R5P/nwtobFcD/dbIeUuaaE49endeDw2S6vx+J9t4ft5hfbz5/9dOC0n7HtOL6dll922x6VEeou+XV6F+6x17Fk++vN7+m9lXHav5z+XEcfw0gpFYhUBgjFpCNHV0HxWU29y4wuCt5AYWq9F81QSRC0xrVRkIAEo/qcowYX7hVcKriucJXZl8FoaoYPAPFl3dQQCj2T1XLNR5feofwxs5fvWB3GosNgWDYGtMlJpnCAoIzsQP3RkCPX3FaeCtLUtKxJX72ysPvhNQFhBmtKFYJ0iAs2YrlkpRYjQAN4RRBqaJpAepAYV2jyAB2aHG5I90Q652Ci3llJkEmaLQ98+nTEgU4QJteRegYxc1RYDxQVDSQeajUf3KVZRWCBVodA5QOsw9ZOhyFEqcBWUwWQYQ6EVmf23ievPvrdIV+ul/P+M1IH9R6vB17eSkUCmnNmOdheDSpFl/C9z8oTlgdTVMsRABGyr7DRWTo8RqzBR10cJgANAabMQ+B7go7PMZKDIliHsCNZjdzRTACfZl5j9nZ42/ZG/MfrgRlwHHCHYvAtgntVGql0VaKZwJ8RmQLe1W1YCnHPcG/QrBSTldfBuNEqkUK3DGcdoAG02+FhR88cfUAlmWQIUEadtRPrxLjAWYaEt7vsvgMT8HhX0pmyw8ZTSaO3MdAlUV8Olg9pxWvVzlLWXEyg+zI4ZGKExVQZvkoeAke3CCUYcoNuMHEISamt2WCrmnTAu+GmmHKCaVcnDKq/53LgYssyTxUrwhgtAzOlBCLObpNBoowU0ByYEybfpE4YKAJ8BmOfCipUd0Bh2sMCGY01XUApQIeRlTAIVFfA1VBjAsbqtFjcIs1DKjBfUGld5n2EHwP+13D/Ndx/Dff/3+H+/lNkc0cRPVL+7/4f090F/jeR/xV3/7I9Pr1eLgAVtyUX/6uxcMtSC6NrMDY8eiQY2cIwymQLlnDQv4g0mNehf7CkLdJ2KGIULWJz+86z/+jh5t/2HB31l93uj1K4LRLD7QvmX+D+gxzCHGaOHOCiXGH1pnTsv3gF0oZ9wx6Z5yIejoq2b/8Ej1lDuaoNAAA=\",\"encoding\":\"gzip+base64\",\"type\":\"competition\",\"v\":1}",
+      "created_at": 1700000011,
+      "id": "0e4ae748c5a72d0bf0db76f7897c7d3ec0ac5fb87ea5d0d8f25bad16a4195a30",
+      "kind": 30078,
+      "pubkey": "a0434d9e47f3c86235477c7b1ae6ae5d3442d49b1943c2b752a68e2a47e247c7",
+      "sig": "a2aed43ad839217b93e49af1949be331487967de7a982921629affa383093875aa6b67ea04adf7e5d9729e34eea122a77eb46b133340d99bfda8b954f1a36d25",
+      "tags": [
+        [
+          "d",
+          "competition:0192f2a4-7b1c-7a00-8000-0000000007d2"
+        ],
+        [
+          "c",
+          "0192f2a4-7b1c-7a00-8000-0000000007d2"
+        ]
+      ]
+    },
+    {
+      "content": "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",
+      "created_at": 1700000012,
+      "id": "57a28ca9e44f3b51724966e9f18ac8506d7ed7c7be8badd36667e0a3a31fdf75",
+      "kind": 30078,
+      "pubkey": "a0434d9e47f3c86235477c7b1ae6ae5d3442d49b1943c2b752a68e2a47e247c7",
+      "sig": "4b1cfce5b55c32f74f44ef4eb8aa8feaa2c722d9e56cf871026cc164062e98a0a28abf1cfd4fa1cbc28dd6241c3699237fd125673d60d922819e57964c2a59eb",
+      "tags": [
+        [
+          "d",
+          "2c8043b63ca9160292735c9c31bb52ee9665d1fa4615bd7ac4c865c4ade09bb2:entry:0192f2a4-7b1c-7a00-8000-0000000003ec"
+        ],
+        [
+          "b",
+          "2c8043b63ca9160292735c9c31bb52ee9665d1fa4615bd7ac4c865c4ade09bb2"
+        ]
+      ]
+    },
+    {
+      "content": "{\"competition_id\":\"0192f2a4-7b1c-7a00-8000-0000000007d3\",\"encoding\":\"gzip+base64\",\"parts\":2,\"type\":\"competition\",\"v\":1}",
+      "created_at": 1700000012,
+      "id": "0315600c4442820a9a1ccc411240531f4a85abdd7d3d27564645cae6cfa67a27",
+      "kind": 30078,
+      "pubkey": "a0434d9e47f3c86235477c7b1ae6ae5d3442d49b1943c2b752a68e2a47e247c7",
+      "sig": "3ea9eb6d7c62eb955914a1aa6c76bca83b9ad6275aa8f6ac457613a0565af786dd0a4782cf4809853aae3a05bc924477a3f3626b7f1cd53635f97e8695524b0a",
+      "tags": [
+        [
+          "d",
+          "competition:0192f2a4-7b1c-7a00-8000-0000000007d3"
+        ],
+        [
+          "c",
+          "0192f2a4-7b1c-7a00-8000-0000000007d3"
+        ]
+      ]
+    },
+    {
+      "content": "{\"competition_id\":\"0192f2a4-7b1c-7a00-8000-0000000007d3\",\"data\":\"H4sIAAAAAAAC/+1XW24cRwy8y3zLAPvd1FWCYMEm2fFCa2mxGikWDN891SvLDzg/QZCPAJaAkbp3hk0Wq4qzn7bn7TbcbPvL2bfbTR8+nH0/7seH++1mu/f9z4fLHfYfj39gga3vbjgcDZ9Q4Dij5HdtBH3XhOhdJ1zo7adZuj53v19E98NZLvLBd788breftg9yufP98EHu/LLW56dx5y8rbIw+h1AJjYhrZyEx0aTWZurFNVQzKsYhz2zSxbWJjdYqa+JpmbfPN9v5JC/Xk377IXSpfeYolYeMmjxHXEuqk2bveJIsOXW32mP3PibHMlpdZ+TcrJugnv2oK/H38vh+hdRJLZPPlov56Dzo+vCU6LVSjbPSKLWRox51rVlz10ZsQUzVEPAsLw9PXwOKN0lzjnI9s88WgQG1gDyZQ/I03QUryjpCzxJ6GxQKWjGsAxEU/0PFofuQOSdL4UzV1ErNkTz3kmIE2L1H5VCojjHQzglEapihFwveev6pYs+TdSoDnQLQW9VeWMLgqMknSs8+KxdupceQmAl5FpQRs5ahOn+quDp3I3WSENlMaQLTXLXFHNgb1xo4lVYNnyf2MqeDZy4UHIfFtn3+/WbzZ7/fF49OD3p3vP/jcH443u+r/8BArbNxH8FkhuKSckHcVoJN9NQGFzS7IVpV9Z5aVDEuM9mIUswqUibQZErInH2kAmRMW3B0QyNzQYNyqNVniS4WeDYaABHgo3T1Ns3btrL8eD5e0JfAbxoBVQEFtOWHV1Su4pB9p/UXl4A7sAxrGV6XiPL24c3rHjZBi8NFdkg5FiKsn+5t4fAsp6e1eT3tZrv4Sfbjsx8WTvsRx47138H8tMt22+K3fMYDQhwez6fjSmq/PDmOudqBHd5EvfJYW7I/Xfya+muJh/3j4es+eszQrkiTDhpr7wHLQa65AtIgOr\",\"part\":1,\"parts\":2,\"type\":\"competition_part\",\"v\":1}",
+      "created_at": 1700000012,
+      "id": "1937bccca52558431eae1db862ab91983f80893eda978d9ef6c5b6c9bc32bf96",
+      "kind": 30078,
+      "pubkey": "a0434d9e47f3c86235477c7b1ae6ae5d3442d49b1943c2b752a68e2a47e247c7",
+      "sig": "3edec020ee368ae9aecd70650e94ebf455d1b3f4ac3324d2ec354c71c0fb3abd7057eee72e6bc2bac76a2b7a71d228e5809f3385d01e4d55df29b0fc3d4229ec",
+      "tags": [
+        [
+          "d",
+          "competition:0192f2a4-7b1c-7a00-8000-0000000007d3:part:1"
+        ],
+        [
+          "c",
+          "0192f2a4-7b1c-7a00-8000-0000000007d3"
+        ]
+      ]
+    },
+    {
+      "content": "{\"competition_id\":\"0192f2a4-7b1c-7a00-8000-0000000007d3\",\"data\":\"tH9igjxzAgcSPqI6YYzProFQwIkAAkjwU6H1MtIYYoYYpkD6BWszwmceyNeThRbKmA/BAEsw3fvpX1fWaPX3AERyDRSTGRV8upooc1MXHiMXKtKtqUaSC6CitLzdVtMngUUYmO2dZjMZVYxQp026F/5EmjMbUkxOA2aOVePSI4HGHY0i7D1ap57du1leBZg2XMkFO3OowaQDOIqPiYBeFSmmEAiJkgKRgsBBZKChp7mLq8Ypqm3Gv05V0DXgS+1hJzMpRoGptaqA335yUtY0eyw6ql5hYIql7ueW36z0gtWt6eF16ppyXzjIsPTX2QcECjIrylKKXRcSQsqaAhBvWywB/qhDi0oxiwAH2EvOKwYJRnb5C8gRbasZVxK48GU4dH9ay1L4xhWINJKHlY/VyiuD0vzAT4hI6ooS3QmkwYDfjimXW0WagDz2KpM7MGgsC5gDo+gFdMCtjw60VG0doS6nFMtIBQcOrKLIBZK6orGfY5rTXYMMPUKxlMLpXtKskvwJQpkDvCGnhC0iP6g3pqgmPCIwZUkEAMQD872DHgJuRtuTJwKb3CUoVyCRiAsGnYoMIRW82zIetSBM4r6ksXc2CclWwOQfXKMQuo85bLwqUtO41pSCDMnhoNgzQRZmgEBIHEyUMWDDqtmDZqIkJKsSPpGokLMo4NKUxQjUKkOTKBXITWo8M0QkbymJ14KpS6ROgo1tQHA9MJJoFKdtLreF/D/9fg/zX4fw3+/+fgfwuLm64IL39J/+73lq4O8d9E/hZ3/7jd3j+dTigQrywn/9F0EhmceqRg3YMVOD98DvMINu2clj0X6Zj/dXb4UVaMMYHVQvS99NKsbV84+I++FP0tH9Btf9zl+hVsGcyYKWKcj2o91Q7tQxoVbtvV8DKgGbPSGt4EovYpeJtizDuwtfTJeNnaPv8F9/zTWOINAAA=\",\"part\":2,\"parts\":2,\"type\":\"competition_part\",\"v\":1}",
+      "created_at": 1700000012,
+      "id": "59ca619a82750d3ee836c2086019ed1105a7a7b1ad77c22da1ffadde98bde560",
+      "kind": 30078,
+      "pubkey": "a0434d9e47f3c86235477c7b1ae6ae5d3442d49b1943c2b752a68e2a47e247c7",
+      "sig": "e019ca31595b43cd28de3d3c217456732d20b08c80e907170480126e706b204a4ea7a86ad6575e3792ffcc3794e9aa6848d350efcc69c10dbf9c8e55f1087855",
+      "tags": [
+        [
+          "d",
+          "competition:0192f2a4-7b1c-7a00-8000-0000000007d3:part:2"
+        ],
+        [
+          "c",
+          "0192f2a4-7b1c-7a00-8000-0000000007d3"
+        ]
+      ]
+    }
+  ]
+}

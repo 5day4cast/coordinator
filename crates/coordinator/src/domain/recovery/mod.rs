@@ -176,7 +176,9 @@ impl EntryRecord {
     }
 }
 
-/// The recovery file a player downloads: the same contents as their events.
+/// The recovery file a player downloads (v2): the full signed Nostr events (wallet, entry,
+/// and competition records), so any tool can recover without a relay or re-publish them to
+/// another relay. Never carries the password-sealed nsec or username.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RecoveryKit {
     #[serde(rename = "type")]
@@ -187,12 +189,8 @@ pub struct RecoveryKit {
     pub coordinator_pubkey: String,
     pub user_pubkey: String,
     pub relays: Vec<String>,
-    /// NIP-44 ciphertext of the wallet record; null for an account without one.
-    pub wallet: Option<String>,
-    /// NIP-44 ciphertexts of the entry records.
-    pub entries: Vec<String>,
-    /// Contents of the competition events, as published.
-    pub competitions: Vec<serde_json::Value>,
+    /// Full signed kind-30078 Nostr events (wallet, entry, and competition records).
+    pub events: Vec<Event>,
 }
 
 /// What `GET /api/v1/recovery/info` serves.
@@ -620,7 +618,11 @@ impl Recovery {
         )?))
     }
 
-    /// The recovery file of a player from their outbox events, as `(kind, event_json)` pairs.
+    /// The recovery file (v2) of a player from their outbox events, as `(kind, event_json)` pairs.
+    ///
+    /// Carries every record's full signed Nostr event (wallet, entries, competitions) so any
+    /// tool can recover without a relay or publish the events to another relay. Never includes a
+    /// password-sealed nsec or username.
     pub fn kit(
         &self,
         user: &PublicKey,
@@ -628,30 +630,38 @@ impl Recovery {
         events: &[(String, String)],
         now: u64,
     ) -> Result<RecoveryKit, anyhow::Error> {
-        let wallet = wallet_blob
-            .map(|blob| self.encrypt(user, &serde_json::to_string(&self.wallet_record(blob))?))
-            .transpose()?;
-        let mut entries = Vec::new();
-        let mut competitions = Vec::new();
+        let mut signed_events = Vec::new();
+        let mut outbox_wallet: Option<Event> = None;
         for (kind, event_json) in events {
-            let event: Event = serde_json::from_str(event_json)?;
             match kind.as_str() {
-                "entry" => entries.push(event.content),
-                "competition" => competitions.push(serde_json::from_str(&event.content)?),
+                "entry" | "competition" => {
+                    signed_events.push(serde_json::from_str::<Event>(event_json)?);
+                }
+                "wallet" => {
+                    outbox_wallet = Some(serde_json::from_str::<Event>(event_json)?);
+                }
                 _ => {}
             }
         }
+        if let Some(blob) = wallet_blob {
+            let prev_ts = outbox_wallet
+                .as_ref()
+                .map(|ev| ev.created_at.as_secs() as i64);
+            let created_at = next_created_at(now as i64, prev_ts);
+            let wallet_event = self.wallet_event(user, &self.wallet_record(blob), created_at)?;
+            signed_events.insert(0, wallet_event);
+        } else if let Some(wallet_event) = outbox_wallet {
+            signed_events.insert(0, wallet_event);
+        }
         Ok(RecoveryKit {
             kit_type: "coordinator-recovery-kit".into(),
-            v: 1,
+            v: 2,
             network: self.network(),
             created_at: now,
             coordinator_pubkey: self.public_key().to_hex(),
             user_pubkey: user.to_hex(),
             relays: self.relays.clone(),
-            wallet,
-            entries,
-            competitions,
+            events: signed_events,
         })
     }
 }

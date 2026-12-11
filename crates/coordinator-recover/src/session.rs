@@ -146,6 +146,9 @@ impl Session {
                 kit.network, self.network
             )));
         }
+        if !kit.events.is_empty() {
+            self.add_events(kit.events.clone());
+        }
         self.kits.push(kit);
         Ok(())
     }

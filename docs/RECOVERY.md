@@ -58,14 +58,17 @@ Published once the contract is signed, and again when the attestation is known. 
 
 ## The recovery file
 
-The Payouts page has a "Download recovery file" link. The file is served by `GET /api/v1/recovery/kit`, which needs the player's NIP-98 signature and only ever reads that player's records:
+The Payouts page has a "Download recovery file" link. The file is served by `GET /api/v1/recovery/kit`, which needs the player's NIP-98 signature and only ever reads that player's records.
+
+Version 2 carries the full signed kind-30078 Nostr events (wallet, entries, and competitions), so any recovery tool can recover without a relay or publish the events straight to another relay:
 
 ```json
-{ "type": "coordinator-recovery-kit", "v": 1, "network": "signet", "created_at": 0,
+{ "type": "coordinator-recovery-kit", "v": 2, "network": "signet", "created_at": 0,
   "coordinator_pubkey": "hex", "user_pubkey": "hex", "relays": ["wss://..."],
-  "wallet": "<NIP-44 ciphertext>", "entries": ["<NIP-44 ciphertext>", "..."],
-  "competitions": [ { "...": "contents of the competition events" } ] }
+  "events": [ { "id": "...", "pubkey": "...", "created_at": 0, "kind": 30078, "tags": [], "content": "...", "sig": "..." } ] }
 ```
+
+The recovery file never holds a password-sealed `nsec` or a username: without the player's `nsec`, it reveals only which competitions the player entered. `coordinator-recover` reads both v2 and v1 recovery files (v1 stored `wallet`, `entries`, and `competitions` payloads without the signed event envelopes).
 
 The wallet and entries are the same ciphertexts as the events, so the file is safe to store anywhere: without the nsec it reveals only which competitions the player entered. It is built from the records the coordinator last published, so it is current to within a few seconds.
 

@@ -184,12 +184,40 @@ fn v1_relay_events_and_kit_fixtures_inspect_and_claim() {
     verify_bundle_session(&mut relay_session, &bundle);
 
     // 2. Recovery file (kit v1) path.
-    let kit = Kit::parse(include_str!("fixtures/v1/kit.json")).expect("v1 kit parses");
-    let mut kit_session = Session::new(
+    let kit_v1 = Kit::parse(include_str!("fixtures/v1/kit.json")).expect("v1 kit parses");
+    assert_eq!(kit_v1.v, 1);
+    let mut kit_v1_session = Session::new(
         Identity::from_nsec(&bundle.player_secret_hex).unwrap(),
         network,
     );
-    kit_session.add_kit(kit).unwrap();
-    kit_session.load().unwrap();
-    verify_bundle_session(&mut kit_session, &bundle);
+    kit_v1_session.add_kit(kit_v1).unwrap();
+    kit_v1_session.load().unwrap();
+    verify_bundle_session(&mut kit_v1_session, &bundle);
+
+    // 3. Recovery file (kit v2: full signed events, no relay) path.
+    let kit_v2_raw = include_str!("fixtures/v2/kit.json");
+    for forbidden in [
+        "\"username\"",
+        "\"encrypted_nsec\"",
+        "\"sealed_nsec\"",
+        "\"password\"",
+    ] {
+        assert!(
+            !kit_v2_raw.contains(forbidden),
+            "v2 kit fixture must not include {forbidden}"
+        );
+    }
+    let kit_v2 = Kit::parse(kit_v2_raw).expect("v2 kit parses");
+    assert_eq!(kit_v2.v, 2);
+    assert_eq!(kit_v2.events.len(), bundle.events.len());
+    for event in &kit_v2.events {
+        event.verify().expect("v2 kit event signature must verify");
+    }
+    let mut kit_v2_session = Session::new(
+        Identity::from_nsec(&bundle.player_secret_hex).unwrap(),
+        network,
+    );
+    kit_v2_session.add_kit(kit_v2).unwrap();
+    kit_v2_session.load().unwrap();
+    verify_bundle_session(&mut kit_v2_session, &bundle);
 }
