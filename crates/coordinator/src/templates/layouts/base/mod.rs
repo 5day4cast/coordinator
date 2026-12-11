@@ -87,6 +87,7 @@ pub fn base(config: &PageConfig, content: Markup) -> Markup {
                  data-network=(config.network) data-wasm-version=(config.wasm_version)
                  data-login-worker=(LOGIN_WORKER_JS.url) data-satchel-url=[config.satchel_url]
                  data-chat-relay=[config.chat_relay]
+                 data-recovery-enabled=(if config.recovery != RecoveryHelp::Off { "true" } else { "false" })
                  data-profile-relays=(config.profile_relays.join(" ")) {
                 // Shown while a navigation is loading (see base.css).
                 div class="page-loading" aria-hidden="true" {}

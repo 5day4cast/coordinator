@@ -26,7 +26,15 @@ function pickedAvatar(name) {
 // The header's name and avatar for the logged-in player, from the server's
 // `account`. Null hides them: logged out, or the account could not be read.
 function showAccount(account) {
-  document.getElementById("accountBadge")?.classList.toggle("is-hidden", !account);
+  const badge = document.getElementById("accountBadge");
+  badge?.classList.toggle("is-hidden", !account);
+  if (badge?.dataset) {
+    if (account?.username) {
+      badge.dataset.username = account.username;
+    } else {
+      delete badge.dataset.username;
+    }
+  }
   const name = document.getElementById("accountName");
   if (name) name.textContent = account?.name ?? "";
   const picture = document.getElementById("accountAvatar");

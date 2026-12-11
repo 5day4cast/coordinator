@@ -103,6 +103,25 @@ impl UserInfo {
         self.user_store.update_avatar(nostr_pubkey, avatar).await
     }
 
+    pub async fn get_recovery_kit_downloaded_at(
+        &self,
+        nostr_pubkey: &str,
+    ) -> Result<Option<i64>, Error> {
+        self.user_store
+            .get_recovery_kit_downloaded_at(nostr_pubkey)
+            .await
+    }
+
+    pub async fn record_recovery_kit_downloaded(
+        &self,
+        nostr_pubkey: &str,
+        downloaded_at: i64,
+    ) -> Result<(), Error> {
+        self.user_store
+            .record_recovery_kit_downloaded(nostr_pubkey, downloaded_at)
+            .await
+    }
+
     pub async fn get_user_by_username(&self, username: &str) -> Result<User, Error> {
         self.user_store.get_user_by_username(username).await
     }

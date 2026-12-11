@@ -295,8 +295,30 @@ pub fn entry_form(
                             }
                         }
                         div id="successMessage" class="notification is-success hidden" {
-                            "You're in. "
-                            a href="/entries" hx-get="/entries" hx-target="#main-content" hx-push-url="true" { "See your entries" }
+                            p {
+                                "You're in. "
+                                a href="/entries" hx-get="/entries" hx-target="#main-content" hx-push-url="true" { "See your entries" }
+                            }
+                            div id="entryRecoveryPrompt" class="mt-3 is-hidden" {
+                                p class="is-size-7 mb-2" {
+                                    (crate::templates::pages::payouts::RECOVERY_FILES_ONE_LINER)
+                                }
+                                div class="buttons are-small" {
+                                    button type="button" class="button is-light"
+                                           data-payout-action="recovery-file" {
+                                        "Download recovery file"
+                                    }
+                                    a class="button is-light" href="/recover/5day4cast-recovery.html"
+                                      download="5day4cast-recovery.html" {
+                                        "Download 5day4cast-recovery.html"
+                                    }
+                                    button type="button" class="button is-light is-hidden"
+                                           id="entryShowRecoveryKey"
+                                           data-payout-action="show-recovery-key" {
+                                        "Show my recovery key"
+                                    }
+                                }
+                            }
                         }
                         div id="errorMessage" class="notification is-danger hidden" {}
                     }

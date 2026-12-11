@@ -1313,6 +1313,10 @@ pub fn app(app_state: Arc<AppState>, api: &APISettings) -> Result<Router, anyhow
         .merge(htmx_routes)
         .fallback(public_fallback)
         .route("/recover", get(crate::api::routes::recover_page_handler))
+        .route(
+            "/recover/5day4cast-recovery.html",
+            get(crate::api::routes::recover_download_handler),
+        )
         .route("/api/v1/health_check", get(health))
         .route("/api/v1/competitions", get(get_competitions))
         .route(
@@ -2325,6 +2329,177 @@ mod startup_tests {
                 "recovery kit must not include {forbidden}"
             );
         }
+        test.stop().await;
+    }
+
+    #[tokio::test]
+    async fn recovery_backup_notice_tracks_downloads_and_contract_signing() {
+        use crate::domain::RecoveryOutboxEvent;
+        use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
+        use nostr::ToBech32;
+
+        let test = TestState::start_with(|settings| {
+            settings.recovery_settings.enabled = true;
+        })
+        .await;
+        let recovery = test.state.recovery.clone().unwrap();
+        let public = test.public();
+
+        let alice = nostr::Keys::generate();
+        let alice_npub = alice.public_key().to_bech32().unwrap();
+        let alice_hex = alice.public_key().to_hex();
+        test.state
+            .users_info
+            .register_username_user(crate::domain::NewUsernameUser {
+                nostr_pubkey: alice_npub.clone(),
+                username: "alice_backup".into(),
+                password_hash: "a".repeat(64),
+                encrypted_nsec: "sealed".into(),
+                encrypted_bitcoin_private_key: "wallet_blob".into(),
+                network: "regtest".into(),
+                lightning_address: "alice@wallet.example".into(),
+            })
+            .await
+            .unwrap();
+
+        let comp_id = uuid::Uuid::now_v7();
+        let entry_event = nostr::EventBuilder::new(nostr::Kind::ApplicationSpecificData, "entry")
+            .sign_with_keys(&alice)
+            .unwrap();
+        let now = time::OffsetDateTime::now_utc().unix_timestamp();
+        test.state
+            .coordinator
+            .competition_store
+            .put_recovery_events(
+                vec![RecoveryOutboxEvent {
+                    d_tag: format!("{}:entry:{comp_id}", recovery.blind(&alice.public_key())),
+                    kind: "entry",
+                    user_pubkey: Some(alice_hex.clone()),
+                    competition_id: Some(comp_id),
+                    content_sha256: "h1".into(),
+                    event_json: serde_json::to_string(&entry_event).unwrap(),
+                    created_at: now - 100,
+                }],
+                now - 100,
+                Some(now - 100),
+            )
+            .await
+            .unwrap();
+
+        let sign_get = |path: &str| {
+            let url = format!("{}{path}", test.state.remote_url);
+            let keys = alice.clone();
+            async move {
+                let auth = crate::api::extractors::create_auth_event("GET", &url, None, &keys)
+                    .await
+                    .unwrap();
+                format!(
+                    "Nostr {}",
+                    BASE64.encode(serde_json::to_string(&auth).unwrap())
+                )
+            }
+        };
+
+        // 1. Before downloading, /payouts shows the never-downloaded notice + links.
+        let hdr = sign_get("/payouts").await;
+        let (status, _, body) = send(
+            &public,
+            request("GET", "/payouts", &[("authorization", &hdr)], ""),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(body.contains(r#"id="recoveryBackupNotice""#));
+        assert!(body.contains(r#"data-recovery-stale="never""#));
+        assert!(body.contains("/recover/5day4cast-recovery.html"));
+        assert!(body.contains("Show my recovery key"));
+
+        // 2. Downloading the recovery file records recovery_kit_downloaded_at and clears notice.
+        let hdr = sign_get("/api/v1/recovery/kit").await;
+        let (status, _, _) = send(
+            &public,
+            request(
+                "GET",
+                "/api/v1/recovery/kit",
+                &[("authorization", &hdr)],
+                "",
+            ),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+
+        let hdr = sign_get("/payouts").await;
+        let (status, _, body) = send(
+            &public,
+            request("GET", "/payouts", &[("authorization", &hdr)], ""),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(!body.contains(r#"id="recoveryBackupNotice""#));
+
+        // 3. A competition contract is signed after the download -> stale contract notice appears.
+        let comp_event = nostr::EventBuilder::new(nostr::Kind::ApplicationSpecificData, "contract")
+            .sign_with_keys(&alice)
+            .unwrap();
+        let after = now + 60;
+        test.state
+            .coordinator
+            .competition_store
+            .put_recovery_events(
+                vec![RecoveryOutboxEvent {
+                    d_tag: format!("competition:{comp_id}"),
+                    kind: "competition",
+                    user_pubkey: None,
+                    competition_id: Some(comp_id),
+                    content_sha256: "h2".into(),
+                    event_json: serde_json::to_string(&comp_event).unwrap(),
+                    created_at: after,
+                }],
+                after,
+                Some(after),
+            )
+            .await
+            .unwrap();
+
+        let hdr = sign_get("/payouts").await;
+        let (status, _, body) = send(
+            &public,
+            request("GET", "/payouts", &[("authorization", &hdr)], ""),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(body.contains(r#"id="recoveryBackupNotice""#));
+        assert!(body.contains(r#"data-recovery-stale="contract""#));
+
+        // 4. Downloading a new recovery file clears the contract notice again.
+        let hdr = sign_get("/api/v1/recovery/kit").await;
+        let (status, _, _) = send(
+            &public,
+            request(
+                "GET",
+                "/api/v1/recovery/kit",
+                &[("authorization", &hdr)],
+                "",
+            ),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+
+        let hdr = sign_get("/payouts").await;
+        let (status, _, body) = send(
+            &public,
+            request("GET", "/payouts", &[("authorization", &hdr)], ""),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(!body.contains(r#"id="recoveryBackupNotice""#));
+
+        // 5. Standalone offline recovery tool assembly produces valid CSP and embeds WASM.
+        let assembled =
+            crate::api::routes::assemble_standalone_recovery_html(b"\0asm\x01\0\0\0").unwrap();
+        assert!(assembled.contains("5day4cast Fund Recovery"));
+        assert!(assembled.contains("'sha256-"));
+        assert!(!assembled.contains("__WASM_BASE64__"));
+
         test.stop().await;
     }
 

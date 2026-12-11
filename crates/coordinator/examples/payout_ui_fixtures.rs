@@ -89,7 +89,7 @@ fn main() -> Result<(), Box<dyn Error>> {
                     Some("Storm Chaser"),
                     Some("stormy"),
                     Some("rcrf-windy-sunny"),
-                    true,
+                    coordinator::templates::pages::RecoveryBackupNotice::ContractSigned,
                     None,
                 ),
             )

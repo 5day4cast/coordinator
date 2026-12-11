@@ -8,6 +8,6 @@ pub mod watch;
 pub use competitions::competitions_page;
 pub use entries::entries_page;
 pub use help::help_page;
-pub use payouts::payouts_page;
+pub use payouts::{payouts_page, RecoveryBackupNotice};
 pub use recover::{recover_page, RecoverConfig};
 pub use watch::watch_page;
