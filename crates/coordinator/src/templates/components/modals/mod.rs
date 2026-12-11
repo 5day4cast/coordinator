@@ -44,6 +44,9 @@ pub fn auth_modals(recovery: RecoveryHelp, satchel: Option<&str>) -> Markup {
         // Forgot Password Modal
         (forgot_password_modal())
 
+        // Show Recovery Key Modal (password accounts)
+        (show_recovery_key_modal(recovery))
+
         // Payment Modal (for entry ticket payments)
         (payment_modal(satchel.is_some()))
 
@@ -568,6 +571,68 @@ fn payment_modal(satchel: bool) -> Markup {
     }
 }
 
+fn show_recovery_key_modal(recovery: RecoveryHelp) -> Markup {
+    html! {
+        div id="showRecoveryKeyModal" class="modal auth-modal" role="dialog" aria-modal="true"
+            aria-labelledby="showRecoveryKeyModalTitle" tabindex="-1" data-telemetry="off" {
+            div class="modal-background" {}
+            div class="modal-card" {
+                header class="modal-card-head" {
+                    p id="showRecoveryKeyModalTitle" class="modal-card-title" { "Show My Recovery Key" }
+                    button class="delete" aria-label="close" id="closeShowRecoveryKeyModal" {}
+                }
+                section class="modal-card-body" {
+                    div id="showRecoveryKeyStep1" {
+                        p id="showRecoveryKeyUsernameNote" class="mb-4" {
+                            "Re-enter your account password to reveal your recovery key. "
+                            "Your password and recovery key never leave this browser."
+                        }
+                        div class="field" {
+                            label class="label" for="showRecoveryKeyPassword" { "Password" }
+                            div class="control" {
+                                input class="input" type="password" id="showRecoveryKeyPassword"
+                                      placeholder="Enter your password" autocomplete="current-password"
+                                      data-initial-focus aria-describedby="showRecoveryKeyError";
+                            }
+                        }
+                        p class="help is-danger" id="showRecoveryKeyError" role="alert" {}
+                        div class="field is-grouped mt-4" {
+                            div class="control is-expanded" {
+                                button type="button" class="button is-primary is-fullwidth" id="showRecoveryKeySubmit" {
+                                    "Show recovery key"
+                                }
+                            }
+                            div class="control" {
+                                button type="button" class="button is-light is-cancel" id="cancelShowRecoveryKey" {
+                                    "Cancel"
+                                }
+                            }
+                        }
+                    }
+
+                    div id="showRecoveryKeyStep2" class="is-hidden" {
+                        div class="notification is-warning" {
+                            p {
+                                strong { "Keep this key private." }
+                                " Anyone with your recovery key can take your funds. It clears when this dialog closes."
+                            }
+                        }
+                        (recovery_key_save_controls(
+                            "reveal",
+                            "revealNsecDisplay",
+                            "copyRevealNsec",
+                            recovery.text(),
+                        ))
+                        button type="button" class="button is-primary is-fullwidth mt-4 is-cancel" id="doneShowRecoveryKey" {
+                            "Done"
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 fn payout_modal() -> Markup {
     html! {
         div id="payoutModal" class="modal" role="dialog" aria-modal="true" aria-labelledby="payoutModalTitle" tabindex="-1" {
@@ -699,5 +764,29 @@ mod tests {
         assert!(html.contains(
             "Anyone who has this file can take your funds; keep it off shared and synced folders."
         ));
+    }
+
+    #[test]
+    fn show_recovery_key_modal_reuses_save_controls() {
+        let html = auth_modals(RecoveryHelp::FileAndRelays, None).into_string();
+        assert!(html.contains(r#"id="showRecoveryKeyModal""#));
+        assert!(html.contains(r#"id="showRecoveryKeyPassword""#));
+        let group = html
+            .find(r#"data-recovery-save-group="reveal""#)
+            .expect("reveal save controls group");
+        let manager = html[group..]
+            .find(r#"data-recovery-save="manager""#)
+            .expect("manager option");
+        let download = html[group..]
+            .find(r#"data-recovery-save="download""#)
+            .expect("download option");
+        let copy = html[group..]
+            .find(r#"data-recovery-save="copy""#)
+            .expect("copy option");
+        assert!(manager < download && download < copy);
+        assert!(html.contains(r#"id="revealManagerUsername" autocomplete="username""#));
+        assert!(html.contains(r#"id="revealManagerPassword" autocomplete="new-password""#));
+        assert!(html.contains(r#"id="revealDownloadButton""#));
+        assert!(html.contains(r#"id="copyRevealNsec""#));
     }
 }

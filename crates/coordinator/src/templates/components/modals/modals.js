@@ -123,6 +123,74 @@ function downloadRecoveryKeyFile(username, nsec) {
   return filename;
 }
 
+function attachRecoveryKeySaveControls(prefix, displayId, copyId, getUsername, onSaved) {
+  document
+    .getElementById(`${prefix}ManagerPassword`)
+    ?.addEventListener("input", (e) => {
+      const nsec = document.getElementById(displayId)?.value || "";
+      if (e.target.value !== nsec) {
+        e.target.value = nsec;
+      }
+    });
+
+  document
+    .getElementById(`${prefix}PasswordManagerForm`)
+    ?.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const nsec = document.getElementById(displayId)?.value;
+      const username = getUsername() || "";
+      if (!nsec) return;
+      const mgrPass = document.getElementById(`${prefix}ManagerPassword`);
+      if (mgrPass) mgrPass.value = nsec;
+      const mgrUser = document.getElementById(`${prefix}ManagerUsername`);
+      const label = mgrUser?.value?.trim() || recoveryKeyManagerLabel(username);
+      if (mgrUser && !mgrUser.value.trim()) mgrUser.value = label;
+      await saveRecoveryKeyToPasswordManager(label, nsec, true);
+      const msg = `Prepared "${label}" for your password manager.`;
+      const status = document.getElementById(`${prefix}SaveStatus`);
+      if (status) status.textContent = msg;
+      onSaved?.(msg);
+    });
+
+  document
+    .getElementById(`${prefix}DownloadButton`)
+    ?.addEventListener("click", () => {
+      const nsec = document.getElementById(displayId)?.value;
+      const username = getUsername() || "";
+      if (!nsec) return;
+      const filename = downloadRecoveryKeyFile(username, nsec);
+      const msg = `Downloaded ${filename}.`;
+      const status = document.getElementById(`${prefix}SaveStatus`);
+      if (status) status.textContent = msg;
+      onSaved?.(msg);
+    });
+
+  document.getElementById(copyId)?.addEventListener("click", () => {
+    const nsec = document.getElementById(displayId)?.value;
+    if (!nsec) return;
+    navigator.clipboard?.writeText(nsec)?.catch?.(() => {});
+    const msg = "Copied recovery key to clipboard.";
+    const status = document.getElementById(`${prefix}SaveStatus`);
+    if (status) status.textContent = msg;
+    onSaved?.(msg);
+  });
+}
+
+let activeAuthManager = null;
+
+function resetShowRecoveryKeyModal() {
+  const password = document.getElementById("showRecoveryKeyPassword");
+  if (password) password.value = "";
+  const error = document.getElementById("showRecoveryKeyError");
+  if (error) error.textContent = "";
+  clearRecoveryKeyControls("reveal", "revealNsecDisplay");
+  document.getElementById("showRecoveryKeyStep1")?.classList.remove("is-hidden");
+  document.getElementById("showRecoveryKeyStep2")?.classList.add("is-hidden");
+  if (activeAuthManager) {
+    activeAuthManager.revealRecoveryUsername = null;
+  }
+}
+
 function resetRegisterModal() {
   const usernameError = document.querySelector("#usernameRegisterError");
   if (usernameError) usernameError.textContent = "";
@@ -164,8 +232,8 @@ function resetRegisterModal() {
   const step2Button = document.getElementById("usernameRegisterStep2Button");
   if (step2Button) step2Button.disabled = true;
 
-  if (window.authManager) {
-    window.authManager.recoveryKeySavedAction = false;
+  if (activeAuthManager) {
+    activeAuthManager.recoveryKeySavedAction = false;
   }
 
   document
@@ -305,11 +373,13 @@ function setupAuthModals(authManager) {
 
 class AuthManager {
   constructor(apiBase, network) {
+    activeAuthManager = this;
     this.apiBase = apiBase;
     this.network = network;
     this.authorizedClient = null;
     this.pendingRegistration = null;
     this.recoveryKeySavedAction = false;
+    this.revealRecoveryUsername = null;
     this.forgotChallenge = null;
     this.forgotNpub = null;
   }
@@ -349,46 +419,45 @@ class AuthManager {
       .getElementById("extensionRegisterButton")
       ?.addEventListener("click", () => this.handleExtensionRegistration());
 
+    attachRecoveryKeySaveControls(
+      "username",
+      "usernameNsecDisplay",
+      "copyUsernameNsec",
+      () => this.pendingRegistration?.username || "",
+      (msg) => this.markRecoveryKeySaved(msg),
+    );
+
+    attachRecoveryKeySaveControls(
+      "reveal",
+      "revealNsecDisplay",
+      "copyRevealNsec",
+      () => this.revealRecoveryUsername || "",
+    );
+
     document
-      .getElementById("usernameManagerPassword")
-      ?.addEventListener("input", (e) => {
-        const nsec = document.getElementById("usernameNsecDisplay")?.value || "";
-        if (e.target.value !== nsec) {
-          e.target.value = nsec;
+      .getElementById("showRecoveryKeySubmit")
+      ?.addEventListener("click", () => this.handleShowRecoveryKey());
+    document
+      .getElementById("showRecoveryKeyPassword")
+      ?.addEventListener("keydown", (e) => {
+        if (e.key === "Enter") {
+          e.preventDefault();
+          this.handleShowRecoveryKey();
         }
       });
-
     document
-      .getElementById("usernamePasswordManagerForm")
-      ?.addEventListener("submit", async (e) => {
-        e.preventDefault();
-        const nsec = document.getElementById("usernameNsecDisplay")?.value;
-        const username = this.pendingRegistration?.username || "";
-        if (!nsec) return;
-        const mgrPass = document.getElementById("usernameManagerPassword");
-        if (mgrPass) mgrPass.value = nsec;
-        const mgrUser = document.getElementById("usernameManagerUsername");
-        const label = mgrUser?.value?.trim() || recoveryKeyManagerLabel(username);
-        if (mgrUser && !mgrUser.value.trim()) mgrUser.value = label;
-        await saveRecoveryKeyToPasswordManager(label, nsec, true);
-        this.markRecoveryKeySaved(
-          `Prepared "${label}" for your password manager.`,
-        );
-      });
-
+      .getElementById("showRecoveryKeyModal")
+      ?.addEventListener("fw:modal-closed", () => resetShowRecoveryKeyModal());
     document
-      .getElementById("usernameDownloadButton")
-      ?.addEventListener("click", () => {
-        const nsec = document.getElementById("usernameNsecDisplay")?.value;
-        const username = this.pendingRegistration?.username || "";
-        if (!nsec) return;
-        const filename = downloadRecoveryKeyFile(username, nsec);
-        this.markRecoveryKeySaved(`Downloaded ${filename}.`);
-      });
-
+      .getElementById("cancelShowRecoveryKey")
+      ?.addEventListener("click", () =>
+        closeModal(document.getElementById("showRecoveryKeyModal")),
+      );
     document
-      .getElementById("copyUsernameNsec")
-      ?.addEventListener("click", () => this.handleCopyNsec());
+      .getElementById("doneShowRecoveryKey")
+      ?.addEventListener("click", () =>
+        closeModal(document.getElementById("showRecoveryKeyModal")),
+      );
 
     document
       .getElementById("logoutNavClick")
@@ -794,6 +863,117 @@ class AuthManager {
     }
   }
 
+  openShowRecoveryKeyModal(username, opener) {
+    resetShowRecoveryKeyModal();
+    const clean = String(username || "").trim();
+    if (!clean) return;
+    this.revealRecoveryUsername = clean;
+    const note = document.getElementById("showRecoveryKeyUsernameNote");
+    if (note) {
+      note.textContent = `Re-enter the password for ${clean} to show your recovery key. Your password and recovery key never leave this browser.`;
+    }
+    const modal = document.getElementById("showRecoveryKeyModal");
+    if (modal) openModal(modal, opener);
+  }
+
+  async handleShowRecoveryKey() {
+    const errorElement = document.getElementById("showRecoveryKeyError");
+    const passwordInput = document.getElementById("showRecoveryKeyPassword");
+    const submitButton = document.getElementById("showRecoveryKeySubmit");
+    const username = this.revealRecoveryUsername;
+    const password = passwordInput?.value || "";
+
+    if (errorElement) errorElement.textContent = "";
+    if (!username) {
+      if (errorElement) errorElement.textContent = "Please reopen this dialog from your Wallet page.";
+      return;
+    }
+    if (!password) {
+      if (errorElement) errorElement.textContent = "Please enter your password.";
+      return;
+    }
+    if (!(await this.walletReady(errorElement))) return;
+
+    if (submitButton) {
+      submitButton.disabled = true;
+      submitButton.classList.add("is-loading");
+    }
+
+    const credentials = await deriveLoginCredentials(username, password);
+    try {
+      const response = await fetch(`${this.apiBase}/api/v1/users/username/login`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ username, auth_key: credentials.authKey }),
+      });
+
+      if (response.status === 429) {
+        if (errorElement) {
+          errorElement.textContent = "Too many attempts. Please wait a moment and try again.";
+        }
+        return;
+      }
+
+      if (response.status === 401) {
+        if (errorElement) errorElement.textContent = "Invalid password";
+        return;
+      }
+
+      if (!response.ok) {
+        throw new Error("Could not verify your password");
+      }
+
+      const { encrypted_nsec, nostr_pubkey } = await response.json();
+      if (!encrypted_nsec) {
+        throw new Error("This account does not have a password-sealed recovery key");
+      }
+
+      const currentNpub = session.nostrClient?.isSignerReady?.()
+        ? await session.nostrClient.getPublicKey?.()
+        : null;
+      if (currentNpub && nostr_pubkey && currentNpub !== nostr_pubkey) {
+        throw new Error("Signed-in account changed. Please close this dialog and try again.");
+      }
+
+      const tempClient = new session.wasm.NostrClientWrapper();
+      let nsec = "";
+      try {
+        tempClient.unlockWithLogin(credentials, encrypted_nsec);
+        if (currentNpub && typeof tempClient.getPublicKey === "function") {
+          const unsealedNpub = await tempClient.getPublicKey();
+          if (unsealedNpub && unsealedNpub !== currentNpub) {
+            throw new Error("Signed-in account changed. Please close this dialog and try again.");
+          }
+        }
+        nsec = tempClient.recoveryKey();
+      } finally {
+        tempClient.free();
+      }
+
+      if (!nsec) {
+        throw new Error("Could not unseal your recovery key");
+      }
+
+      if (passwordInput) passwordInput.value = "";
+      populateRecoveryKeyControls("reveal", "revealNsecDisplay", username, nsec);
+      document.getElementById("showRecoveryKeyStep1")?.classList.add("is-hidden");
+      document.getElementById("showRecoveryKeyStep2")?.classList.remove("is-hidden");
+    } catch (error) {
+      console.error("Show recovery key failed:", error);
+      if (errorElement) {
+        errorElement.textContent = String(error?.message ?? error).includes("password")
+          ? "Invalid password"
+          : String(error?.message ?? "Could not show your recovery key. Please try again.");
+      }
+    } finally {
+      credentials.free();
+      if (submitButton) {
+        submitButton.disabled = false;
+        submitButton.classList.remove("is-loading");
+      }
+    }
+  }
+
   handleCopyNsec() {
     const nsec = document.getElementById("usernameNsecDisplay")?.value;
     if (nsec) {
@@ -1057,6 +1237,7 @@ class AuthManager {
     session.dlcWallet = null;
     session.nostrClient?.free();
     session.nostrClient = new session.wasm.NostrClientWrapper();
+    resetShowRecoveryKeyModal();
 
     document.getElementById("authButtons")?.classList.remove("is-hidden");
     document.getElementById("logoutContainer")?.classList.add("is-hidden");
