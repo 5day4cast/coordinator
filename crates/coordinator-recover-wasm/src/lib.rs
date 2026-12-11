@@ -52,6 +52,30 @@ enum Request {
         passphrase: String,
         network: String,
     },
+    /// Deterministic 32-byte WebAuthn PRF salt (hex) for passkey recovery.
+    PasskeyPrfSalt,
+    /// Relay filter for a passkey account's `<blind>:key` recovery record.
+    PasskeyKeyFilter {
+        pubkey: String,
+        network: String,
+        #[serde(default)]
+        coordinator_pubkey: Option<String>,
+    },
+    /// Verify `<blind>:key` event(s) (from relays and/or a v2 recovery file), unseal `nsec`
+    /// with the WebAuthn PRF output inside WASM, and initialize the recovery session without
+    /// exposing `nsec` to JS.
+    InitPasskey {
+        pubkey: String,
+        credential_id: String,
+        prf_output_hex: String,
+        network: String,
+        #[serde(default)]
+        coordinator_pubkey: Option<String>,
+        #[serde(default)]
+        events: Vec<Value>,
+        #[serde(default)]
+        kit: Option<Value>,
+    },
     /// Ciphertexts awaiting external NIP-44 decryption (e.g. `window.nostr.nip44.decrypt`).
     PendingDecryptions,
     /// Supply externally decrypted NIP-44 plaintexts for the active public-key session.
@@ -283,6 +307,109 @@ impl Core {
                 Ok(json!({
                     "pubkey": pubkey_hex,
                     "npub": file.npub,
+                    "network": network.to_string(),
+                }))
+            }
+            Request::PasskeyPrfSalt => Ok(json!({
+                "salt_hex": coordinator_recover::passkey::passkey_prf_salt_hex(),
+            })),
+            Request::PasskeyKeyFilter {
+                pubkey,
+                network,
+                coordinator_pubkey,
+            } => {
+                let network = parse_network(&network).map_err(|e| e.to_string())?;
+                let user_pk = coordinator_recover::spec::parse_pubkey(&pubkey, "user pubkey")
+                    .map_err(|e| e.to_string())?;
+                let coord_pk = match coordinator_pubkey
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    Some(raw) => Some(
+                        coordinator_recover::spec::parse_pubkey(raw, "coordinator pubkey")
+                            .map_err(|e| e.to_string())?,
+                    ),
+                    None => defaults::built_in().coordinator(network),
+                };
+                let Some(coord_pk) = coord_pk else {
+                    return Err(format!(
+                        "no coordinator recovery key configured for {network}"
+                    ));
+                };
+                let d_tag = coordinator_recover::passkey::passkey_key_d_tag(&coord_pk, &user_pk);
+                Ok(json!({
+                    "d_tag": d_tag,
+                    "coordinator_pubkey": coord_pk.to_hex(),
+                    "filter": {
+                        "authors": [coord_pk.to_hex()],
+                        "kinds": [coordinator_recover::spec::KIND_APP_DATA],
+                        "#d": [d_tag],
+                        "limit": 5,
+                    }
+                }))
+            }
+            Request::InitPasskey {
+                pubkey,
+                credential_id,
+                mut prf_output_hex,
+                network,
+                coordinator_pubkey,
+                events,
+                kit,
+            } => {
+                verify_host_rng()?;
+                let network = parse_network(&network).map_err(|e| e.to_string())?;
+                let user_pk = coordinator_recover::spec::parse_pubkey(&pubkey, "user pubkey")
+                    .map_err(|e| e.to_string())?;
+                let mut parsed_events: Vec<coordinator_recover::nostr_min::Event> = Vec::new();
+                for raw in events {
+                    if let Ok(ev) = serde_json::from_value(raw) {
+                        parsed_events.push(ev);
+                    }
+                }
+                let mut kit_coord_pk = None;
+                if let Some(kit_val) = kit {
+                    let kit_json = match kit_val {
+                        Value::String(s) => s,
+                        other => other.to_string(),
+                    };
+                    let parsed_kit = Kit::parse(&kit_json).map_err(|e| e.to_string())?;
+                    if !parsed_kit.coordinator_pubkey.trim().is_empty() {
+                        kit_coord_pk = coordinator_recover::spec::parse_pubkey(
+                            &parsed_kit.coordinator_pubkey,
+                            "kit coordinator pubkey",
+                        )
+                        .ok();
+                    }
+                    parsed_events.extend(parsed_kit.events);
+                }
+                let coord_pk = match coordinator_pubkey
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    Some(raw) => Some(
+                        coordinator_recover::spec::parse_pubkey(raw, "coordinator pubkey")
+                            .map_err(|e| e.to_string())?,
+                    ),
+                    None => kit_coord_pk.or_else(|| defaults::built_in().coordinator(network)),
+                };
+                let unsealed = coordinator_recover::passkey::unseal_from_events(
+                    &parsed_events,
+                    coord_pk.as_ref(),
+                    &user_pk,
+                    &credential_id,
+                    &prf_output_hex,
+                );
+                prf_output_hex.zeroize();
+                let nsec = unsealed?;
+                let identity = Identity::from_nsec(&nsec).map_err(|e| e.to_string())?;
+                let pubkey_hex = identity.pubkey().to_hex();
+                self.session = Some(Session::new(identity, network));
+                self.active_batch = None;
+                Ok(json!({
+                    "pubkey": pubkey_hex,
                     "network": network.to_string(),
                 }))
             }
@@ -1843,5 +1970,125 @@ mod tests {
             chain_res["ordered_txids"],
             json!([parent_txid.to_string(), escrow_outpoint.txid.to_string()])
         );
+    }
+
+    #[test]
+    fn init_passkey_unseals_key_event_inside_wasm_and_recovers_entry() {
+        use bitcoin::hashes::{sha256, Hash};
+        use bitcoin::key::{Keypair, Secp256k1};
+        use bitcoin::secp256k1::Message;
+
+        let bundle: EventsBundle = serde_json::from_str(include_str!(
+            "../../coordinator-recover/tests/fixtures/v1/events.json"
+        ))
+        .unwrap();
+        let player_sk =
+            coordinator_recover::nostr_min::SecretKey::parse(&bundle.player_secret_hex).unwrap();
+        let player_pk_hex = player_sk.public_key().to_hex();
+
+        // Sign a `<blind>:key` event with a synthetic coordinator recovery key.
+        let coord_secp = Secp256k1::new();
+        let coord_kp = Keypair::from_seckey_slice(&coord_secp, &[0x55; 32]).unwrap();
+        let (coord_xonly, _) = coord_kp.x_only_public_key();
+        let coord_pk_hex = coord_xonly.to_string();
+
+        let mut core = Core::new();
+        let salt = call(&mut core, json!({"op": "passkey_prf_salt"})).unwrap();
+        assert_eq!(salt["salt_hex"].as_str().unwrap().len(), 64);
+
+        let filter_res = call(
+            &mut core,
+            json!({
+                "op": "passkey_key_filter",
+                "pubkey": player_pk_hex,
+                "network": "signet",
+                "coordinator_pubkey": coord_pk_hex,
+            }),
+        )
+        .unwrap();
+        let d_tag = filter_res["d_tag"].as_str().unwrap().to_string();
+        assert!(d_tag.ends_with(":key"));
+
+        let prf_bytes = [0x33u8; 32];
+        let prf_hex = "33".repeat(32);
+        let copy = coordinator_recover::passkey::seal_nsec_with_prf(
+            &bundle.player_secret_hex,
+            &prf_bytes,
+            "cred-passkey-1",
+            &[0x99; 24],
+            Some("Laptop".into()),
+        )
+        .unwrap();
+        let record = coordinator_recover::passkey::PasskeyKeyRecord {
+            v: 1,
+            record_type: "key".into(),
+            network: "signet".into(),
+            user_pubkey: player_pk_hex.clone(),
+            copies: vec![copy],
+        };
+        let content = serde_json::to_string(&record).unwrap();
+        let created_at: u64 = 1_750_000_000;
+        let tags = json!([["d", d_tag]]);
+        let preimage =
+            serde_json::to_string(&json!([0, coord_pk_hex, created_at, 30078, tags, content]))
+                .unwrap();
+        let id_hash = sha256::Hash::hash(preimage.as_bytes());
+        let sig = coord_secp
+            .sign_schnorr_no_aux_rand(&Message::from_digest(id_hash.to_byte_array()), &coord_kp);
+        let key_event = json!({
+            "id": id_hash.to_string(),
+            "pubkey": coord_pk_hex,
+            "created_at": created_at,
+            "kind": 30078,
+            "tags": tags,
+            "content": content,
+            "sig": sig.to_string(),
+        });
+
+        // Wrong PRF output is refused.
+        assert!(call(
+            &mut core,
+            json!({
+                "op": "init_passkey",
+                "pubkey": player_pk_hex,
+                "credential_id": "cred-passkey-1",
+                "prf_output_hex": "44".repeat(32),
+                "network": "signet",
+                "coordinator_pubkey": coord_pk_hex,
+                "events": [key_event.clone()],
+            })
+        )
+        .is_err());
+
+        // Right PRF output unseals nsec inside WASM (never exposed) and recovers entries.
+        let init = call(
+            &mut core,
+            json!({
+                "op": "init_passkey",
+                "pubkey": player_pk_hex,
+                "credential_id": "cred-passkey-1",
+                "prf_output_hex": prf_hex,
+                "network": "signet",
+                "coordinator_pubkey": coord_pk_hex,
+                "events": [key_event],
+            }),
+        )
+        .unwrap();
+        assert_eq!(init["pubkey"], player_pk_hex);
+        assert!(init.get("nsec").is_none());
+
+        call(
+            &mut core,
+            json!({"op": "set_coordinator", "pubkey": bundle.coordinator_pubkey}),
+        )
+        .unwrap();
+        call(
+            &mut core,
+            json!({"op": "add_events", "events": bundle.events}),
+        )
+        .unwrap();
+        let loaded = call(&mut core, json!({"op": "load"})).unwrap();
+        assert_eq!(loaded["entries"], 1 + bundle.won_entries.len());
+        assert_eq!(loaded["warnings"], json!([]));
     }
 }

@@ -220,7 +220,7 @@ pub static RECOVERY_OUTBOX_DEPTH: LazyLock<IntGauge> = LazyLock::new(|| {
 });
 
 /// The kinds of recovery record, as the record gauges label them.
-pub const RECOVERY_RECORD_KINDS: [&str; 3] = ["wallet", "entry", "competition"];
+pub const RECOVERY_RECORD_KINDS: [&str; 4] = ["wallet", "key", "entry", "competition"];
 
 /// Recovery records kept on the relays, by kind: every record not retired. Set by the recovery
 /// publisher about once a minute.

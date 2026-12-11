@@ -90,6 +90,18 @@ pub struct WalletRecord {
     pub wallet_blob: String,
 }
 
+/// Plain-JSON passkey key record (`<blind>:key`), not NIP-44 encrypted because the `nsec` is
+/// needed before NIP-44 records can be decrypted.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PasskeyKeyRecord {
+    pub v: u8,
+    #[serde(rename = "type")]
+    pub record_type: String,
+    pub network: String,
+    pub user_pubkey: String,
+    pub copies: Vec<crate::domain::users::StoredPasskeyCopy>,
+}
+
 /// How far an entry got. Each record carries its latest status.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -313,6 +325,10 @@ impl Recovery {
         format!("{}:wallet", self.blind(user))
     }
 
+    pub fn key_d_tag(&self, user: &PublicKey) -> String {
+        format!("{}:key", self.blind(user))
+    }
+
     pub fn entry_d_tag(&self, user: &PublicKey, entry_id: Uuid) -> String {
         format!("{}:entry:{entry_id}", self.blind(user))
     }
@@ -324,6 +340,40 @@ impl Recovery {
             network: self.network(),
             wallet_blob: wallet_blob.to_owned(),
         }
+    }
+
+    pub fn key_record(
+        &self,
+        user: &PublicKey,
+        copies: Vec<crate::domain::users::StoredPasskeyCopy>,
+    ) -> PasskeyKeyRecord {
+        PasskeyKeyRecord {
+            v: 1,
+            record_type: "key".into(),
+            network: self.network(),
+            user_pubkey: user.to_hex(),
+            copies,
+        }
+    }
+
+    /// Sign `<blind>:key` with plain JSON content (not NIP-44) so a passkey on `/recover` can
+    /// read it before unsealing `nsec`.
+    pub fn key_event(
+        &self,
+        user: &PublicKey,
+        record: &PasskeyKeyRecord,
+        created_at: i64,
+    ) -> Result<Event, anyhow::Error> {
+        let content = serde_json::to_string(record)?;
+        let blind = self.blind(user);
+        self.sign(
+            content,
+            vec![
+                Tag::identifier(self.key_d_tag(user)),
+                Tag::parse(["b", blind.as_str()])?,
+            ],
+            created_at,
+        )
     }
 
     /// NIP-44 v2 from the recovery key to the player.
@@ -639,19 +689,21 @@ impl Recovery {
         events: &[(String, String)],
         now: u64,
     ) -> Result<RecoveryKit, anyhow::Error> {
-        self.kit_with_player_relays(user, wallet_blob, events, &[], now)
+        self.kit_with_options(user, wallet_blob, &[], events, &[], now)
     }
 
-    pub fn kit_with_player_relays(
+    pub fn kit_with_options(
         &self,
         user: &PublicKey,
         wallet_blob: Option<&str>,
+        passkey_copies: &[crate::domain::users::StoredPasskeyCopy],
         events: &[(String, String)],
         player_relays: &[String],
         now: u64,
     ) -> Result<RecoveryKit, anyhow::Error> {
         let mut signed_events = Vec::new();
         let mut outbox_wallet: Option<Event> = None;
+        let mut outbox_key: Option<Event> = None;
         for (kind, event_json) in events {
             match kind.as_str() {
                 "entry" | "competition" => {
@@ -660,8 +712,23 @@ impl Recovery {
                 "wallet" => {
                     outbox_wallet = Some(serde_json::from_str::<Event>(event_json)?);
                 }
+                "key" => {
+                    outbox_key = Some(serde_json::from_str::<Event>(event_json)?);
+                }
                 _ => {}
             }
+        }
+        if !passkey_copies.is_empty() {
+            let prev_ts = outbox_key.as_ref().map(|ev| ev.created_at.as_secs() as i64);
+            let created_at = next_created_at(now as i64, prev_ts);
+            let key_event = self.key_event(
+                user,
+                &self.key_record(user, passkey_copies.to_vec()),
+                created_at,
+            )?;
+            signed_events.insert(0, key_event);
+        } else if let Some(key_event) = outbox_key {
+            signed_events.insert(0, key_event);
         }
         if let Some(blob) = wallet_blob {
             let prev_ts = outbox_wallet

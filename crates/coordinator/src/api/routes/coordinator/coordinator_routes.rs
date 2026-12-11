@@ -165,6 +165,16 @@ pub async fn request_competition_ticket(
         ApiError::Status(StatusCode::BAD_REQUEST)
     })?;
 
+    let npub = pubkey.to_bech32().unwrap_or_else(|never| match never {});
+    if state
+        .users_info
+        .requires_recovery_key_save(&npub)
+        .await
+        .unwrap_or(false)
+    {
+        return Err(ApiError::RecoveryKeyNotSaved);
+    }
+
     state
         .coordinator
         .request_ticket_with_payout(pubkey.to_hex(), competition_id, btc_pubkey, request.payout)

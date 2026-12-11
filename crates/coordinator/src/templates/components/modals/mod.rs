@@ -47,6 +47,9 @@ pub fn auth_modals(recovery: RecoveryHelp, satchel: Option<&str>) -> Markup {
         // Show Recovery Key Modal (password accounts)
         (show_recovery_key_modal(recovery))
 
+        // Pre-First-Paid-Entry Save Recovery Key Modal (passkey accounts)
+        (passkey_save_key_modal(recovery))
+
         // Periodic Google Drive Backup Passphrase Reminder Modal
         (drive_passphrase_reminder_modal())
 
@@ -64,8 +67,8 @@ pub fn auth_modals(recovery: RecoveryHelp, satchel: Option<&str>) -> Markup {
 /// The rule `validatePasswordStrength` in modals.js enforces.
 const PASSWORD_RULE: &str = "At least 10 characters, with an upper-case letter, a lower-case letter, a number and a symbol.";
 
-/// Log-in and sign-up both offer a password account or a Nostr extension.
-fn auth_tabs(username_panel: &str, extension_panel: &str) -> Markup {
+/// Log-in and sign-up offer a password account, a passkey, or a Nostr extension.
+fn auth_tabs(username_panel: &str, passkey_panel: &str, extension_panel: &str) -> Markup {
     html! {
         div class="tabs is-centered auth-tabs" {
             ul role="tablist" aria-label="Sign-in method" {
@@ -73,6 +76,12 @@ fn auth_tabs(username_panel: &str, extension_panel: &str) -> Markup {
                     a id=(format!("{username_panel}Tab")) href=(format!("#{username_panel}"))
                         role="tab" aria-controls=(username_panel) aria-selected="true" tabindex="0" {
                         "Username and password"
+                    }
+                }
+                li data-target=(passkey_panel) role="presentation" {
+                    a id=(format!("{passkey_panel}Tab")) href=(format!("#{passkey_panel}"))
+                        role="tab" aria-controls=(passkey_panel) aria-selected="false" tabindex="-1" {
+                        "Passkey"
                     }
                 }
                 li data-target=(extension_panel) role="presentation" {
@@ -264,7 +273,7 @@ fn login_modal() -> Markup {
                         }
                     }
                     (session_note())
-                    (auth_tabs("usernameLogin", "extensionLogin"))
+                    (auth_tabs("usernameLogin", "passkeyLogin", "extensionLogin"))
 
                     div id="usernameLogin" role="tabpanel" aria-labelledby="usernameLoginTab" {
                         div class="field" {
@@ -293,6 +302,20 @@ fn login_modal() -> Markup {
                             a href="#" id="forgotPasswordLink" class="has-text-grey" {
                                 "Forgot password?"
                             }
+                        }
+                    }
+
+                    div id="passkeyLogin" role="tabpanel" aria-labelledby="passkeyLoginTab" class="is-hidden" {
+                        p class="mb-4" {
+                            "Log in in one tap with your 5day4cast passkey. Your recovery key is unsealed locally in this browser."
+                        }
+                        div class="field" {
+                            div class="control" {
+                                button type="button" class="button is-primary is-fullwidth" id="passkeyLoginButton" {
+                                    "Log in with Passkey"
+                                }
+                            }
+                            p class="help is-danger mt-2" id="passkeyLoginError" {}
                         }
                     }
 
@@ -396,7 +419,7 @@ fn register_modal(recovery: RecoveryHelp, satchel: Option<&str>) -> Markup {
                 }
                 section class="modal-card-body" {
                     (session_note())
-                    (auth_tabs("registerUsername", "registerExtension"))
+                    (auth_tabs("registerUsername", "registerPasskey", "registerExtension"))
 
                     div id="registerUsername" role="tabpanel" aria-labelledby="registerUsernameTab" {
                         // Where sign-up is; the step shown marks its own (modals.css).
@@ -484,6 +507,27 @@ fn register_modal(recovery: RecoveryHelp, satchel: Option<&str>) -> Markup {
                                 h2 class="title" { "Welcome!" }
                                 p class="subtitle" { "Your account has been created successfully." }
                             }
+                        }
+                    }
+
+                    div id="registerPasskey" role="tabpanel" aria-labelledby="registerPasskeyTab" class="is-hidden" {
+                        p class="mb-4" {
+                            "Sign up in one tap with a passkey — no password to remember. "
+                            "Before your first paid entry you'll save your recovery key so you can still recover if this site ever disappears."
+                        }
+                        (lightning_address_field("passkeyLightningAddress", satchel))
+                        (avatar_field("registerPasskeyAvatar"))
+                        @if let Some(satchel) = satchel {
+                            (signup_satchel_setup(satchel, "passkeySatchelSetup"))
+                        }
+                        div class="field" {
+                            div class="control" {
+                                button type="button" class="button is-primary is-fullwidth" id="passkeyRegisterButton" {
+                                    @if satchel.is_some() { "Create passkey to continue" }
+                                    @else { "Sign up with Passkey" }
+                                }
+                            }
+                            p class="help is-danger mt-2" id="passkeyRegisterError" {}
                         }
                     }
 
@@ -641,6 +685,51 @@ fn payment_modal(satchel: bool) -> Markup {
                 }
             }
             button class="modal-close is-large" aria-label="close" {}
+        }
+    }
+}
+
+fn passkey_save_key_modal(recovery: RecoveryHelp) -> Markup {
+    html! {
+        div id="passkeySaveKeyModal" class="modal auth-modal" role="dialog" aria-modal="true"
+            aria-labelledby="passkeySaveKeyModalTitle" tabindex="-1" data-telemetry="off" {
+            div class="modal-background" {}
+            div class="modal-card" {
+                header class="modal-card-head" {
+                    p id="passkeySaveKeyModalTitle" class="modal-card-title" { "Save Your Recovery Key" }
+                    button class="delete" aria-label="close" id="closePasskeySaveKeyModal" {}
+                }
+                section class="modal-card-body" {
+                    div class="notification is-warning" {
+                        strong { "Save your recovery key before your first paid entry" }
+                        p {
+                            "Your passkey is bound to this site's domain. If 5day4cast ever disappears, "
+                            "your passkey cannot recover your funds — your saved recovery key (nsec) can."
+                        }
+                    }
+                    (recovery_key_save_controls(
+                        "passkeyGate",
+                        "passkeyGateNsecDisplay",
+                        "copyPasskeyGateNsec",
+                        recovery.text(),
+                    ))
+                    div class="field mt-4" {
+                        label class="checkbox" {
+                            input type="checkbox" id="passkeyGateNsecSavedCheckbox";
+                            " I have saved my recovery key in a safe place"
+                        }
+                    }
+                    p class="help is-danger mt-2" id="passkeyGateError" {}
+                    div class="buttons mt-4" {
+                        button type="button" class="button is-primary" id="passkeyGateConfirmButton" disabled {
+                            "Continue to payment"
+                        }
+                        button type="button" class="button is-light" id="passkeyGateCancelButton" {
+                            "Cancel"
+                        }
+                    }
+                }
+            }
         }
     }
 }
@@ -845,12 +934,13 @@ mod tests {
         let html = auth_modals(RecoveryHelp::Off, Some("https://wallet.example.org")).into_string();
         for id in [
             "registerLightningAddressSource",
+            "passkeyLightningAddressSource",
             "extensionLightningAddressSource",
         ] {
             assert!(html.contains(&format!(r#"id="{id}""#)));
         }
-        assert_eq!(html.matches("Set up Satchel (recommended)").count(), 2);
-        assert_eq!(html.matches("data-signup-satchel").count(), 2);
+        assert_eq!(html.matches("Set up Satchel (recommended)").count(), 3);
+        assert_eq!(html.matches("data-signup-satchel").count(), 3);
         assert!(html.contains("fill in your Lightning Address automatically"));
         assert!(html.contains(r#"href="https://wallet.example.org/wallet""#));
 

@@ -361,3 +361,56 @@ pub fn verify_passphrase_verifier(passphrase: &str, verifier_json: &str) -> Resu
     coordinator_recover::drive_backup::check_verifier(passphrase, &verifier)
         .map_err(|e| JsValue::from_str(&e))
 }
+
+/// Deterministic 32-byte salt passed to WebAuthn `extensions.prf.eval.first`.
+#[wasm_bindgen(js_name = "passkeyPrfSalt")]
+pub fn passkey_prf_salt() -> Vec<u8> {
+    coordinator_recover::passkey::passkey_prf_salt().to_vec()
+}
+
+/// Seal `nsec` with a 32-byte WebAuthn PRF output and fresh random 24-byte nonce.
+/// Returns a JSON-encoded `PasskeySealedCopy`.
+#[wasm_bindgen(js_name = "sealPasskeyNsec")]
+pub fn seal_passkey_nsec(
+    nsec: &str,
+    prf_output: &mut [u8],
+    credential_id: &str,
+    label: Option<String>,
+) -> Result<String, JsValue> {
+    use rand::RngCore;
+    let mut prf = Zeroizing::new([0u8; 32]);
+    let res = if prf_output.len() == 32 {
+        prf.copy_from_slice(prf_output);
+        Ok(())
+    } else {
+        Err(JsValue::from_str("PRF output must be 32 bytes"))
+    };
+    prf_output.zeroize();
+    res?;
+    let mut nonce = [0u8; 24];
+    rand::rng().fill_bytes(&mut nonce);
+    let copy =
+        coordinator_recover::passkey::seal_nsec_with_prf(nsec, &prf, credential_id, &nonce, label)
+            .map_err(|e| JsValue::from_str(&e))?;
+    serde_json::to_string(&copy).map_err(|e| JsValue::from_str(&e.to_string()))
+}
+
+/// Unseal a JSON-encoded `PasskeySealedCopy` with a 32-byte WebAuthn PRF output.
+/// Returns the `nsec` string and zeroes the caller's PRF buffer.
+#[wasm_bindgen(js_name = "unsealPasskeyNsec")]
+pub fn unseal_passkey_nsec(copy_json: &str, prf_output: &mut [u8]) -> Result<String, JsValue> {
+    let mut prf = Zeroizing::new([0u8; 32]);
+    let res = if prf_output.len() == 32 {
+        prf.copy_from_slice(prf_output);
+        Ok(())
+    } else {
+        Err(JsValue::from_str("PRF output must be 32 bytes"))
+    };
+    prf_output.zeroize();
+    res?;
+    let copy: coordinator_recover::passkey::PasskeySealedCopy =
+        serde_json::from_str(copy_json).map_err(|e| JsValue::from_str(&e.to_string()))?;
+    let nsec = coordinator_recover::passkey::unseal_nsec_with_prf(&copy, &prf)
+        .map_err(|e| JsValue::from_str(&e))?;
+    Ok(nsec.to_string())
+}

@@ -2147,6 +2147,93 @@ async function handleSubmit(ev) {
   );
 }
 
+function isPasskeyOriginAllowed() {
+  const proto = window.location.protocol;
+  const host = (window.location.hostname || "").toLowerCase();
+  const allowedHost =
+    host === "5day4cast.com" || host.endsWith(".5day4cast.com") || host === "localhost";
+  const allowedProto = proto === "https:" || (proto === "http:" && host === "localhost");
+  return Boolean(
+    allowedProto &&
+      allowedHost &&
+      typeof window.PublicKeyCredential !== "undefined" &&
+      navigator.credentials &&
+      typeof navigator.credentials.get === "function",
+  );
+}
+
+function bytesToHex(bytes) {
+  return Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+function hexToBytes(hex) {
+  const out = new Uint8Array(hex.length / 2);
+  for (let i = 0; i < out.length; i += 1) {
+    out[i] = parseInt(hex.slice(i * 2, i * 2 + 2), 16);
+  }
+  return out;
+}
+
+function bytesToBase64Url(bytes) {
+  let binary = "";
+  for (let i = 0; i < bytes.length; i += 1) {
+    binary += String.fromCharCode(bytes[i]);
+  }
+  return btoa(binary).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+}
+
+async function handlePasskeySignIn() {
+  const statusHint = byId("recover-passkey-status");
+  if (!isPasskeyOriginAllowed()) {
+    const msg =
+      "Passkeys are bound to 5day4cast.com and cannot be used from disk or another site. Use your saved recovery key (nsec) or encrypted Google Drive backup instead.";
+    if (statusHint) statusHint.textContent = msg;
+    setStatus(msg);
+    return;
+  }
+  try {
+    setStatus("Loading recovery WASM module…");
+    const wasm = await loadWasmClient();
+    const { salt_hex: saltHex } = wasm.call({ op: "passkey_prf_salt" });
+    const salt = hexToBytes(saltHex);
+    const challenge = new Uint8Array(32);
+    crypto.getRandomValues(challenge);
+
+    setStatus("Waiting for your passkey…");
+    const assertion = await navigator.credentials.get({
+      publicKey: {
+        rpId: window.location.hostname || "localhost",
+        challenge,
+        userVerification: "required",
+        extensions: { prf: { eval: { first: salt } } },
+      },
+    });
+    if (!assertion || !assertion.response) {
+      throw new Error("No passkey was selected.");
+    }
+    const userHandle = assertion.response.userHandle;
+    if (!userHandle || userHandle.byteLength !== 32) {
+      throw new Error("This passkey does not carry a 5day4cast account public key.");
+    }
+    const prfRes = assertion.getClientExtensionResults?.()?.prf?.results?.first;
+    if (!prfRes || prfRes.byteLength !== 32) {
+      throw new Error(
+        "Your passkey provider did not return a PRF secret. Use your saved recovery key (nsec) or encrypted Google Drive backup instead.",
+      );
+    }
+    const pubkeyHex = bytesToHex(new Uint8Array(userHandle));
+    const credentialId = bytesToBase64Url(new Uint8Array(assertion.rawId));
+    const prfBytes = new Uint8Array(prfRes);
+    const prfOutputHex = bytesToHex(prfBytes);
+    prfBytes.fill(0);
+    await runRecovery({ mode: "passkey", pubkey: pubkeyHex, credentialId, prfOutputHex });
+  } catch (err) {
+    const msg = err && err.message ? err.message : String(err);
+    if (statusHint) statusHint.textContent = msg;
+    setStatus(`Stopped: ${msg}`);
+  }
+}
+
 async function handleExtensionSignIn() {
   const statusHint = byId("recover-extension-status");
   if (!window.nostr || typeof window.nostr.getPublicKey !== "function") {
@@ -2210,7 +2297,65 @@ async function runRecovery(auth) {
       }
     }
 
-    if (auth.mode === "extension") {
+    const coordinatorOverride = byId("recover-coordinator").value.trim();
+    const extraRelays = parseLines(byId("recover-relays").value);
+    const oracleBase = (byId("recover-oracle").value.trim() || document.body.dataset.oracle || "").replace(/\/+$/, "");
+
+    let kitRelays = [];
+    const builtInFor = (net) => wasm.call({ op: "defaults", network: net });
+    let builtIn = builtInFor(activeNetwork);
+
+    if (auth.mode === "passkey") {
+      let passkeyKitRelays = [];
+      let kitCoord = "";
+      if (kitText) {
+        try {
+          const parsedKit = JSON.parse(kitText);
+          if (Array.isArray(parsedKit.relays)) passkeyKitRelays = parsedKit.relays;
+          if (typeof parsedKit.coordinator_pubkey === "string") kitCoord = parsedKit.coordinator_pubkey;
+        } catch (_) {}
+      }
+      let passkeyCoord = coordinatorOverride || kitCoord || builtIn.coordinator_pubkey || "";
+      if (!passkeyCoord && networkSetting === "auto") {
+        const signetDefaults = builtInFor("signet");
+        if (signetDefaults.coordinator_pubkey) {
+          activeNetwork = "signet";
+          builtIn = signetDefaults;
+          passkeyCoord = signetDefaults.coordinator_pubkey;
+        }
+      }
+      const keyRelays = [...new Set([...(builtIn.relays || []), ...passkeyKitRelays, ...extraRelays])];
+      let keyEvents = [];
+      if (passkeyCoord && keyRelays.length > 0) {
+        setStatus(`Looking up your passkey key record on ${keyRelays.length} relay(s)…`);
+        const keyFilterRes = wasm.call({
+          op: "passkey_key_filter",
+          pubkey: auth.pubkey,
+          network: activeNetwork,
+          coordinator_pubkey: passkeyCoord,
+        });
+        keyEvents = await queryRelays(
+          keyRelays,
+          [keyFilterRes.filter],
+          "Read passkey key record",
+        );
+      }
+      setStatus("Unsealing your recovery key with your passkey inside WebAssembly…");
+      try {
+        wasm.call({
+          op: "init_passkey",
+          pubkey: auth.pubkey,
+          credential_id: auth.credentialId,
+          prf_output_hex: auth.prfOutputHex,
+          network: activeNetwork,
+          coordinator_pubkey: passkeyCoord || undefined,
+          events: keyEvents,
+          kit: kitText || undefined,
+        });
+      } finally {
+        auth.prfOutputHex = "";
+      }
+    } else if (auth.mode === "extension") {
       wasm.call({ op: "init_pubkey", pubkey: auth.pubkey, network: activeNetwork });
     } else if (auth.mode === "drive_backup") {
       setStatus("Unsealing encrypted backup inside WebAssembly (scrypt)…");
@@ -2232,14 +2377,6 @@ async function runRecovery(auth) {
       // Wipe the input field immediately; the key now stays inside WASM.
       nsecInput.value = "";
     }
-
-    const coordinatorOverride = byId("recover-coordinator").value.trim();
-    const extraRelays = parseLines(byId("recover-relays").value);
-    const oracleBase = (byId("recover-oracle").value.trim() || document.body.dataset.oracle || "").replace(/\/+$/, "");
-
-    let kitRelays = [];
-    const builtInFor = (net) => wasm.call({ op: "defaults", network: net });
-    let builtIn = builtInFor(activeNetwork);
 
     if (coordinatorOverride) {
       wasm.call({ op: "set_coordinator", pubkey: coordinatorOverride });
@@ -2648,6 +2785,17 @@ document.addEventListener("DOMContentLoaded", () => {
     }
   }
   if (driveLoadBtn) driveLoadBtn.addEventListener("click", handleDriveLoad);
+
+  const passkeyBtn = byId("recover-passkey-btn");
+  const passkeyStatus = byId("recover-passkey-status");
+  const passkeyUnavailable = byId("recover-passkey-unavailable");
+  if (!isPasskeyOriginAllowed()) {
+    if (passkeyBtn) passkeyBtn.hidden = true;
+    if (passkeyStatus) passkeyStatus.hidden = true;
+    if (passkeyUnavailable) passkeyUnavailable.hidden = false;
+  } else if (passkeyBtn) {
+    passkeyBtn.addEventListener("click", handlePasskeySignIn);
+  }
 
   const extBtn = byId("recover-extension-btn");
   const extStatus = byId("recover-extension-status");

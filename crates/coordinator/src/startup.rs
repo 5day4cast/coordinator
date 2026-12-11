@@ -1270,6 +1270,15 @@ pub fn app(app_state: Arc<AppState>, api: &APISettings) -> Result<Router, anyhow
         .route("/username/change-password", post(change_password))
         .route("/username/forgot-password", post(forgot_password_challenge))
         .route("/username/reset-password", post(forgot_password_reset))
+        .route(
+            "/passkey/{pubkey}",
+            get(crate::api::routes::get_passkey_copies),
+        )
+        .route("/passkey", post(crate::api::routes::store_passkey_copy))
+        .route(
+            "/recovery-key-saved",
+            post(crate::api::routes::mark_recovery_key_saved),
+        )
         .route("/pow", post(signup_pow_challenge));
     let users_endpoints = limited(
         users_endpoints,
@@ -2794,6 +2803,202 @@ mod startup_tests {
         assert!(kit
             .relays
             .contains(&"wss://relay.picky.example".to_string()));
+
+        test.stop().await;
+    }
+
+    #[tokio::test]
+    async fn passkey_signup_multiple_copies_kit_and_pre_entry_save_gate() {
+        use crate::api::routes::{PasskeyCopiesResponse, RecoveryKeySavedResponse};
+        use crate::domain::recovery::RecoveryKit;
+        use crate::domain::users::StoredPasskeyCopy;
+        use nostr::ToBech32;
+
+        let test = TestState::start_with(|settings| {
+            settings.recovery_settings.enabled = true;
+            settings.recovery_settings.relays = vec!["wss://relay.operator.example".into()];
+        })
+        .await;
+        let public = test.public();
+
+        let keys = nostr::Keys::generate();
+        let npub = keys.public_key().to_bech32().unwrap();
+        let pubkey_hex = keys.public_key().to_hex();
+
+        let sign = |method: &str, path: &str, body: Option<&str>| {
+            let url = format!("{}{path}", test.state.remote_url);
+            let keys = keys.clone();
+            let method = method.to_string();
+            let body = body.map(str::to_string);
+            async move {
+                let mut builder = nostr::EventBuilder::new(nostr::Kind::HttpAuth, "").tags([
+                    nostr::Tag::parse(["u", &url]).unwrap(),
+                    nostr::Tag::parse(["method", &method]).unwrap(),
+                ]);
+                if let Some(payload) = body {
+                    use sha2::{Digest, Sha256};
+                    let hash = hex::encode(Sha256::digest(payload.as_bytes()));
+                    builder = builder.tag(nostr::Tag::parse(["payload", &hash]).unwrap());
+                }
+                let event = builder.sign_with_keys(&keys).unwrap();
+                format!(
+                    "Nostr {}",
+                    base64::Engine::encode(
+                        &base64::engine::general_purpose::STANDARD,
+                        serde_json::to_string(&event).unwrap()
+                    )
+                )
+            }
+        };
+
+        // 1. Register key-only account (same POST /register path as extension accounts).
+        test.state
+            .users_info
+            .register(
+                npub.clone(),
+                crate::api::routes::RegisterPayload {
+                    encrypted_bitcoin_private_key: "wallet-seed-ciphertext".into(),
+                    network: "regtest".into(),
+                    lightning_address: "pkplayer@mock-wallet.dev".into(),
+                    display_name: None,
+                },
+            )
+            .await
+            .unwrap();
+
+        // 2. Store two passkey copies for the same account (multiple passkeys -> same nsec).
+        for (cred_id, label) in [("cred-laptop", "Laptop"), ("cred-phone", "Phone")] {
+            let copy = StoredPasskeyCopy {
+                v: 1,
+                credential_id: cred_id.into(),
+                npub: npub.clone(),
+                cipher: "xchacha20poly1305".into(),
+                nonce: "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=".into(),
+                ciphertext: format!("sealed-for-{cred_id}"),
+                label: Some(label.into()),
+            };
+            let body = serde_json::to_string(&serde_json::json!({ "copy": copy })).unwrap();
+            let hdr = sign("POST", "/api/v1/users/passkey", Some(&body)).await;
+            let (status, _, resp_body) = send(
+                &public,
+                request(
+                    "POST",
+                    "/api/v1/users/passkey",
+                    &[
+                        ("authorization", &hdr),
+                        ("content-type", "application/json"),
+                    ],
+                    &body,
+                ),
+            )
+            .await;
+            assert_eq!(status, StatusCode::OK, "{resp_body}");
+        }
+
+        // 3. Unauthenticated GET /api/v1/users/passkey/{pubkey} works by hex and by npub.
+        for path in [
+            format!("/api/v1/users/passkey/{pubkey_hex}"),
+            format!("/api/v1/users/passkey/{npub}"),
+        ] {
+            let (status, _, body) = send(&public, request("GET", &path, &[], "")).await;
+            assert_eq!(status, StatusCode::OK, "{body}");
+            let parsed: PasskeyCopiesResponse = serde_json::from_str(&body).unwrap();
+            assert_eq!(parsed.nostr_pubkey, npub);
+            assert_eq!(parsed.copies.len(), 2);
+        }
+
+        // 4. Recovery kit includes plain-JSON `<blind>:key` event with both copies.
+        let hdr = sign("GET", "/api/v1/recovery/kit", None).await;
+        let (status, _, body) = send(
+            &public,
+            request(
+                "GET",
+                "/api/v1/recovery/kit",
+                &[("authorization", &hdr)],
+                "",
+            ),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        let kit: RecoveryKit = serde_json::from_str(&body).unwrap();
+        let key_ev = kit
+            .events
+            .iter()
+            .find(|ev| {
+                ev.tags.iter().any(|t| {
+                    t.as_slice().first().map(String::as_str) == Some("d")
+                        && t.as_slice().get(1).is_some_and(|v| v.ends_with(":key"))
+                })
+            })
+            .expect("recovery kit must carry <blind>:key event");
+        let key_record: serde_json::Value = serde_json::from_str(&key_ev.content).unwrap();
+        assert_eq!(key_record["type"], "key");
+        assert_eq!(key_record["copies"].as_array().unwrap().len(), 2);
+
+        // 5. Passkey account CANNOT request a paid ticket before saving its recovery key.
+        let comp_id = uuid::Uuid::now_v7();
+        let ticket_path = format!("/api/v1/competitions/{comp_id}/ticket");
+        let btc_pk = bitcoin::secp256k1::PublicKey::from_secret_key(
+            &bitcoin::secp256k1::Secp256k1::new(),
+            &bitcoin::secp256k1::SecretKey::from_slice(&[9u8; 32]).unwrap(),
+        );
+        let ticket_body = serde_json::to_string(&serde_json::json!({
+            "btc_pubkey": btc_pk.to_string(),
+        }))
+        .unwrap();
+        let hdr = sign("POST", &ticket_path, Some(&ticket_body)).await;
+        let (status, _, body) = send(
+            &public,
+            request(
+                "POST",
+                &ticket_path,
+                &[
+                    ("authorization", &hdr),
+                    ("content-type", "application/json"),
+                ],
+                &ticket_body,
+            ),
+        )
+        .await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+        let err_json: serde_json::Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(err_json["code"], "recovery_key_not_saved");
+
+        // 6. Marking recovery key saved lifts the gate (ticket request now reaches competition lookup -> 404).
+        let hdr = sign("POST", "/api/v1/users/recovery-key-saved", None).await;
+        let (status, _, body) = send(
+            &public,
+            request(
+                "POST",
+                "/api/v1/users/recovery-key-saved",
+                &[("authorization", &hdr)],
+                "",
+            ),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let saved_resp: RecoveryKeySavedResponse = serde_json::from_str(&body).unwrap();
+        assert!(saved_resp.recovery_key_saved);
+
+        let hdr = sign("POST", &ticket_path, Some(&ticket_body)).await;
+        let (status, _, body) = send(
+            &public,
+            request(
+                "POST",
+                &ticket_path,
+                &[
+                    ("authorization", &hdr),
+                    ("content-type", "application/json"),
+                ],
+                &ticket_body,
+            ),
+        )
+        .await;
+        assert_ne!(
+            status,
+            StatusCode::FORBIDDEN,
+            "gate should be cleared: {body}"
+        );
 
         test.stop().await;
     }

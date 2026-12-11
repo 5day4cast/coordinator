@@ -65,6 +65,10 @@ function initWasm() {
           makePassphraseVerifierWithKey: wasm.makePassphraseVerifierWithKey,
           verifyPassphraseVerifier: wasm.verifyPassphraseVerifier,
           verifyPassphraseVerifierWithKey: wasm.verifyPassphraseVerifierWithKey,
+          // Passkey WebAuthn PRF sealing/unsealing (shared/passkey.js).
+          passkeyPrfSalt: wasm.passkeyPrfSalt,
+          sealPasskeyNsec: wasm.sealPasskeyNsec,
+          unsealPasskeyNsec: wasm.unsealPasskeyNsec,
         };
         session.nostrClient = new wasm.NostrClientWrapper();
       })

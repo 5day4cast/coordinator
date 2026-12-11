@@ -105,7 +105,7 @@ pub async fn get_recovery_kit(
     };
     let npub = pubkey.to_bech32().unwrap_or_else(|never| match never {});
     let user_pubkey = pubkey.to_hex();
-    let (user, events, summary, player_relays) = tokio::join!(
+    let (user, events, summary, player_relays, passkey_copies) = tokio::join!(
         state.users_info.login(npub.clone()),
         state
             .coordinator
@@ -119,8 +119,10 @@ pub async fn get_recovery_kit(
             .coordinator
             .competition_store
             .player_recovery_relays(&user_pubkey),
+        state.users_info.get_passkey_copies(&npub),
     );
     let wallet_blob = user.ok().map(|user| user.encrypted_bitcoin_private_key);
+    let passkey_copies = passkey_copies.unwrap_or_default();
     let events = events.map_err(domain::Error::from)?;
     let player_relay_urls: Vec<String> = player_relays
         .map_err(domain::Error::from)?
@@ -129,9 +131,10 @@ pub async fn get_recovery_kit(
         .collect();
     let now = OffsetDateTime::now_utc().unix_timestamp().max(0) as u64;
     let kit = recovery
-        .kit_with_player_relays(
+        .kit_with_options(
             &pubkey,
             wallet_blob.as_deref(),
+            &passkey_copies,
             &events,
             &player_relay_urls,
             now,
