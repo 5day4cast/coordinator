@@ -346,6 +346,12 @@ impl CompetitionStore {
                  JOIN tickets t ON t.id = e.ticket_id
                  LEFT JOIN competition_pools p ON p.competition_id = e.event_id
                  WHERE t.paid_at IS NOT NULL
+                   AND e.event_id IN (
+                       SELECT value FROM json_each(?1)
+                       UNION
+                       SELECT competition_id FROM competition_pools
+                       WHERE parent_id IN (SELECT value FROM json_each(?1))
+                   )
                    AND COALESCE(p.parent_id, e.event_id) IN (SELECT value FROM json_each(?1))
                  GROUP BY 1",
             )
