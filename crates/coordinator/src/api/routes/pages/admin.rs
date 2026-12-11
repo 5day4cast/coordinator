@@ -410,7 +410,7 @@ pub async fn admin_create_competition_handler(
         .as_deref()
         .filter(|text| !text.is_empty())
     {
-        None => crate::infra::oracle::ScoringRules::Lines,
+        None => crate::infra::oracle::ScoringRules::Showdown,
         Some(text) => match crate::infra::oracle::ScoringRules::parse(text) {
             Some(rules) => rules,
             None => {
