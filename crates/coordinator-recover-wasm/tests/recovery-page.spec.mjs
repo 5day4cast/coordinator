@@ -13,12 +13,55 @@
 // 6. Request log lists outbound hosts and purposes.
 
 import assert from 'node:assert/strict';
-import { createHash } from 'node:crypto';
+import { createDecipheriv, createECDH, createHash, createHmac, timingSafeEqual } from 'node:crypto';
 import { readFileSync, writeFileSync, mkdtempSync, rmSync } from 'node:fs';
+import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { createRequire } from 'node:module';
+
+function hkdfExpandSha256(prk, info, length) {
+  const blocks = [];
+  let prev = Buffer.alloc(0);
+  let counter = 1;
+  while (Buffer.concat(blocks).length < length) {
+    prev = createHmac('sha256', prk).update(prev).update(info).update(Buffer.from([counter])).digest();
+    blocks.push(prev);
+    counter += 1;
+  }
+  return Buffer.concat(blocks).subarray(0, length);
+}
+
+function nip44DecryptV2(secretHex, peerXOnlyHex, payloadB64) {
+  const raw = Buffer.from(payloadB64, 'base64');
+  assert.equal(raw[0], 2, 'expected NIP-44 v2');
+  const nonce = raw.subarray(1, 33);
+  const ciphertext = raw.subarray(33, raw.length - 32);
+  const mac = raw.subarray(raw.length - 32);
+  const ecdh = createECDH('secp256k1');
+  ecdh.setPrivateKey(Buffer.from(secretHex, 'hex'));
+  const sharedX = ecdh.computeSecret(Buffer.concat([Buffer.from([0x02]), Buffer.from(peerXOnlyHex, 'hex')]));
+  const convKey = createHmac('sha256', Buffer.from('nip44-v2', 'utf8')).update(sharedX).digest();
+  const keys = hkdfExpandSha256(convKey, nonce, 76);
+  const chachaKey = keys.subarray(0, 32);
+  const chachaNonce = keys.subarray(32, 44);
+  const hmacKey = keys.subarray(44, 76);
+  const expectedMac = createHmac('sha256', hmacKey).update(nonce).update(ciphertext).digest();
+  assert.ok(timingSafeEqual(mac, expectedMac), 'invalid NIP-44 MAC');
+  // Node OpenSSL chacha20 IV is 16 bytes: 4-byte little-endian counter (0) || 12-byte nonce.
+  const iv = Buffer.concat([Buffer.alloc(4), chachaNonce]);
+  const decipher = createDecipheriv('chacha20', chachaKey, iv);
+  const padded = Buffer.concat([decipher.update(ciphertext), decipher.final()]);
+  const unpaddedLen = padded.readUInt16BE(0);
+  return padded.subarray(2, 2 + unpaddedLen).toString('utf8');
+}
+
+function xOnlyPubkeyFromSecret(secretHex) {
+  const ecdh = createECDH('secp256k1');
+  ecdh.setPrivateKey(Buffer.from(secretHex, 'hex'));
+  return ecdh.getPublicKey('hex', 'compressed').slice(2);
+}
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const htmlPath = process.argv[2];
@@ -269,6 +312,11 @@ try {
   await page.goto(fileUrl, { waitUntil: 'load' });
   assert.equal(await page.evaluate(() => window.origin), 'null');
 
+  // On file://, the page must explain that Nostr extensions do not inject into file:// pages.
+  const fileExtNotice = await page.textContent('#recover-extension-status');
+  assert.match(fileExtNotice, /file:\/\//i);
+  assert.match(fileExtNotice, /hosted/i);
+
   // Step 1: Load recovery key via the downloaded key-file picker (`5day4cast-recovery-key-*.txt`).
   await page.setInputFiles('#recover-key-file', keyFilePath);
   const loadedKey = await page.inputValue('#recover-nsec');
@@ -356,6 +404,144 @@ try {
   assert.deepEqual(pageErrors, [], `unexpected page errors: ${pageErrors.join('; ')}`);
 
   console.log('OK: file:// 5day4cast-recovery.html Mutinynet inspect + preview + broadcast + Arkade refund verified');
+
+  // Step 7: Hosted-origin sign-in with a NIP-07 Nostr extension (`window.nostr.nip44.decrypt`).
+  const httpServer = createServer((req, res) => {
+    res.setHeader('Content-Type', 'text/html; charset=utf-8');
+    res.end(html);
+  });
+  await new Promise((resolve) => httpServer.listen(0, '127.0.0.1', resolve));
+  const hostedUrl = `http://127.0.0.1:${httpServer.address().port}/`;
+  try {
+    const extPage = await context.newPage();
+    const extErrors = [];
+    const extBroadcasts = [];
+    let nip44DecryptCalls = 0;
+    extPage.on('pageerror', (err) => extErrors.push(String(err)));
+    await extPage.exposeFunction('__mockNip44Decrypt', (peerPubkey, ct) => {
+      nip44DecryptCalls += 1;
+      return nip44DecryptV2(bundle.player_secret_hex, peerPubkey, ct);
+    });
+    const playerPubkeyHex = xOnlyPubkeyFromSecret(bundle.player_secret_hex);
+    await extPage.addInitScript((pk) => {
+      window.nostr = {
+        getPublicKey: async () => pk,
+        nip44: {
+          decrypt: (peerPubkey, ct) => window.__mockNip44Decrypt(peerPubkey, ct),
+        },
+      };
+    }, playerPubkeyHex);
+
+    await extPage.routeWebSocket(/wss:\/\/.*/, (ws) => {
+      ws.onMessage((raw) => {
+        let msg;
+        try {
+          msg = JSON.parse(String(raw));
+        } catch (_) {
+          return;
+        }
+        if (!Array.isArray(msg) || msg[0] !== 'REQ') return;
+        const subId = msg[1];
+        const filters = msg.slice(2);
+        for (const ev of bundle.events) {
+          const matches = filters.some((f) => {
+            if (f.kinds && !f.kinds.includes(ev.kind)) return false;
+            if (f.authors && !f.authors.includes(ev.pubkey)) return false;
+            if (f['#b']) {
+              const bTag = ev.tags.find((t) => t[0] === 'b');
+              if (!bTag || !f['#b'].includes(bTag[1])) return false;
+            }
+            if (f['#c']) {
+              const cTag = ev.tags.find((t) => t[0] === 'c');
+              if (!cTag || !f['#c'].includes(cTag[1])) return false;
+            }
+            return true;
+          });
+          if (matches) ws.send(JSON.stringify(['EVENT', subId, ev]));
+        }
+        ws.send(JSON.stringify(['EOSE', subId]));
+      });
+    });
+
+    await extPage.route(/^https:\/\/.*/, async (route) => {
+      const req = route.request();
+      const url = req.url();
+      if (url.startsWith('https://mutinynet.com/api')) {
+        const apiPath = url.slice('https://mutinynet.com/api'.length);
+        if (req.method() === 'POST' && apiPath === '/tx') {
+          extBroadcasts.push(req.postData() || '');
+          return route.fulfill({ status: 200, contentType: 'text/plain', body: 'ok' });
+        }
+        if (apiPath === '/blocks/tip/hash') {
+          return route.fulfill({ status: 200, contentType: 'text/plain', body: '00'.repeat(32) });
+        }
+        if (apiPath === `/block/${'00'.repeat(32)}`) {
+          return route.fulfill({
+            status: 200,
+            contentType: 'application/json',
+            body: JSON.stringify({ height: 1000, mediantime: 1899990000 }),
+          });
+        }
+        if (apiPath.startsWith('/block-height/')) {
+          return route.fulfill({ status: 200, contentType: 'text/plain', body: '11'.repeat(32) });
+        }
+        if (apiPath === `/block/${'11'.repeat(32)}`) {
+          return route.fulfill({
+            status: 200,
+            contentType: 'application/json',
+            body: JSON.stringify({ height: 856, mediantime: 1899990000 - 144 * 30 }),
+          });
+        }
+        const statusMatch = apiPath.match(/^\/tx\/([0-9a-f]{64})\/status$/);
+        if (statusMatch && knownFundingTxids.has(statusMatch[1])) {
+          return route.fulfill({
+            status: 200,
+            contentType: 'application/json',
+            body: JSON.stringify({ confirmed: true, block_height: 900 }),
+          });
+        }
+        if (/^\/tx\/([0-9a-f]{64})\/outspend\/(\d+)$/.test(apiPath)) {
+          return route.fulfill({
+            status: 200,
+            contentType: 'application/json',
+            body: JSON.stringify({ spent: false }),
+          });
+        }
+      }
+      return route.fulfill({ status: 404, body: 'not mocked' });
+    });
+
+    await extPage.goto(hostedUrl, { waitUntil: 'load' });
+    await extPage.locator('details.settings summary').click();
+    await extPage.fill('#recover-coordinator', bundle.coordinator_pubkey);
+    assert.equal(await extPage.inputValue('#recover-nsec'), '');
+
+    await extPage.click('#recover-extension-btn');
+    await extPage.waitForSelector('.entry-card', { timeout: 15000 });
+
+    assert.ok(nip44DecryptCalls >= 2, 'extension must decrypt records and wallet_blob via nip44');
+    assert.equal(await extPage.locator('.entry-card').count(), 1 + bundle.won_entries.length);
+
+    const extWonCard = extPage.locator(`.entry-card[data-entry-id="${wholeWon.entry_id}"]`);
+    await extWonCard.locator('button[type="submit"]').click();
+    await extWonCard.locator('.preview-box').waitFor({ timeout: 10000 });
+    assert.equal(extBroadcasts.length, 0);
+    await extWonCard.locator('button[data-action="broadcast"]').click();
+    await extPage.waitForFunction(
+      (id) => {
+        const el = document.querySelector(`.entry-card[data-entry-id="${id}"] .broadcast-log`);
+        return el && el.textContent.includes('broadcast');
+      },
+      wholeWon.entry_id,
+      { timeout: 10000 },
+    );
+    assert.equal(extBroadcasts.length, 1);
+    assert.deepEqual(extErrors, [], `unexpected extension page errors: ${extErrors.join('; ')}`);
+    await extPage.close();
+    console.log('OK: NIP-07 window.nostr.nip44.decrypt extension recovery verified');
+  } finally {
+    await new Promise((resolve) => httpServer.close(resolve));
+  }
 } finally {
   if (browser) await browser.close();
   rmSync(scratchDir, { recursive: true, force: true });

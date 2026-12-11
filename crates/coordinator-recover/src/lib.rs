@@ -37,7 +37,9 @@ pub mod native;
 pub use identity::Identity;
 pub use keys::{EntryKey, WalletSeed};
 pub use nostr_min::{Event, PublicKey};
-pub use session::{network as parse_network, ClaimPlan, ClaimTx, Deadline, EscrowTarget, Session};
+pub use session::{
+    network as parse_network, ClaimPlan, ClaimTx, Deadline, DecryptRequest, EscrowTarget, Session,
+};
 
 use uuid::Uuid;
 

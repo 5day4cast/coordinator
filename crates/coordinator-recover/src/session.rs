@@ -75,6 +75,14 @@ pub struct ClaimPlan {
     pub deadline: Option<Deadline>,
 }
 
+/// One NIP-44 ciphertext that an external signer (such as a browser NIP-07 extension) must
+/// decrypt before [`Session::load`] can proceed.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct DecryptRequest {
+    pub peer_pubkey: String,
+    pub ciphertext: String,
+}
+
 /// Metadata needed to query arkd for one entry's funded escrow.
 #[derive(Debug, Clone, Serialize)]
 pub struct EscrowTarget {
@@ -250,6 +258,86 @@ impl Session {
                 self.events.push(event);
             }
         }
+    }
+
+    /// Ciphertexts that must be decrypted externally (e.g. via `window.nostr.nip44.decrypt`)
+    /// before [`Session::recorded_networks`] and [`Session::load`] can open them.
+    ///
+    /// First returns encrypted player records (sent by the coordinator); once the wallet record is
+    /// decrypted and supplied via [`Session::provide_decrypted`], returns the self-encrypted
+    /// `wallet_blob` inside it. Returns an empty list when no external decryption is needed.
+    pub fn pending_decryptions(&self) -> Vec<DecryptRequest> {
+        if !self.identity.needs_external_decrypt() {
+            return Vec::new();
+        }
+        let Ok(coordinator) = self.coordinator() else {
+            return Vec::new();
+        };
+        let blind = self.identity.blind_tag(&coordinator);
+        let newest = spec::newest_by_d(&self.events, &coordinator);
+        let ours = |d: &String, event: &Event| {
+            spec::tag(event, "b") == Some(blind.as_str()) && d.starts_with(&blind)
+        };
+        let wallet_d = spec::wallet_d(&blind);
+        let entry_prefix = spec::entry_d_prefix(&blind);
+
+        let wallet_cts: Vec<String> = newest
+            .iter()
+            .filter(|(d, event)| ours(d, event) && **d == wallet_d)
+            .map(|(_, event)| event.content.clone())
+            .chain(self.kits.iter().filter_map(|kit| kit.wallet.clone()))
+            .collect();
+        let entry_cts: Vec<String> = newest
+            .iter()
+            .filter(|(d, event)| ours(d, event) && d.starts_with(&entry_prefix))
+            .map(|(_, event)| event.content.clone())
+            .chain(self.kits.iter().flat_map(|kit| kit.entries.clone()))
+            .collect();
+
+        let mut requests = Vec::new();
+        let mut push_unique = |peer: &PublicKey, ciphertext: &str| {
+            if self.identity.has_decrypted(peer, ciphertext) {
+                return;
+            }
+            let peer_hex = peer.to_hex();
+            if !requests
+                .iter()
+                .any(|r: &DecryptRequest| r.peer_pubkey == peer_hex && r.ciphertext == ciphertext)
+            {
+                requests.push(DecryptRequest {
+                    peer_pubkey: peer_hex,
+                    ciphertext: ciphertext.to_owned(),
+                });
+            }
+        };
+
+        for ct in wallet_cts.iter().chain(&entry_cts) {
+            push_unique(&coordinator, ct);
+        }
+
+        // Once any wallet record has been decrypted, also ask for its inner self-encrypted
+        // `wallet_blob` so the wallet seed can be opened inside WASM.
+        let user_pk = self.identity.pubkey();
+        for ct in &wallet_cts {
+            if let Ok(plaintext) = self.identity.decrypt(&coordinator, ct, "wallet record") {
+                if let Ok(record) = serde_json::from_str::<WalletRecord>(&plaintext) {
+                    push_unique(&user_pk, &record.wallet_blob);
+                }
+            }
+        }
+
+        requests
+    }
+
+    /// Supply a NIP-44 plaintext decrypted externally for `(peer_pubkey, ciphertext)`.
+    pub fn provide_decrypted(
+        &mut self,
+        peer_pubkey: PublicKey,
+        ciphertext: String,
+        plaintext: String,
+    ) {
+        self.identity
+            .provide_decrypted(peer_pubkey, ciphertext, plaintext);
     }
 
     /// Decrypt everything found so far: the wallet seed, entry records, competitions, and each
