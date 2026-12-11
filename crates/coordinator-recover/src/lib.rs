@@ -31,6 +31,7 @@ pub mod inspect;
 mod keys;
 pub mod nip65;
 pub mod nostr_min;
+pub mod passkey;
 mod session;
 pub mod spec;
 

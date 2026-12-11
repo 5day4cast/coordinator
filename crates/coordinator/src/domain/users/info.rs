@@ -122,6 +122,53 @@ impl UserInfo {
             .await
     }
 
+    pub async fn add_passkey_copy(
+        &self,
+        nostr_pubkey: &str,
+        copy: &crate::domain::users::StoredPasskeyCopy,
+    ) -> Result<Vec<crate::domain::users::StoredPasskeyCopy>, Error> {
+        self.user_store.add_passkey_copy(nostr_pubkey, copy).await
+    }
+
+    pub async fn get_passkey_copies(
+        &self,
+        nostr_pubkey: &str,
+    ) -> Result<Vec<crate::domain::users::StoredPasskeyCopy>, Error> {
+        self.user_store.get_passkey_copies(nostr_pubkey).await
+    }
+
+    pub async fn has_passkey(&self, nostr_pubkey: &str) -> Result<bool, Error> {
+        self.user_store.has_passkey(nostr_pubkey).await
+    }
+
+    pub async fn is_recovery_key_saved(&self, nostr_pubkey: &str) -> Result<bool, Error> {
+        Ok(self
+            .user_store
+            .get_recovery_key_saved_at(nostr_pubkey)
+            .await?
+            .is_some())
+    }
+
+    pub async fn mark_recovery_key_saved(
+        &self,
+        nostr_pubkey: &str,
+        saved_at: i64,
+    ) -> Result<(), Error> {
+        self.user_store
+            .mark_recovery_key_saved(nostr_pubkey, saved_at)
+            .await
+    }
+
+    /// Passkey accounts complete sign-up in one tap, but must save their recovery key one way
+    /// before their first paid entry (FCAST-26).
+    pub async fn requires_recovery_key_save(&self, nostr_pubkey: &str) -> Result<bool, Error> {
+        let (has_pk, saved_at) = tokio::join!(
+            self.user_store.has_passkey(nostr_pubkey),
+            self.user_store.get_recovery_key_saved_at(nostr_pubkey),
+        );
+        Ok(has_pk? && saved_at?.is_none())
+    }
+
     pub async fn get_user_by_username(&self, username: &str) -> Result<User, Error> {
         self.user_store.get_user_by_username(username).await
     }

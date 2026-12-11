@@ -8,6 +8,18 @@ use crate::{
     infra::db::{parse_required_datetime, DBConnection},
 };
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StoredPasskeyCopy {
+    pub v: u8,
+    pub credential_id: String,
+    pub npub: String,
+    pub cipher: String,
+    pub nonce: String,
+    pub ciphertext: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct User {
     pub nostr_pubkey: String,
@@ -390,6 +402,121 @@ impl UserStore {
         .bind(&nostr_pubkey)
         .execute(&mut *conn)
         .await?;
+        Ok(())
+    }
+
+    pub async fn add_passkey_copy(
+        &self,
+        nostr_pubkey: &str,
+        copy: &StoredPasskeyCopy,
+    ) -> Result<Vec<StoredPasskeyCopy>, Error> {
+        self.add_passkey_copy_owned(nostr_pubkey.to_string(), copy.clone())
+            .await
+    }
+
+    #[sole_writer::write(db = self.db_connection, conn, now)]
+    async fn add_passkey_copy_owned(
+        &self,
+        nostr_pubkey: String,
+        copy: StoredPasskeyCopy,
+    ) -> Result<Vec<StoredPasskeyCopy>, Error> {
+        let sealed_json = serde_json::to_string(&copy)?;
+        sqlx::query(
+            "INSERT INTO user_passkeys (nostr_pubkey, credential_id, sealed_nsec, label, created_at)
+             VALUES (?, ?, ?, ?, ?)
+             ON CONFLICT(nostr_pubkey, credential_id) DO UPDATE SET
+                sealed_nsec = excluded.sealed_nsec,
+                label = excluded.label",
+        )
+        .bind(&nostr_pubkey)
+        .bind(&copy.credential_id)
+        .bind(&sealed_json)
+        .bind(&copy.label)
+        .bind(now.unix_timestamp())
+        .execute(&mut *conn)
+        .await?;
+
+        let rows: Vec<String> = sqlx::query_scalar(
+            "SELECT sealed_nsec FROM user_passkeys
+             WHERE nostr_pubkey = ?
+             ORDER BY created_at ASC, credential_id ASC",
+        )
+        .bind(&nostr_pubkey)
+        .fetch_all(&mut *conn)
+        .await?;
+        rows.into_iter()
+            .map(|raw| serde_json::from_str::<StoredPasskeyCopy>(&raw).map_err(Error::from))
+            .collect()
+    }
+
+    pub async fn get_passkey_copies(
+        &self,
+        nostr_pubkey: &str,
+    ) -> Result<Vec<StoredPasskeyCopy>, Error> {
+        let rows: Vec<String> = sqlx::query_scalar(
+            "SELECT sealed_nsec FROM user_passkeys
+             WHERE nostr_pubkey = ?
+             ORDER BY created_at ASC, credential_id ASC",
+        )
+        .bind(nostr_pubkey)
+        .fetch_all(self.db_connection.read())
+        .await?;
+        rows.into_iter()
+            .map(|raw| serde_json::from_str::<StoredPasskeyCopy>(&raw).map_err(Error::from))
+            .collect()
+    }
+
+    pub async fn has_passkey(&self, nostr_pubkey: &str) -> Result<bool, Error> {
+        let exists: i64 =
+            sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM user_passkeys WHERE nostr_pubkey = ?)")
+                .bind(nostr_pubkey)
+                .fetch_one(self.db_connection.read())
+                .await?;
+        Ok(exists == 1)
+    }
+
+    pub async fn get_recovery_key_saved_at(
+        &self,
+        nostr_pubkey: &str,
+    ) -> Result<Option<i64>, Error> {
+        let saved_at: Option<Option<i64>> =
+            sqlx::query_scalar("SELECT recovery_key_saved_at FROM user WHERE nostr_pubkey = ?")
+                .bind(nostr_pubkey)
+                .fetch_optional(self.db_connection.read())
+                .await?;
+        Ok(saved_at.flatten())
+    }
+
+    pub async fn mark_recovery_key_saved(
+        &self,
+        nostr_pubkey: &str,
+        saved_at: i64,
+    ) -> Result<(), Error> {
+        self.mark_recovery_key_saved_owned(nostr_pubkey.to_string(), saved_at)
+            .await
+    }
+
+    #[sole_writer::write(db = self.db_connection, conn, now)]
+    async fn mark_recovery_key_saved_owned(
+        &self,
+        nostr_pubkey: String,
+        saved_at: i64,
+    ) -> Result<(), Error> {
+        let updated = sqlx::query(
+            "UPDATE user
+             SET recovery_key_saved_at = COALESCE(recovery_key_saved_at, ?),
+                 updated_at = ?
+             WHERE nostr_pubkey = ?",
+        )
+        .bind(saved_at)
+        .bind(now)
+        .bind(&nostr_pubkey)
+        .execute(&mut *conn)
+        .await?
+        .rows_affected();
+        if updated == 0 {
+            return Err(Error::NotFound("User not found".to_string()));
+        }
         Ok(())
     }
 

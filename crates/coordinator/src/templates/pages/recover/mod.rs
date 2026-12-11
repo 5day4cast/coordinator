@@ -128,6 +128,17 @@ fn recover_body() -> Markup {
                         "; Google learns that you use 5day4cast, though it cannot read your key without your passphrase."
                     }
                 }
+                div class="field" id="recover-passkey-section" {
+                    button type="button" id="recover-passkey-btn" class="btn btn-secondary" {
+                        "Use my passkey"
+                    }
+                    p class="hint" id="recover-passkey-status" {
+                        "Uses your 5day4cast.com passkey directly in this page to unseal your recovery key from relays or your recovery file; no server takes part."
+                    }
+                    p class="hint" id="recover-passkey-unavailable" hidden {
+                        "Passkeys are bound to 5day4cast.com and cannot be used from disk or another site. Use your saved recovery key (nsec) or encrypted Google Drive backup instead."
+                    }
+                }
                 div class="field" {
                     button type="button" id="recover-extension-btn" class="btn btn-secondary" {
                         "Sign in with Nostr extension"

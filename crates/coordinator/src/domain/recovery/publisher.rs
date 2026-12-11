@@ -472,19 +472,40 @@ impl RecoveryPublisher {
             let d_tag = self.recovery.wallet_d_tag(&user);
             let digest = content_digest(&serde_json::to_string(&record)?);
             let needed = restore.contains(&user.to_hex());
-            let Some(created_at) = next_version(&outbox, &d_tag, &digest, needed, now) else {
-                continue;
-            };
-            let event = self.recovery.wallet_event(&user, &record, created_at)?;
-            events.push(outbox_event(
-                d_tag,
-                "wallet",
-                Some(&user),
-                None,
-                digest,
-                &event,
-                created_at,
-            ));
+            if let Some(created_at) = next_version(&outbox, &d_tag, &digest, needed, now) {
+                let event = self.recovery.wallet_event(&user, &record, created_at)?;
+                events.push(outbox_event(
+                    d_tag,
+                    "wallet",
+                    Some(&user),
+                    None,
+                    digest,
+                    &event,
+                    created_at,
+                ));
+            }
+
+            if let Ok(copies) = self.users.get_passkey_copies(&npub).await {
+                if !copies.is_empty() {
+                    let key_record = self.recovery.key_record(&user, copies);
+                    let key_d_tag = self.recovery.key_d_tag(&user);
+                    let key_digest = content_digest(&serde_json::to_string(&key_record)?);
+                    if let Some(key_ts) =
+                        next_version(&outbox, &key_d_tag, &key_digest, needed, now)
+                    {
+                        let key_event = self.recovery.key_event(&user, &key_record, key_ts)?;
+                        events.push(outbox_event(
+                            key_d_tag,
+                            "key",
+                            Some(&user),
+                            None,
+                            key_digest,
+                            &key_event,
+                            key_ts,
+                        ));
+                    }
+                }
+            }
         }
         self.put(events, now).await
     }

@@ -863,7 +863,7 @@ impl CompetitionStore {
                AND e.settled_at IS NULL AND e.deleted_at IS NULL";
         sqlx::query(sqlx::AssertSqlSafe(format!(
             "UPDATE recovery_outbox SET settled_at = ?
-             WHERE kind = 'wallet' AND settled_at IS NULL AND deleted_at IS NULL
+             WHERE kind IN ('wallet', 'key') AND settled_at IS NULL AND deleted_at IS NULL
                AND NOT EXISTS ({UNSETTLED_ENTRY})"
         )))
         .bind(now)
@@ -871,19 +871,19 @@ impl CompetitionStore {
         .await?;
         sqlx::query(sqlx::AssertSqlSafe(format!(
             "UPDATE recovery_outbox SET settled_at = NULL
-             WHERE kind = 'wallet' AND settled_at IS NOT NULL AND EXISTS ({UNSETTLED_ENTRY})"
+             WHERE kind IN ('wallet', 'key') AND settled_at IS NOT NULL AND EXISTS ({UNSETTLED_ENTRY})"
         )))
         .execute(&mut *conn)
         .await?;
         Ok(())
     }
 
-    /// Hex pubkeys of players whose wallet record was retired but who have an entry record
-    /// whose money is not settled: their wallet record is published again.
+    /// Hex pubkeys of players whose wallet or passkey key record was retired but who have an
+    /// entry record whose money is not settled: those records are published again.
     pub async fn recovery_wallets_to_restore(&self) -> Result<Vec<String>, sqlx::Error> {
         sqlx::query_scalar(
-            "SELECT w.user_pubkey FROM recovery_outbox w
-             WHERE w.kind = 'wallet' AND w.deleted_at IS NOT NULL AND w.user_pubkey IS NOT NULL
+            "SELECT DISTINCT w.user_pubkey FROM recovery_outbox w
+             WHERE w.kind IN ('wallet', 'key') AND w.deleted_at IS NOT NULL AND w.user_pubkey IS NOT NULL
                AND EXISTS (SELECT 1 FROM recovery_outbox e
                            WHERE e.kind = 'entry' AND e.user_pubkey = w.user_pubkey
                              AND e.settled_at IS NULL AND e.deleted_at IS NULL)

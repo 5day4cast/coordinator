@@ -327,6 +327,9 @@ function resetRegisterModal() {
   const extensionError = document.querySelector("#extensionRegisterError");
   if (extensionError) extensionError.textContent = "";
 
+  const passkeyError = document.querySelector("#passkeyRegisterError");
+  if (passkeyError) passkeyError.textContent = "";
+
   const usernameInput = document.getElementById("registerUsernameInput");
   if (usernameInput) usernameInput.value = "";
 
@@ -336,7 +339,11 @@ function resetRegisterModal() {
   const confirmInput = document.getElementById("registerPasswordConfirm");
   if (confirmInput) confirmInput.value = "";
 
-  for (const id of ["registerLightningAddress", "extensionLightningAddress"]) {
+  for (const id of [
+    "registerLightningAddress",
+    "passkeyLightningAddress",
+    "extensionLightningAddress",
+  ]) {
     const input = document.getElementById(id);
     if (input) input.value = "";
     const source = document.getElementById(`${id}Source`);
@@ -345,7 +352,11 @@ function resetRegisterModal() {
       updateSignupWalletChoice(source);
     }
   }
-  for (const id of ["usernameSatchelSetup", "extensionSatchelSetup"]) {
+  for (const id of [
+    "usernameSatchelSetup",
+    "passkeySatchelSetup",
+    "extensionSatchelSetup",
+  ]) {
     document.getElementById(id)?.classList.add("is-hidden");
   }
   for (const field of document.querySelectorAll("#registerModal .avatar-field")) {
@@ -508,9 +519,98 @@ class AuthManager {
     this.authorizedClient = null;
     this.pendingRegistration = null;
     this.recoveryKeySavedAction = false;
+    this.passkeyGateSavedAction = false;
+    this.passkeyGateResolver = null;
     this.revealRecoveryUsername = null;
     this.forgotChallenge = null;
     this.forgotNpub = null;
+  }
+
+  updatePasskeyGateButton() {
+    const btn = document.getElementById("passkeyGateConfirmButton");
+    const checkbox = document.getElementById("passkeyGateNsecSavedCheckbox");
+    if (btn) {
+      btn.disabled = !(this.passkeyGateSavedAction && Boolean(checkbox?.checked));
+    }
+  }
+
+  markPasskeyGateSaved(methodText) {
+    this.passkeyGateSavedAction = true;
+    const status = document.getElementById("passkeyGateSaveStatus");
+    if (status) status.textContent = methodText;
+    this.updatePasskeyGateButton();
+  }
+
+  finishPasskeyGate(saved) {
+    clearRecoveryKeyControls("passkeyGate", "passkeyGateNsecDisplay");
+    const checkbox = document.getElementById("passkeyGateNsecSavedCheckbox");
+    if (checkbox) checkbox.checked = false;
+    const errEl = document.getElementById("passkeyGateError");
+    if (errEl) errEl.textContent = "";
+    this.passkeyGateSavedAction = false;
+    this.updatePasskeyGateButton();
+    const resolve = this.passkeyGateResolver;
+    this.passkeyGateResolver = null;
+    if (resolve) resolve(Boolean(saved));
+  }
+
+  async ensureRecoveryKeySavedBeforeEntry() {
+    if (!session.requiresRecoveryKeySave) return true;
+    if (!session.nostrClient?.isSignerReady?.()) return false;
+    const nsec = session.nostrClient.recoveryKey();
+    const npub = await session.nostrClient.getPublicKey();
+    clearRecoveryKeyControls("passkeyGate", "passkeyGateNsecDisplay");
+    this.passkeyGateSavedAction = false;
+    const checkbox = document.getElementById("passkeyGateNsecSavedCheckbox");
+    if (checkbox) checkbox.checked = false;
+    const errEl = document.getElementById("passkeyGateError");
+    if (errEl) errEl.textContent = "";
+    populateRecoveryKeyControls("passkeyGate", "passkeyGateNsecDisplay", npub.slice(0, 14), nsec);
+    this.updatePasskeyGateButton();
+
+    const modal = document.getElementById("passkeySaveKeyModal");
+    if (!modal) return false;
+    return new Promise((resolve) => {
+      this.passkeyGateResolver = resolve;
+      openModal(modal);
+    });
+  }
+
+  async handlePasskeyGateConfirm() {
+    const errEl = document.getElementById("passkeyGateError");
+    const btn = document.getElementById("passkeyGateConfirmButton");
+    if (errEl) errEl.textContent = "";
+    const checkbox = document.getElementById("passkeyGateNsecSavedCheckbox");
+    if (!this.passkeyGateSavedAction || !checkbox?.checked) {
+      if (errEl) errEl.textContent = "Please save your recovery key and tick the confirmation box.";
+      return;
+    }
+    if (btn) {
+      btn.disabled = true;
+      btn.classList.add("is-loading");
+    }
+    try {
+      const client =
+        this.authorizedClient || new AuthorizedClient(session.nostrClient, this.apiBase);
+      const savedResp = await client.post(`${this.apiBase}/api/v1/users/recovery-key-saved`);
+      await savedResp.text().catch(() => null);
+      session.requiresRecoveryKeySave = false;
+      const resolve = this.passkeyGateResolver;
+      this.passkeyGateResolver = null;
+      closeModal(document.getElementById("passkeySaveKeyModal"));
+      clearRecoveryKeyControls("passkeyGate", "passkeyGateNsecDisplay");
+      if (resolve) resolve(true);
+    } catch (error) {
+      console.error("Failed to record recovery key save:", error);
+      if (errEl) {
+        errEl.textContent = "Could not confirm recovery key backup. Please try again.";
+      }
+    } finally {
+      if (btn) {
+        btn.classList.remove("is-loading");
+        this.updatePasskeyGateButton();
+      }
+    }
   }
 
   updateStep2CompleteButton() {
@@ -538,11 +638,19 @@ class AuthManager {
       ?.addEventListener("click", () => this.handleExtensionLogin());
 
     document
+      .getElementById("passkeyLoginButton")
+      ?.addEventListener("click", () => this.handlePasskeyLogin());
+
+    document
       .getElementById("usernameRegisterStep1Button")
       ?.addEventListener("click", () => this.handleUsernameRegisterStep1());
     document
       .getElementById("usernameRegisterStep2Button")
       ?.addEventListener("click", () => this.handleUsernameRegisterStep2());
+
+    document
+      .getElementById("passkeyRegisterButton")
+      ?.addEventListener("click", () => this.handlePasskeyRegistration());
 
     document
       .getElementById("extensionRegisterButton")
@@ -555,6 +663,28 @@ class AuthManager {
       () => this.pendingRegistration?.username || "",
       (msg) => this.markRecoveryKeySaved(msg),
     );
+
+    attachRecoveryKeySaveControls(
+      "passkeyGate",
+      "passkeyGateNsecDisplay",
+      "copyPasskeyGateNsec",
+      () => "",
+      (msg) => this.markPasskeyGateSaved(msg),
+    );
+    document
+      .getElementById("passkeyGateNsecSavedCheckbox")
+      ?.addEventListener("change", () => this.updatePasskeyGateButton());
+    document
+      .getElementById("passkeyGateConfirmButton")
+      ?.addEventListener("click", () => this.handlePasskeyGateConfirm());
+    document
+      .getElementById("passkeyGateCancelButton")
+      ?.addEventListener("click", () =>
+        closeModal(document.getElementById("passkeySaveKeyModal")),
+      );
+    document
+      .getElementById("passkeySaveKeyModal")
+      ?.addEventListener("fw:modal-closed", () => this.finishPasskeyGate(false));
 
     attachRecoveryKeySaveControls(
       "reveal",
@@ -1014,6 +1144,139 @@ class AuthManager {
     }
   }
 
+  async handlePasskeyRegistration() {
+    window.fdcMark?.("signup_start");
+    const errorElement = document.querySelector("#passkeyRegisterError");
+    const button = document.getElementById("passkeyRegisterButton");
+    if (errorElement) errorElement.textContent = "";
+
+    let lightningAddress = normalizeLightningAddress(
+      document.getElementById("passkeyLightningAddress")?.value,
+    );
+    const useSatchel = signupUsesSatchel("passkeyLightningAddress");
+    const addressError = useSatchel ? null : validateLightningAddress(lightningAddress);
+    if (addressError) {
+      window.fdcMark?.("signup_validation_fail");
+      if (errorElement) errorElement.textContent = addressError;
+      return;
+    }
+    if (!(await this.walletReady(errorElement))) return;
+
+    if (button) {
+      button.disabled = true;
+      button.classList.add("is-loading");
+    }
+    try {
+      let prepared = this.pendingPasskeyRegistration;
+      if (!prepared) {
+        session.nostrClient.initialize(session.wasm.SignerType.PrivateKey, null);
+        const pubkeyHex = await session.nostrClient.getPublicKeyHex();
+        const npub = await session.nostrClient.getPublicKey();
+        const nsec = session.nostrClient.recoveryKey();
+        const { credentialId, prfOutput } = await createPasskeyWithPrf({
+          pubkeyHex,
+          displayName: npub.slice(0, 14),
+        });
+        const copyJson = session.wasm.sealPasskeyNsec(nsec, prfOutput, credentialId, null);
+        prepared = { copy: JSON.parse(copyJson) };
+        this.pendingPasskeyRegistration = prepared;
+      }
+
+      if (useSatchel) {
+        const setup = document.getElementById("passkeySatchelSetup");
+        if (setup?.classList.contains("is-hidden")) {
+          setup.classList.remove("is-hidden");
+          if (button) button.textContent = "Finish signup";
+          return;
+        }
+        lightningAddress = await signupSatchelAddress();
+      }
+
+      this.authorizedClient = new AuthorizedClient(
+        session.nostrClient,
+        this.apiBase,
+      );
+      await this.performRegistration(lightningAddress, {
+        buttonId: "passkeyRegisterButton",
+        avatarName: "registerPasskeyAvatar",
+        readProfile: false,
+      });
+      const passkeyResp = await this.authorizedClient.post(
+        `${this.apiBase}/api/v1/users/passkey`,
+        {
+          copy: prepared.copy,
+        },
+      );
+      await passkeyResp.json().catch(() => null);
+      this.pendingPasskeyRegistration = null;
+      window.fdcMark?.("signup_ok");
+      await this.performLogin();
+    } catch (error) {
+      window.fdcMark?.("signup_fail");
+      console.error("Passkey registration failed:", error);
+      const data = await error.response?.json().catch(() => null);
+      if (errorElement) {
+        errorElement.textContent =
+          data?.error || error?.message || "Passkey sign-up failed. Please try again.";
+      }
+    } finally {
+      if (button) {
+        button.disabled = false;
+        button.classList.remove("is-loading");
+      }
+    }
+  }
+
+  async handlePasskeyLogin() {
+    window.fdcMark?.("login_start");
+    const errorElement = document.querySelector("#passkeyLoginError");
+    const button = document.getElementById("passkeyLoginButton");
+    if (errorElement) errorElement.textContent = "";
+    if (!(await this.walletReady(errorElement))) return;
+
+    if (button) {
+      button.disabled = true;
+      button.classList.add("is-loading");
+    }
+    try {
+      const { pubkeyHex, credentialId, prfOutput } = await getPasskeyWithPrf();
+      const resp = await fetch(
+        `${this.apiBase}/api/v1/users/passkey/${encodeURIComponent(pubkeyHex)}`,
+      );
+      if (resp.status === 404) {
+        throw new Error("No passkey account found for this passkey. Please sign up first.");
+      }
+      if (!resp.ok) {
+        throw new Error(`Could not load passkey backup (HTTP ${resp.status}).`);
+      }
+      const data = await resp.json();
+      const copies = Array.isArray(data.copies) ? data.copies : [];
+      const match = copies.find((c) => c.credential_id === credentialId) || copies[0];
+      if (!match) {
+        throw new Error("No sealed key backup matches this passkey.");
+      }
+      const nsec = session.wasm.unsealPasskeyNsec(JSON.stringify(match), prfOutput);
+      session.nostrClient.initialize(session.wasm.SignerType.PrivateKey, nsec);
+      this.authorizedClient = new AuthorizedClient(
+        session.nostrClient,
+        this.apiBase,
+      );
+      await this.performLogin();
+    } catch (error) {
+      window.fdcMark?.("login_fail");
+      console.error("Passkey login failed:", error);
+      if (errorElement) {
+        errorElement.textContent =
+          error?.message || "Passkey log-in failed. Please try again.";
+      }
+    } finally {
+      if (button) {
+        button.disabled = false;
+        button.classList.remove("is-loading");
+      }
+    }
+  }
+
   openShowRecoveryKeyModal(username, opener) {
     resetShowRecoveryKeyModal();
     const clean = String(username || "").trim();
@@ -1326,24 +1589,31 @@ class AuthManager {
     }
   }
 
-  async performRegistration(lightningAddress) {
+  async performRegistration(
+    lightningAddress,
+    {
+      buttonId = "extensionRegisterButton",
+      avatarName = "registerExtensionAvatar",
+      readProfile = true,
+    } = {},
+  ) {
     const wallet = session.wasm.DlcWallet.create(session.nostrClient, this.network);
     try {
       const payload = await wallet.encryptedBackup();
       // This account has no username to be known by, so it arrives with the name
       // its own Nostr profile carries, when the profile relays hold one. A null
       // leaves it showing as its npub until it picks a leaderboard name.
-      const displayName = await readSignupProfileName(
-        await session.nostrClient.getPublicKeyHex(),
-      );
+      const displayName = readProfile
+        ? await readSignupProfileName(await session.nostrClient.getPublicKeyHex())
+        : null;
       const response = await sendWithSignupPow(
-        document.getElementById("extensionRegisterButton"),
+        document.getElementById(buttonId),
         (proof) =>
           this.authorizedClient.post(`${this.apiBase}/api/v1/users/register`, {
             ...payload,
             lightning_address: lightningAddress,
             ...(displayName ? { display_name: displayName } : {}),
-            avatar: pickedAvatar("registerExtensionAvatar"),
+            avatar: pickedAvatar(avatarName),
             ...proof,
           }),
       );
@@ -1380,6 +1650,7 @@ class AuthManager {
       network,
       encrypted_bitcoin_private_key,
     );
+    session.requiresRecoveryKeySave = Boolean(account?.requires_recovery_key_save);
     showAccount(account);
   }
 
@@ -1397,6 +1668,8 @@ class AuthManager {
     session.dlcWallet = null;
     session.nostrClient?.free();
     session.nostrClient = new session.wasm.NostrClientWrapper();
+    session.requiresRecoveryKeySave = false;
+    this.pendingPasskeyRegistration = null;
     resetShowRecoveryKeyModal();
 
     document.getElementById("authButtons")?.classList.remove("is-hidden");
@@ -1585,6 +1858,9 @@ class AuthManager {
       .getElementById("usernameLogin")
       ?.classList.toggle("is-hidden", target !== "usernameLogin");
     document
+      .getElementById("passkeyLogin")
+      ?.classList.toggle("is-hidden", target !== "passkeyLogin");
+    document
       .getElementById("extensionLogin")
       ?.classList.toggle("is-hidden", target !== "extensionLogin");
   }
@@ -1613,6 +1889,9 @@ class AuthManager {
     document
       .getElementById("registerUsername")
       ?.classList.toggle("is-hidden", target !== "registerUsername");
+    document
+      .getElementById("registerPasskey")
+      ?.classList.toggle("is-hidden", target !== "registerPasskey");
     document
       .getElementById("registerExtension")
       ?.classList.toggle("is-hidden", target !== "registerExtension");

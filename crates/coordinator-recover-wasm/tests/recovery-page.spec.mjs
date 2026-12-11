@@ -66,114 +66,6 @@ function nip44DecryptV2(secretHex, peerXOnlyHex, payloadB64) {
   return padded.subarray(2, 2 + unpaddedLen).toString('utf8');
 }
 
-function xOnlyPubkeyFromSecret(secretHex) {
-  const ecdh = createECDH('secp256k1');
-  ecdh.setPrivateKey(Buffer.from(secretHex, 'hex'));
-  return ecdh.getPublicKey('hex', 'compressed').slice(2);
-}
-
-const BASE58_ALPHABET = '123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz';
-function base58CheckEncode(payload) {
-  const checksum = createHash('sha256').update(createHash('sha256').update(payload).digest()).digest().subarray(0, 4);
-  const full = Buffer.concat([payload, checksum]);
-  let num = BigInt(`0x${full.toString('hex')}`);
-  let out = '';
-  while (num > 0n) {
-    out = BASE58_ALPHABET[Number(num % 58n)] + out;
-    num /= 58n;
-  }
-  for (const byte of full) {
-    if (byte === 0) out = `1${out}`;
-    else break;
-  }
-  return out;
-}
-
-function sha256d(buf) {
-  return createHash('sha256').update(createHash('sha256').update(buf).digest()).digest();
-}
-
-function txidFromRawTx(txBuf) {
-  return Buffer.from(sha256d(txBuf)).reverse().toString('hex');
-}
-
-function writeVarInt(n) {
-  if (n < 0xfd) return Buffer.from([n]);
-  if (n <= 0xffff) {
-    const b = Buffer.alloc(3);
-    b[0] = 0xfd;
-    b.writeUInt16LE(n, 1);
-    return b;
-  }
-  const b = Buffer.alloc(5);
-  b[0] = 0xfe;
-  b.writeUInt32LE(n, 1);
-  return b;
-}
-
-function serializeLegacyTx(version, inputs, outputs, locktime = 0) {
-  const parts = [];
-  const v = Buffer.alloc(4);
-  v.writeInt32LE(version, 0);
-  parts.push(v, writeVarInt(inputs.length));
-  for (const inp of inputs) {
-    const prevHash = Buffer.from(inp.txid, 'hex').reverse();
-    const vout = Buffer.alloc(4);
-    vout.writeUInt32LE(inp.vout, 0);
-    const script = inp.scriptSig || Buffer.alloc(0);
-    const seq = Buffer.alloc(4);
-    seq.writeUInt32LE(inp.sequence ?? 0xfffffffd, 0);
-    parts.push(prevHash, vout, writeVarInt(script.length), script, seq);
-  }
-  parts.push(writeVarInt(outputs.length));
-  for (const out of outputs) {
-    const val = Buffer.alloc(8);
-    val.writeBigUInt64LE(BigInt(out.value), 0);
-    parts.push(val, writeVarInt(out.scriptPubKey.length), out.scriptPubKey);
-  }
-  const lt = Buffer.alloc(4);
-  lt.writeUInt32LE(locktime, 0);
-  parts.push(lt);
-  return Buffer.concat(parts);
-}
-
-function makeSignetFeeCoin(secretHex = '77'.repeat(32), valueSat = 100000) {
-  const sk = Buffer.from(secretHex, 'hex');
-  // Testnet/signet compressed WIF: version 0xef || 32-byte key || 0x01.
-  const wif = base58CheckEncode(Buffer.concat([Buffer.from([0xef]), sk, Buffer.from([0x01])]));
-  const ecdh = createECDH('secp256k1');
-  ecdh.setPrivateKey(sk);
-  const compPub = ecdh.getPublicKey(null, 'compressed');
-  const hash160 = createHash('ripemd160').update(createHash('sha256').update(compPub).digest()).digest();
-  const scriptPubKey = Buffer.concat([Buffer.from([0x00, 0x14]), hash160]);
-  const rawTx = serializeLegacyTx(
-    2,
-    [{ txid: '12'.repeat(32), vout: 0, sequence: 0xffffffff }],
-    [{ value: valueSat, scriptPubKey }],
-    0,
-  );
-  const txid = txidFromRawTx(rawTx);
-  return { wif, txid, vout: 0, outpoint: `${txid}:0`, hex: rawTx.toString('hex') };
-}
-
-function buildPsbtWithTapKeySig(unsignedTxBuf, sig64 = Buffer.alloc(64, 0x42)) {
-  const kv = (keyBuf, valBuf) =>
-    Buffer.concat([writeVarInt(keyBuf.length), keyBuf, writeVarInt(valBuf.length), valBuf]);
-  // PSBT magic "psbt\xff"
-  // Global: key 0x00 = unsigned tx, separator 0x00
-  // Input 0: key 0x13 (PSBT_IN_TAP_KEY_SIG) = 64-byte Schnorr sig, separator 0x00
-  // Outputs: one 0x00 separator per output (2 outputs in our virtual tx)
-  return Buffer.concat([
-    Buffer.from([0x70, 0x73, 0x62, 0x74, 0xff]),
-    kv(Buffer.from([0x00]), unsignedTxBuf),
-    Buffer.from([0x00]),
-    kv(Buffer.from([0x13]), sig64),
-    Buffer.from([0x00]),
-    Buffer.from([0x00]),
-    Buffer.from([0x00]),
-  ]).toString('base64');
-}
-
 function nip44PaddedLen(unpaddedLen) {
   if (unpaddedLen <= 32) return 32;
   const nextPow = 1 << (32 - Math.clz32(unpaddedLen - 1));
@@ -282,6 +174,138 @@ function signNostrEvent(secretHex, { kind, created_at, tags, content }) {
   const idBuf = createHash('sha256').update(preimage, 'utf8').digest();
   const sig = bip340Sign(secretHex, idBuf);
   return { id: idBuf.toString('hex'), pubkey, created_at, kind, tags, content, sig };
+}
+function sealPasskeyCopyForTest(secretHex, prfOutputBuf, credentialId) {
+  const sk = Buffer.from(secretHex, 'hex');
+  const pkHex = xOnlyPubkeyFromSecret(secretHex);
+  const npub = bech32Encode('npub', Buffer.from(pkHex, 'hex'));
+  const prk = createHmac('sha256', Buffer.from('5day4cast-passkey-seal-v1', 'utf8'))
+    .update(prfOutputBuf)
+    .digest();
+  const key = hkdfExpandSha256(prk, Buffer.from(`v1:${credentialId}:${npub}`, 'utf8'), 32);
+  const nonce = randomBytes(24);
+  const subkey = hchacha20(key, nonce.subarray(0, 16));
+  const chachaNonce = Buffer.concat([Buffer.alloc(4), nonce.subarray(16, 24)]);
+  const aad = Buffer.from(`5day4cast-passkey-seal:v1:${credentialId}:${npub}`, 'utf8');
+  const cipher = createCipheriv('chacha20-poly1305', subkey, chachaNonce, { authTagLength: 16 });
+  cipher.setAAD(aad);
+  const ct = Buffer.concat([cipher.update(sk), cipher.final(), cipher.getAuthTag()]);
+  return {
+    v: 1,
+    credential_id: credentialId,
+    npub,
+    cipher: 'xchacha20poly1305',
+    nonce: nonce.toString('base64'),
+    ciphertext: ct.toString('base64'),
+  };
+}
+
+function xOnlyPubkeyFromSecret(secretHex) {
+  const ecdh = createECDH('secp256k1');
+  ecdh.setPrivateKey(Buffer.from(secretHex, 'hex'));
+  return ecdh.getPublicKey('hex', 'compressed').slice(2);
+}
+
+const BASE58_ALPHABET = '123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz';
+function base58CheckEncode(payload) {
+  const checksum = createHash('sha256').update(createHash('sha256').update(payload).digest()).digest().subarray(0, 4);
+  const full = Buffer.concat([payload, checksum]);
+  let num = BigInt(`0x${full.toString('hex')}`);
+  let out = '';
+  while (num > 0n) {
+    out = BASE58_ALPHABET[Number(num % 58n)] + out;
+    num /= 58n;
+  }
+  for (const byte of full) {
+    if (byte === 0) out = `1${out}`;
+    else break;
+  }
+  return out;
+}
+
+function sha256d(buf) {
+  return createHash('sha256').update(createHash('sha256').update(buf).digest()).digest();
+}
+
+function txidFromRawTx(txBuf) {
+  return Buffer.from(sha256d(txBuf)).reverse().toString('hex');
+}
+
+function writeVarInt(n) {
+  if (n < 0xfd) return Buffer.from([n]);
+  if (n <= 0xffff) {
+    const b = Buffer.alloc(3);
+    b[0] = 0xfd;
+    b.writeUInt16LE(n, 1);
+    return b;
+  }
+  const b = Buffer.alloc(5);
+  b[0] = 0xfe;
+  b.writeUInt32LE(n, 1);
+  return b;
+}
+
+function serializeLegacyTx(version, inputs, outputs, locktime = 0) {
+  const parts = [];
+  const v = Buffer.alloc(4);
+  v.writeInt32LE(version, 0);
+  parts.push(v, writeVarInt(inputs.length));
+  for (const inp of inputs) {
+    const prevHash = Buffer.from(inp.txid, 'hex').reverse();
+    const vout = Buffer.alloc(4);
+    vout.writeUInt32LE(inp.vout, 0);
+    const script = inp.scriptSig || Buffer.alloc(0);
+    const seq = Buffer.alloc(4);
+    seq.writeUInt32LE(inp.sequence ?? 0xfffffffd, 0);
+    parts.push(prevHash, vout, writeVarInt(script.length), script, seq);
+  }
+  parts.push(writeVarInt(outputs.length));
+  for (const out of outputs) {
+    const val = Buffer.alloc(8);
+    val.writeBigUInt64LE(BigInt(out.value), 0);
+    parts.push(val, writeVarInt(out.scriptPubKey.length), out.scriptPubKey);
+  }
+  const lt = Buffer.alloc(4);
+  lt.writeUInt32LE(locktime, 0);
+  parts.push(lt);
+  return Buffer.concat(parts);
+}
+
+function makeSignetFeeCoin(secretHex = '77'.repeat(32), valueSat = 100000) {
+  const sk = Buffer.from(secretHex, 'hex');
+  // Testnet/signet compressed WIF: version 0xef || 32-byte key || 0x01.
+  const wif = base58CheckEncode(Buffer.concat([Buffer.from([0xef]), sk, Buffer.from([0x01])]));
+  const ecdh = createECDH('secp256k1');
+  ecdh.setPrivateKey(sk);
+  const compPub = ecdh.getPublicKey(null, 'compressed');
+  const hash160 = createHash('ripemd160').update(createHash('sha256').update(compPub).digest()).digest();
+  const scriptPubKey = Buffer.concat([Buffer.from([0x00, 0x14]), hash160]);
+  const rawTx = serializeLegacyTx(
+    2,
+    [{ txid: '12'.repeat(32), vout: 0, sequence: 0xffffffff }],
+    [{ value: valueSat, scriptPubKey }],
+    0,
+  );
+  const txid = txidFromRawTx(rawTx);
+  return { wif, txid, vout: 0, outpoint: `${txid}:0`, hex: rawTx.toString('hex') };
+}
+
+function buildPsbtWithTapKeySig(unsignedTxBuf, sig64 = Buffer.alloc(64, 0x42)) {
+  const kv = (keyBuf, valBuf) =>
+    Buffer.concat([writeVarInt(keyBuf.length), keyBuf, writeVarInt(valBuf.length), valBuf]);
+  // PSBT magic "psbt\xff"
+  // Global: key 0x00 = unsigned tx, separator 0x00
+  // Input 0: key 0x13 (PSBT_IN_TAP_KEY_SIG) = 64-byte Schnorr sig, separator 0x00
+  // Outputs: one 0x00 separator per output (2 outputs in our virtual tx)
+  return Buffer.concat([
+    Buffer.from([0x70, 0x73, 0x62, 0x74, 0xff]),
+    kv(Buffer.from([0x00]), unsignedTxBuf),
+    Buffer.from([0x00]),
+    kv(Buffer.from([0x13]), sig64),
+    Buffer.from([0x00]),
+    Buffer.from([0x00]),
+    Buffer.from([0x00]),
+  ]).toString('base64');
 }
 
 const BECH32_CHARSET = 'qpzry9x8gf2tvdw0s3jn54khce6mua7l';
@@ -1454,6 +1478,8 @@ try {
 
     await driveFilePage.goto(pathToFileURL(htmlPath).href, { waitUntil: 'load' });
     assert.equal(await driveFilePage.locator('#recover-drive-load-btn').isVisible(), false, 'file:// must hide Google Drive OAuth button');
+    assert.equal(await driveFilePage.locator('#recover-passkey-btn').isVisible(), false, 'file:// must hide passkey button');
+    assert.equal(await driveFilePage.locator('#recover-passkey-unavailable').isVisible(), true, 'file:// must explain why passkeys cannot be used');
     const fileGuidance = await driveFilePage.locator('#recover-drive-load-status').textContent();
     assert.match(fileGuidance, /Download 5day4cast recovery key \(encrypted\)\.json/);
 
@@ -1565,6 +1591,183 @@ try {
     assert.deepEqual(driveHostedErrors, [], `unexpected hosted drive recovery errors: ${driveHostedErrors.join('; ')}`);
     await driveHostedPage.close();
     console.log('OK: hosted Google Drive OAuth + Drive API backup recovery verified');
+
+    // 8. Hosted origin passkey recovery with Chromium CDP virtual authenticator (`hasPrf: true`):
+    // recovers a test entry on the recovery page using ONLY the passkey (no nsec, no kit, no server).
+    const passkeyPage = await browser.newPage();
+    const passkeyErrors = [];
+    passkeyPage.on('pageerror', (err) => passkeyErrors.push(String(err)));
+    const pkCdp = await passkeyPage.context().newCDPSession(passkeyPage);
+    await pkCdp.send('WebAuthn.enable');
+    await pkCdp.send('WebAuthn.addVirtualAuthenticator', {
+      options: {
+        protocol: 'ctap2',
+        transport: 'internal',
+        hasResidentKey: true,
+        hasUserVerification: true,
+        isUserVerified: true,
+        hasPrf: true,
+      },
+    });
+    // Register WebSocket + HTTPS routes BEFORE `goto()` so Playwright's WebSocket interceptor
+    // is active from initial document load across all Playwright versions.
+    let pkRelayEvents = [];
+    await passkeyPage.routeWebSocket(/wss:\/\/.*/, (ws) => {
+      ws.onMessage((raw) => {
+        let msg;
+        try { msg = JSON.parse(String(raw)); } catch (_) { return; }
+        if (!Array.isArray(msg) || msg[0] !== 'REQ') return;
+        const subId = msg[1];
+        const filters = msg.slice(2);
+        for (const ev of pkRelayEvents) {
+          const matches = filters.some((f) => {
+            if (f.kinds && !f.kinds.includes(ev.kind)) return false;
+            if (f.authors && !f.authors.includes(ev.pubkey)) return false;
+            if (f['#d']) {
+              const dTag = ev.tags.find((t) => t[0] === 'd');
+              if (!dTag || !f['#d'].includes(dTag[1])) return false;
+            }
+            if (f['#b']) {
+              const bTag = ev.tags.find((t) => t[0] === 'b');
+              if (!bTag || !f['#b'].includes(bTag[1])) return false;
+            }
+            return true;
+          });
+          if (matches) ws.send(JSON.stringify(['EVENT', subId, ev]));
+        }
+        ws.send(JSON.stringify(['EOSE', subId]));
+      });
+    });
+    await passkeyPage.route(/^https:\/\/.*/, async (route) => {
+      const url = route.request().url();
+      if (url.startsWith('https://mutinynet.com/api')) {
+        const apiPath = url.slice('https://mutinynet.com/api'.length);
+        if (apiPath === '/blocks/tip/hash') return route.fulfill({ status: 200, contentType: 'text/plain', body: '00'.repeat(32) });
+        if (apiPath === `/block/${'00'.repeat(32)}`) return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ height: 1000, mediantime: 1899990000 }) });
+        if (apiPath.startsWith('/block-height/')) return route.fulfill({ status: 200, contentType: 'text/plain', body: '11'.repeat(32) });
+        if (apiPath === `/block/${'11'.repeat(32)}`) return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ height: 856, mediantime: 1899990000 - 144 * 30 }) });
+      }
+      return route.fulfill({ status: 404, body: 'not mocked' });
+    });
+
+    await passkeyPage.goto(`http://localhost:${hostedPort}/`, { waitUntil: 'load' });
+    assert.equal(await passkeyPage.locator('#recover-passkey-btn').isVisible(), true);
+    assert.equal(await passkeyPage.locator('#recover-passkey-unavailable').isVisible(), false);
+
+    // Create a passkey holding the fixture player's 32-byte x-only pubkey in `user.id`.
+    const pkSaltHex = createHash('sha256').update('5day4cast-passkey-prf-v1', 'utf8').digest('hex');
+    const { credentialId: pkCredId, prfHex: pkPrfHex } = await passkeyPage.evaluate(
+      async ({ pubkeyHex, saltHex }) => {
+        const hexToBytes = (h) => new Uint8Array(h.match(/.{2}/g).map((b) => parseInt(b, 16)));
+        const bytesToHex = (b) => Array.from(b, (x) => x.toString(16).padStart(2, '0')).join('');
+        const bytesToB64Url = (b) => {
+          let bin = '';
+          for (let i = 0; i < b.length; i += 1) bin += String.fromCharCode(b[i]);
+          return btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+        };
+        const cred = await navigator.credentials.create({
+          publicKey: {
+            rp: { name: '5day4cast', id: window.location.hostname },
+            user: { id: hexToBytes(pubkeyHex), name: 'passkey-test', displayName: 'passkey-test' },
+            challenge: new Uint8Array(32).fill(5),
+            pubKeyCredParams: [{ type: 'public-key', alg: -7 }],
+            authenticatorSelection: {
+              residentKey: 'required',
+              requireResidentKey: true,
+              userVerification: 'required',
+            },
+            extensions: { prf: { eval: { first: hexToBytes(saltHex) } } },
+          },
+        });
+        let prfFirst = cred.getClientExtensionResults?.()?.prf?.results?.first;
+        if (!prfFirst || prfFirst.byteLength !== 32) {
+          const assertion = await navigator.credentials.get({
+            publicKey: {
+              rpId: window.location.hostname,
+              challenge: new Uint8Array(32).fill(6),
+              allowCredentials: [{ type: 'public-key', id: cred.rawId }],
+              userVerification: 'required',
+              extensions: { prf: { eval: { first: hexToBytes(saltHex) } } },
+            },
+          });
+          prfFirst = assertion.getClientExtensionResults?.()?.prf?.results?.first;
+        }
+        return {
+          credentialId: bytesToB64Url(new Uint8Array(cred.rawId)),
+          prfHex: prfFirst ? bytesToHex(new Uint8Array(prfFirst)) : '',
+        };
+      },
+      { pubkeyHex: playerPubkeyHex, saltHex: pkSaltHex },
+    );
+    assert.equal(pkPrfHex.length, 64, `expected 32-byte PRF output hex, got "${pkPrfHex}"`);
+
+    // Build signed `<blind>:key`, `<blind>:wallet`, and `<blind>:entry:<id>` events under a test
+    // coordinator key (decrypting the fixture's wallet & first entry so all crypto matches).
+    const testCoordSk = '55'.repeat(32);
+    const testCoordPk = xOnlyPubkeyFromSecret(testCoordSk);
+    const pkBlind = createHash('sha256')
+      .update(Buffer.from('coordinator-recovery/v1', 'utf8'))
+      .update(Buffer.from(testCoordPk, 'hex'))
+      .update(Buffer.from(playerPubkeyHex, 'hex'))
+      .digest('hex');
+    const pkCopy = sealPasskeyCopyForTest(
+      bundle.player_secret_hex,
+      Buffer.from(pkPrfHex, 'hex'),
+      pkCredId,
+    );
+    const keyRecordJson = JSON.stringify({
+      v: 1,
+      type: 'key',
+      network: 'signet',
+      user_pubkey: playerPubkeyHex,
+      copies: [pkCopy],
+    });
+    const pkKeyEvent = signNostrEvent(testCoordSk, {
+      kind: 30078,
+      created_at: 1750000100,
+      tags: [['d', `${pkBlind}:key`], ['b', pkBlind]],
+      content: keyRecordJson,
+    });
+    const fixtureWalletEv = bundle.events.find((e) =>
+      e.tags.some((t) => t[0] === 'd' && t[1].endsWith(':wallet')),
+    );
+    const fixtureEntryEv = bundle.events.find((e) =>
+      e.tags.some((t) => t[0] === 'd' && t[1].includes(':entry:')),
+    );
+    const walletPlain = nip44DecryptV2(bundle.player_secret_hex, bundle.coordinator_pubkey, fixtureWalletEv.content);
+    const entryPlain = nip44DecryptV2(bundle.player_secret_hex, bundle.coordinator_pubkey, fixtureEntryEv.content);
+    const entryObj = JSON.parse(entryPlain);
+    entryObj.coordinator_pubkey = testCoordPk;
+    const pkWalletEvent = signNostrEvent(testCoordSk, {
+      kind: 30078,
+      created_at: 1750000101,
+      tags: [['d', `${pkBlind}:wallet`], ['b', pkBlind]],
+      content: nip44EncryptV2(testCoordSk, playerPubkeyHex, walletPlain),
+    });
+    const pkEntryEvent = signNostrEvent(testCoordSk, {
+      kind: 30078,
+      created_at: 1750000102,
+      tags: [['d', `${pkBlind}:entry:${entryObj.entry_id}`], ['b', pkBlind]],
+      content: nip44EncryptV2(testCoordSk, playerPubkeyHex, JSON.stringify(entryObj)),
+    });
+    pkRelayEvents = [pkKeyEvent, pkWalletEvent, pkEntryEvent];
+
+    await passkeyPage.locator('details.settings summary').click();
+    await passkeyPage.fill('#recover-coordinator', testCoordPk);
+    await passkeyPage.click('#recover-passkey-btn');
+    try {
+      await passkeyPage.waitForSelector('.entry-card', { timeout: 15000 });
+    } catch (err) {
+      const status = await passkeyPage.textContent('#recover-status').catch(() => '');
+      const pkStatus = await passkeyPage.textContent('#recover-passkey-status').catch(() => '');
+      throw new Error(
+        `passkey recovery did not render .entry-card: status=${JSON.stringify(status)}, passkeyStatus=${JSON.stringify(pkStatus)}, pageErrors=${JSON.stringify(passkeyErrors)}: ${err.message}`,
+      );
+    }
+    assert.equal(await passkeyPage.locator('.entry-card').count(), 1);
+    assert.deepEqual(passkeyErrors, [], `unexpected passkey recovery errors: ${passkeyErrors.join('; ')}`);
+    await passkeyPage.close();
+    console.log('OK: hosted passkey (WebAuthn PRF) recovery verified with virtual authenticator');
   } finally {
     await new Promise((resolve) => httpServer.close(resolve));
   }

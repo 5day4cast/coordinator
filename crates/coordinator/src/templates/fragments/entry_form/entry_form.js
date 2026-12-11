@@ -42,6 +42,15 @@ class Entry {
   }
 
   async handleTicketPayment(btc_pubkey) {
+    if (
+      session.requiresRecoveryKeySave &&
+      typeof activeAuthManager?.ensureRecoveryKeySavedBeforeEntry === "function"
+    ) {
+      const saved = await activeAuthManager.ensureRecoveryKeySavedBeforeEntry();
+      if (!saved) {
+        throw new Error("Save your recovery key before paying for your first entry.");
+      }
+    }
     let response;
     try {
       response = await this.client.post(
@@ -49,8 +58,32 @@ class Entry {
         { btc_pubkey, payout: this.payoutChoice },
       );
     } catch (error) {
-      // The coordinator says why it refused: already entered, entries closed, full.
-      throw await requestFailure(error);
+      // If the server refuses because a passkey account hasn't saved its recovery key yet,
+      // prompt the player to save it and retry once if they complete the backup.
+      const body = await error.response?.clone?.().json().catch(() => null);
+      if (
+        body?.code === "recovery_key_not_saved" &&
+        typeof activeAuthManager?.ensureRecoveryKeySavedBeforeEntry === "function"
+      ) {
+        session.requiresRecoveryKeySave = true;
+        const saved = await activeAuthManager.ensureRecoveryKeySavedBeforeEntry();
+        if (!saved) {
+          throw new Error(
+            body.error || "Save your recovery key before paying for your first entry.",
+          );
+        }
+        try {
+          response = await this.client.post(
+            `${this.coordinator_url}/api/v1/competitions/${this.competition.id}/ticket`,
+            { btc_pubkey, payout: this.payoutChoice },
+          );
+        } catch (retryError) {
+          throw await requestFailure(retryError);
+        }
+      } else {
+        // The coordinator says why it refused: already entered, entries closed, full.
+        throw await requestFailure(error);
+      }
     }
 
     const ticketData = await response.json();

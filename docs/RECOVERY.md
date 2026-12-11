@@ -259,6 +259,19 @@ Players may optionally back up their recovery key (`nsec`) to their own Google D
 - **Account password changes.** The Google Drive backup does not follow account password changes. If a password-account player reused their account password as their backup passphrase, the Drive file still opens with the old passphrase until they write a new backup.
 - **Recovery.** Both `5day4cast-recovery.html` (and `/recover`) and `coordinator-recover --drive-backup <file>` unseal `5day4cast recovery key (encrypted).json` locally with the backup passphrase. Hosted origins can fetch the file from Google Drive after Google sign-in; opened from disk (`file://`), the player downloads the file from Google Drive and selects it locally.
 
+### Passkeys (WebAuthn PRF)
+
+Players can sign up, log in, and recover on `5day4cast.com` with a discoverable passkey using the WebAuthn PRF extension.
+
+- **How it works.** At sign-up the browser generates a fresh Nostr key (`nsec`), places the 32-byte x-only public key in the passkey's `user.id`, evaluates the passkey PRF extension with `sha256("5day4cast-passkey-prf-v1")`, and seals the `nsec` with `XChaCha20-Poly1305` under an `HKDF-SHA256` key derived from the 32-byte PRF output inside WebAssembly. The account registers through the standard key-only path (`POST /api/v1/users/register`), and the sealed copy is stored at the coordinator (readable by public key via `GET /api/v1/users/passkey/{pubkey}`) and published as a plain-JSON `<blind>:key` recovery record (and embedded in v2 recovery files) following the wallet record's retention. Multiple passkeys for one account each store their own sealed copy of the same `nsec`.
+- **Login and recovery without server WebAuthn checks.** On login, the passkey tap returns `userHandle` (the 32-byte public key) and the PRF output; the browser fetches the sealed copy, unseals `nsec` inside WebAssembly, and signs all API requests with NIP-98 as usual. On `5day4cast.com/recover`, `"Use my passkey"` generates a local challenge in the page, finds `<blind>:key` on the relays or in a recovery file, and unseals `nsec` inside the recovery WASM module with no coordinator participation.
+- **Pre-first-paid-entry backup gate.** Passkey sign-up completes in one tap, but before a passkey account can pay for its first competition entry it must save its `nsec` one way (encrypted Google Drive backup preselected by default, or password manager / local download / copy). Both the entry form and `POST /api/v1/competitions/{id}/ticket` enforce this gate.
+- **Threat model.**
+  - The sealed `nsec` in `<blind>:key` and `GET /api/v1/users/passkey/{pubkey}` is public; its confidentiality is as strong as the passkey's 32-byte PRF secret.
+  - A passkey trusts whoever controls `5day4cast.com`: any page served on `5day4cast.com` can ask the browser for a passkey tap and obtain the PRF output to unseal the key. Operators must keep the domain registered years ahead with a registrar lock, and on a shutdown keep the static recovery page up on `5day4cast.com` until every contract has expired.
+  - On another origin (such as a second-origin mirror) or opened from disk (`file://`), passkeys cannot be used; the recovery page hides the passkey button there and explains why.
+  - A passkey that did not sync and was on a lost device is gone, and a lost domain makes the passkey unusable; the player's saved `nsec` (saved before their first paid entry) covers both cases.
+
 
 #### Hosting it anywhere
 

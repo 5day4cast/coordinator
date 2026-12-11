@@ -40,6 +40,9 @@ pub enum ApiError {
     /// `"code": "pow_rejected"`, so the page can solve a fresh challenge and send again.
     #[error(transparent)]
     Pow(#[from] PowRejection),
+    /// A passkey account attempted to pay for its first entry before saving its recovery key.
+    #[error("Save your recovery key before paying for your first entry.")]
+    RecoveryKeyNotSaved,
     #[error("{0}")]
     Status(StatusCode),
 }
@@ -52,6 +55,14 @@ impl IntoResponse for ApiError {
             Self::Pow(rejection) => (
                 StatusCode::BAD_REQUEST,
                 Json(json!({ "error": rejection.to_string(), "code": "pow_rejected" })),
+            )
+                .into_response(),
+            Self::RecoveryKeyNotSaved => (
+                StatusCode::FORBIDDEN,
+                Json(json!({
+                    "error": "Save your recovery key before paying for your first entry.",
+                    "code": "recovery_key_not_saved"
+                })),
             )
                 .into_response(),
             Self::Status(status) => status.into_response(),

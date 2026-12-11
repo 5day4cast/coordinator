@@ -125,6 +125,12 @@ pub struct AccountBadge {
     /// Set for password accounts so recovery prompts can link directly to "Show my recovery key".
     #[serde(skip_serializing_if = "Option::is_none")]
     pub username: Option<String>,
+    /// True when the account has at least one passkey registered.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub has_passkey: bool,
+    /// True when a passkey account has not yet confirmed saving its recovery key before entering.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub requires_recovery_key_save: bool,
 }
 
 #[derive(Debug, Serialize)]
@@ -138,9 +144,11 @@ pub struct AvatarImages {
 /// account can't be read, which never fails the request it rides on: the header just stays
 /// without it.
 async fn account_badge(state: &AppState, npub: &str) -> Option<AccountBadge> {
-    let (name_and_avatar, user) = tokio::join!(
+    let (name_and_avatar, user, has_passkey, requires_save) = tokio::join!(
         state.users_info.name_and_avatar_by_pubkey(npub),
         state.users_info.login(npub.to_string()),
+        state.users_info.has_passkey(npub),
+        state.users_info.requires_recovery_key_save(npub),
     );
     let (name, avatar) = match name_and_avatar {
         Ok(found) => found,
@@ -154,6 +162,8 @@ async fn account_badge(state: &AppState, npub: &str) -> Option<AccountBadge> {
         name: name.unwrap_or_else(|| short_npub(npub)),
         avatar: avatar_images(avatar.as_deref()),
         username,
+        has_passkey: has_passkey.unwrap_or(false),
+        requires_recovery_key_save: requires_save.unwrap_or(false),
     })
 }
 
@@ -1063,6 +1073,136 @@ async fn claim_reset_challenge(
         (username.to_owned(), std::time::Instant::now()),
     );
     true
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PasskeyCopiesResponse {
+    pub nostr_pubkey: String,
+    pub user_pubkey_hex: String,
+    pub copies: Vec<domain::users::StoredPasskeyCopy>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct StorePasskeyRequest {
+    pub copy: domain::users::StoredPasskeyCopy,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RecoveryKeySavedResponse {
+    pub recovery_key_saved: bool,
+}
+
+/// `GET /api/v1/users/passkey/{pubkey}` — readable by public key (hex or `npub`) so a synced
+/// passkey on a new device can fetch its sealed `nsec` and unseal it locally in WASM.
+pub async fn get_passkey_copies(
+    axum::extract::Path(raw_pubkey): axum::extract::Path<String>,
+    State(state): State<Arc<AppState>>,
+) -> Result<Json<PasskeyCopiesResponse>, ApiError> {
+    let pubkey = PublicKey::parse(raw_pubkey.trim())
+        .map_err(|_| domain::Error::BadRequest("Invalid public key".into()))?;
+    let npub = pubkey.to_bech32().unwrap_or_else(|never| match never {});
+    let copies = state.users_info.get_passkey_copies(&npub).await?;
+    if copies.is_empty() {
+        return Err(ApiError::from(domain::Error::NotFound(
+            "No passkey backup found for this account".into(),
+        )));
+    }
+    Ok(Json(PasskeyCopiesResponse {
+        nostr_pubkey: npub,
+        user_pubkey_hex: pubkey.to_hex(),
+        copies,
+    }))
+}
+
+/// `POST /api/v1/users/passkey` — NIP-98 signed by the player's Nostr key; stores one passkey's
+/// PRF-sealed copy of `nsec` (multiple passkeys per account supported) and queues `<blind>:key`
+/// for recovery publishing when enabled.
+pub async fn store_passkey_copy(
+    State(state): State<Arc<AppState>>,
+    AuthedJson {
+        auth: NostrAuth { pubkey, .. },
+        body,
+    }: AuthedJson<StorePasskeyRequest>,
+) -> Result<Json<PasskeyCopiesResponse>, ApiError> {
+    let npub = pubkey.to_bech32().unwrap_or_else(|never| match never {});
+    let copy = body.copy;
+    if copy.v != 1 || copy.cipher != "xchacha20poly1305" {
+        return Err(ApiError::from(domain::Error::BadRequest(
+            "Unsupported passkey backup format".into(),
+        )));
+    }
+    if copy.credential_id.trim().is_empty() || copy.credential_id.len() > 512 {
+        return Err(ApiError::from(domain::Error::BadRequest(
+            "Invalid passkey credential ID".into(),
+        )));
+    }
+    if copy.npub.trim() != npub {
+        return Err(ApiError::from(domain::Error::BadRequest(
+            "Passkey backup npub does not match signed account".into(),
+        )));
+    }
+    if copy.nonce.trim().is_empty() || copy.ciphertext.trim().is_empty() {
+        return Err(ApiError::from(domain::Error::BadRequest(
+            "Passkey backup is missing ciphertext or nonce".into(),
+        )));
+    }
+    let copies = state.users_info.add_passkey_copy(&npub, &copy).await?;
+
+    if let Some(recovery) = &state.recovery {
+        let now = time::OffsetDateTime::now_utc().unix_timestamp();
+        let record = recovery.key_record(&pubkey, copies.clone());
+        let d_tag = recovery.key_d_tag(&pubkey);
+        if let Ok(record_json) = serde_json::to_string(&record) {
+            let digest = {
+                use sha2::{Digest, Sha256};
+                hex::encode(Sha256::digest(record_json.as_bytes()))
+            };
+            if let Ok(event) = recovery.key_event(&pubkey, &record, now) {
+                if let Ok(event_json) = serde_json::to_string(&event) {
+                    let published_at = recovery.relays().is_empty().then_some(now);
+                    let outbox_ev = domain::RecoveryOutboxEvent {
+                        d_tag,
+                        kind: "key",
+                        user_pubkey: Some(pubkey.to_hex()),
+                        competition_id: None,
+                        content_sha256: digest,
+                        event_json,
+                        created_at: now,
+                    };
+                    if let Err(err) = state
+                        .coordinator
+                        .competition_store
+                        .put_recovery_events(vec![outbox_ev], now, published_at)
+                        .await
+                    {
+                        error!("Could not queue passkey recovery record for {npub}: {err}");
+                    }
+                }
+            }
+        }
+    }
+
+    Ok(Json(PasskeyCopiesResponse {
+        nostr_pubkey: npub,
+        user_pubkey_hex: pubkey.to_hex(),
+        copies,
+    }))
+}
+
+/// `POST /api/v1/users/recovery-key-saved` — NIP-98 signed; marks that a passkey account has
+/// saved its recovery key (Drive backup, password manager, download, or copy) and may now pay
+/// for competition entries.
+pub async fn mark_recovery_key_saved(
+    NostrAuth { pubkey, .. }: NostrAuth,
+    State(state): State<Arc<AppState>>,
+) -> Result<Json<RecoveryKeySavedResponse>, ApiError> {
+    let npub = pubkey.to_bech32().unwrap_or_else(|never| match never {});
+    let now = time::OffsetDateTime::now_utc().unix_timestamp();
+    state.users_info.mark_recovery_key_saved(&npub, now).await?;
+    Ok(Json(RecoveryKeySavedResponse {
+        recovery_key_saved: true,
+    }))
 }
 
 #[cfg(test)]

@@ -56,6 +56,12 @@
             <p class="hint" id="recover-drive-load-status">Signs in to Google in your browser to download <code>5day4cast recovery key (encrypted).json</code>; Google learns that you use 5day4cast, though it cannot read your key without your passphrase.</p>
           </div>
 
+          <div class="field" id="recover-passkey-section">
+            <button type="button" id="recover-passkey-btn" class="btn btn-secondary">Use my passkey</button>
+            <p class="hint" id="recover-passkey-status">Uses your 5day4cast.com passkey directly in this page to unseal your recovery key from relays or your recovery file; no server takes part.</p>
+            <p class="hint" id="recover-passkey-unavailable" hidden>Passkeys are bound to 5day4cast.com and cannot be used from disk or another site. Use your saved recovery key (nsec) or encrypted Google Drive backup instead.</p>
+          </div>
+
           <div class="field">
             <button type="button" id="recover-extension-btn" class="btn btn-secondary">Sign in with Nostr extension</button>
             <p class="hint" id="recover-extension-status">For accounts created with a NIP-07 Nostr extension that supports NIP-44 decryption.</p>
