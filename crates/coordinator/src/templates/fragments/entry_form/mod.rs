@@ -1895,4 +1895,36 @@ mod tests {
             assert!(tap >= 46.0, "{media}: {tap:.1} px");
         }
     }
+
+    /// On mobile-sized screens the ticket payment modal hides the QR code and reveals a dedicated
+    /// Copy invoice button alongside the wallet links; wider screens keep the clickable QR code
+    /// and hide the duplicate button.
+    #[test]
+    fn payment_qr_hides_on_mobile_screens_in_favour_of_copy_button() {
+        use crate::templates::css_check::{rule, value};
+        assert_eq!(
+            value(
+                rule(CSS, "#ticketPaymentModal .payment-copy-button"),
+                "display"
+            ),
+            "none"
+        );
+        let payment_mobile = &CSS[CSS
+            .find("#ticketPaymentModal .payment-copy-button")
+            .unwrap()..];
+        let mobile = &payment_mobile[payment_mobile
+            .find("@media screen and (max-width: 768px)")
+            .unwrap()..];
+        assert_eq!(
+            value(rule(mobile, "#ticketPaymentModal #qrContainer"), "display"),
+            "none"
+        );
+        assert_eq!(
+            value(
+                rule(mobile, "#ticketPaymentModal .payment-copy-button"),
+                "display"
+            ),
+            "inline-flex"
+        );
+    }
 }
