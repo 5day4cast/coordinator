@@ -1,12 +1,12 @@
-//! The recovery page: a player's nsec, and optionally their recovery file, are all it needs to
-//! find their entries and claim them without the coordinator. The page is a shell around
-//! `static/recover.js` and the WASM module; `standalone.html` is the same page for hosting
-//! anywhere once the coordinator is gone (`scripts/build-recover-page.sh`).
+//! `/recover`: the hosted copy of the guided recovery page.
+//!
+//! Uses the same hand-written script, stylesheet, and recovery-only WASM module as the
+//! self-contained `5day4cast-recovery.html` (`scripts/build-recover-page.sh`).
 
 use maud::{html, Markup, DOCTYPE};
 
 use crate::templates::{
-    assets::{BULMA_CSS, RECOVER_JS, STYLES_CSS},
+    assets::{RECOVER_CSS, RECOVER_JS},
     components::network_banner,
 };
 
@@ -25,84 +25,173 @@ pub fn recover_page(config: &RecoverConfig) -> Markup {
     };
     html! {
         (DOCTYPE)
-        html lang="en" data-theme="dark" class="site" {
+        html lang="en" {
             head {
                 meta charset="UTF-8";
                 meta name="viewport" content="width=device-width, initial-scale=1.0";
-                title { "Recover your entries · 5day4cast" }
-                link rel="stylesheet" href=(BULMA_CSS.url);
-                link rel="stylesheet" href=(STYLES_CSS.url);
+                title { "5day4cast Recovery Tool" }
+                link rel="stylesheet" href=(RECOVER_CSS.url);
                 script src=(RECOVER_JS.url) defer {}
             }
             body data-network=(config.network) data-oracle=(config.oracle_base)
-                 data-wasm-glue=(format!("/ui/pkg/coordinator_wasm.js{query}"))
-                 data-wasm-module=(format!("/ui/pkg/coordinator_wasm_bg.wasm{query}"))
+                 data-wasm-module=(format!("/ui/pkg/coordinator_recover_wasm.wasm{query}"))
                  data-info-url="/api/v1/recovery/info" data-telemetry="off" {
                 (network_banner(config.network))
-                section class="section" {
-                    main class="container recover-page" {
-                        a class="back-link" href="/competitions" { "← Lobby" }
-                        (recover_form())
-                    }
+                main class="page" {
+                    a class="hint" href="/competitions" { "← Lobby" }
+                    (recover_body())
                 }
             }
         }
     }
 }
 
-/// The form and results area. `standalone.html` repeats this markup; a test keeps them alike.
-fn recover_form() -> Markup {
+/// The guided recovery flow. Kept in sync with `crates/coordinator-recover-wasm/page/template.html`;
+/// a test verifies both carry the exact same element IDs.
+fn recover_body() -> Markup {
     html! {
-        h1 class="title is-4" { "Recover your entries" }
-        p class="content" {
-            "Your nsec is all this needs: it finds your entries on Nostr relays, follows their money "
-            "on chain, and builds the transactions that claim it. The recovery file from your "
-            "account page saves the relay search. Your nsec stays in this page; only relay, chain "
-            "and oracle requests leave it."
+        header class="hero" {
+            h1 { "5day4cast Fund Recovery" }
+            p class="lead" {
+                "Recover your entries and claim funds without the coordinator. Everything runs "
+                "locally in your browser: your recovery key never leaves this page."
+            }
         }
-        form id="recover-form" {
-            div class="field" {
-                label class="label" for="recover-nsec" { "nsec" }
-                input class="input" id="recover-nsec" type="password" autocomplete="off"
-                      spellcheck="false" required;
+        section class="panel" aria-labelledby="step1-heading" {
+            h2 id="step1-heading" {
+                span class="step-badge" { "1" }
+                " Who you are"
             }
-            div class="field" {
-                label class="label" for="recover-kit" { "Recovery file (optional)" }
-                input id="recover-kit" type="file" accept=".json,application/json";
-            }
-            details class="recover-settings" {
-                summary { "Settings" }
-                div class="field" {
-                    label class="label" for="recover-network" { "Network" }
-                    div class="select" {
-                        select id="recover-network" {
-                            option value="bitcoin" { "Bitcoin" }
-                            option value="signet" { "Mutinynet (signet)" }
+            form id="recover-form" {
+                div class="field-row" {
+                    div class="field" {
+                        label for="recover-username" { "Account label (optional, for password managers)" }
+                        input id="recover-username" name="username" type="text"
+                              autocomplete="username" spellcheck="false"
+                              placeholder="your-username recovery key";
+                    }
+                    div class="field" {
+                        label for="recover-nsec" { "Recovery key (nsec)" }
+                        div class="input-with-btn" {
+                            input id="recover-nsec" name="password" type="password"
+                                  autocomplete="current-password" spellcheck="false"
+                                  placeholder="nsec1…";
+                            button type="button" id="recover-toggle-nsec" class="btn btn-secondary"
+                                   aria-label="Show or hide recovery key" { "Show" }
                         }
                     }
                 }
                 div class="field" {
-                    label class="label" for="recover-coordinator" { "Coordinator recovery key (hex)" }
-                    input class="input" id="recover-coordinator" autocomplete="off" spellcheck="false";
+                    label for="recover-key-file" {
+                        "Or choose your downloaded recovery key file ("
+                        code { "5day4cast-recovery-key-*.txt" }
+                        ")"
+                    }
+                    input id="recover-key-file" type="file" accept=".txt,text/plain";
+                    p class="hint" id="recover-key-file-status" {
+                        "Read locally in this page; never uploaded."
+                    }
+                }
+                hr class="divider";
+                h2 id="step2-heading" {
+                    span class="step-badge" { "2" }
+                    " Find your records"
+                }
+                p class="hint" {
+                    "Uses built-in relays automatically — no settings needed for the default path."
                 }
                 div class="field" {
-                    label class="label" for="recover-relays" { "Relays, one per line" }
-                    textarea class="textarea" id="recover-relays" rows="3" spellcheck="false" {}
+                    label for="recover-kit" {
+                        "Recovery file (optional, "
+                        code { "coordinator-recovery-*.json" }
+                        ")"
+                    }
+                    input id="recover-kit" type="file" accept=".json,application/json";
                 }
-                div class="field" {
-                    label class="label" for="recover-esplora" { "Esplora API" }
-                    input class="input" id="recover-esplora" placeholder="https://mempool.space/api"
-                          autocomplete="off" spellcheck="false";
+                details class="settings" {
+                    summary { "Additional relays & advanced settings" }
+                    div class="settings-body" {
+                        div class="field" {
+                            label for="recover-relays" {
+                                "Extra relays (one "
+                                code { "wss://" }
+                                " URL per line)"
+                            }
+                            textarea id="recover-relays" rows="3" spellcheck="false"
+                                     placeholder="wss://relay.example" {}
+                        }
+                        div class="field-row" {
+                            div class="field" {
+                                label for="recover-network" { "Network" }
+                                select id="recover-network" {
+                                    option value="auto" selected { "Auto-detect from records" }
+                                    option value="bitcoin" { "Bitcoin (mainnet)" }
+                                    option value="signet" { "Mutinynet (signet)" }
+                                }
+                            }
+                            div class="field" {
+                                label for="recover-coordinator" { "Coordinator recovery key (hex or npub)" }
+                                input id="recover-coordinator" autocomplete="off" spellcheck="false"
+                                      placeholder="Uses built-in key";
+                            }
+                        }
+                        div class="field-row" {
+                            div class="field" {
+                                label for="recover-esplora" { "Esplora API" }
+                                input id="recover-esplora" autocomplete="off" spellcheck="false"
+                                      placeholder="Default for network";
+                            }
+                            div class="field" {
+                                label for="recover-oracle" { "Oracle API" }
+                                input id="recover-oracle" autocomplete="off" spellcheck="false"
+                                      placeholder="https://4casttruth.win";
+                            }
+                        }
+                    }
                 }
-                div class="field" {
-                    label class="label" for="recover-oracle" { "Oracle" }
-                    input class="input" id="recover-oracle" autocomplete="off" spellcheck="false";
+                div class="actions" {
+                    button type="submit" id="recover-start" class="btn btn-primary" {
+                        "Find my entries"
+                    }
                 }
             }
-            button class="button is-primary" id="recover-start" type="submit" { "Find my entries" }
+            p id="recover-status" class="status" aria-live="polite" {}
         }
-        p id="recover-status" class="mt-3" aria-live="polite" {}
-        div id="recover-entries" {}
+        section class="panel" id="recover-entries-section" hidden aria-labelledby="step3-heading" {
+            h2 id="step3-heading" {
+                span class="step-badge" { "3" }
+                " Your entries"
+            }
+            div id="recover-warnings" {}
+            div id="recover-entries" {}
+        }
+        section class="panel" aria-labelledby="log-heading" {
+            details id="recover-log-details" open {
+                summary id="log-heading" {
+                    "Network request log ("
+                    span id="recover-log-count" { "0" }
+                    ")"
+                }
+                p class="hint" { "Every outbound connection this page makes, with its host and purpose." }
+                div class="table-wrap" {
+                    table class="log-table" {
+                        thead {
+                            tr {
+                                th { "Time" }
+                                th { "Kind" }
+                                th { "Host" }
+                                th { "Purpose" }
+                                th { "Result" }
+                            }
+                        }
+                        tbody id="recover-request-log" {}
+                    }
+                }
+            }
+        }
+        footer class="footer" {
+            span { "5day4cast Recovery Tool v" (env!("CARGO_PKG_VERSION")) }
+        }
     }
 }
 
@@ -129,22 +218,22 @@ mod tests {
         ids
     }
 
-    /// The standalone copy has the same form, so the script finds the same elements.
+    /// The single-file template has the exact same element IDs as `/recover`.
     #[test]
-    fn standalone_page_has_the_same_form() {
-        let standalone = include_str!("standalone.html");
+    fn standalone_template_has_the_same_form_ids() {
+        let standalone = include_str!("../../../../../coordinator-recover-wasm/page/template.html");
         assert_eq!(ids(&page()), ids(standalone));
-        for attribute in ["data-wasm-glue=", "data-wasm-module=", "data-network="] {
-            assert!(standalone.contains(attribute));
-        }
-        assert!(standalone.contains("src=\"recover.js\""));
+        assert!(standalone.contains("autocomplete=\"username\""));
+        assert!(standalone.contains("autocomplete=\"current-password\""));
+        assert!(standalone.contains("'sha256-__SCRIPT_SHA256__' 'wasm-unsafe-eval'"));
     }
 
     #[test]
-    fn loads_only_its_own_script_and_the_versioned_module() {
+    fn loads_only_its_own_script_and_the_recovery_wasm() {
         let html = page();
-        assert!(html.contains("data-wasm-glue=\"/ui/pkg/coordinator_wasm.js?v=abc\""));
+        assert!(html.contains("data-wasm-module=\"/ui/pkg/coordinator_recover_wasm.wasm?v=abc\""));
         assert!(html.contains(RECOVER_JS.url));
+        assert!(html.contains(RECOVER_CSS.url));
         for script in html.split("<script").skip(1) {
             assert!(
                 script.starts_with(" src=\"/assets/"),

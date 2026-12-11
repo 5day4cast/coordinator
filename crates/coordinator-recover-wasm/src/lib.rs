@@ -294,14 +294,53 @@ impl Core {
                     return Ok(json!({ "plan": null, "missing": missing }));
                 }
                 let plan = plan.map_err(|e| e.to_string())?;
+                let network = session.network();
                 let steps = |txs: &[coordinator_recover::ClaimTx]| -> Vec<Value> {
                     txs.iter()
                         .map(|step| {
+                            let inputs: Vec<Value> = step
+                                .tx
+                                .input
+                                .iter()
+                                .map(|input| {
+                                    json!({
+                                        "txid": input.previous_output.txid.to_string(),
+                                        "vout": input.previous_output.vout,
+                                        "sequence": input.sequence.to_consensus_u32(),
+                                    })
+                                })
+                                .collect();
+                            let outputs: Vec<Value> = step
+                                .tx
+                                .output
+                                .iter()
+                                .map(|output| {
+                                    let address =
+                                        Address::from_script(&output.script_pubkey, network)
+                                            .ok()
+                                            .map(|addr| addr.to_string());
+                                    json!({
+                                        "value_sat": output.value.to_sat(),
+                                        "address": address,
+                                        "script_pubkey": output.script_pubkey.to_hex_string(),
+                                    })
+                                })
+                                .collect();
+                            let fee_sat = match &step.bump {
+                                coordinator_recover::fees::BumpStatus::Fixed { fee_sat }
+                                | coordinator_recover::fees::BumpStatus::Anchor {
+                                    fee_sat, ..
+                                } => *fee_sat,
+                            };
                             json!({
                                 "label": step.label,
                                 "txid": step.tx.compute_txid(),
                                 "hex": bitcoin::consensus::encode::serialize_hex(&step.tx),
                                 "bump": step.bump.describe(),
+                                "inputs": inputs,
+                                "outputs": outputs,
+                                "fee_sat": fee_sat,
+                                "vsize": step.tx.vsize(),
                             })
                         })
                         .collect()
