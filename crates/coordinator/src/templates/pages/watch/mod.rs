@@ -53,6 +53,8 @@ pub struct TuningGroup {
     pub id: String,
     pub label: String,
     pub cities: Vec<TuningCity>,
+    /// How many of `cities`, from the first, the player picked.
+    pub picked: usize,
 }
 
 /// One of the player's running entries, which the Pick tracker channel follows. WeatherStar
@@ -64,13 +66,13 @@ pub struct TrackedEntry {
     pub city: TuningCity,
 }
 
-/// The room's contest list. Picking a contest tunes the screens shown to its cities, in order,
-/// repeating them when there are more screens than cities.
+/// The room's contest list. Picking a contest tunes the screens to its Contest Desk, its Standings,
+/// then its cities, the player's own first, each set shuffled by `watch.js`.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Contests {
     /// The player's own running contests, each with the cities they picked first, then its others.
     Picked(Vec<TuningGroup>),
-    /// The contests being played, whose cities `watch.js` shuffles at each pick.
+    /// The contests being played.
     Live(Vec<TuningGroup>),
 }
 
@@ -254,18 +256,16 @@ pub fn watch_page(
 
 /// Nothing when there is no contest to watch.
 fn contest_list(contests: &Contests) -> Markup {
-    let (contests, shuffled) = match contests {
-        Contests::Picked(contests) => (contests, false),
-        Contests::Live(contests) => (contests, true),
-    };
+    let (Contests::Picked(contests) | Contests::Live(contests)) = contests;
     html! {
         @if !contests.is_empty() {
             label class="room-contest" {
                 span class="bar-label" { "Contest" }
-                select id="roomContest" data-shuffle[shuffled] {
+                select id="roomContest" {
                     option value="" { "Pick a contest" }
                     @for contest in contests {
                         option value=(contest.id)
+                               data-picked=[(contest.picked > 0).then_some(contest.picked)]
                                data-cities=(serde_json::to_string(&contest.cities)
                                    .unwrap_or_default()) {
                             (contest.label)
@@ -610,6 +610,7 @@ mod tests {
                 lat: 42.94,
                 lon: -78.73,
             }],
+            picked: 0,
         }];
         let html = watch_page("lobby", Viewer::Named, &cities, &NONE, &[], &[], &[]).into_string();
         // One tuner per monitor, each with the competition's cities and where they are.
@@ -639,7 +640,7 @@ mod tests {
     }
 
     #[test]
-    fn the_contest_list_offers_a_players_picks_else_the_live_contests_shuffled() {
+    fn the_contest_list_offers_a_players_picks_else_the_live_contests() {
         let contest = TuningGroup {
             id: "0193f3a0".into(),
             label: "Lake Effect".into(),
@@ -648,17 +649,21 @@ mod tests {
                 lat: 42.94,
                 lon: -78.73,
             }],
+            picked: 1,
         };
         let picked = Contests::Picked(vec![contest.clone()]);
         let html = watch_page("lobby", Viewer::Named, &[], &picked, &[], &[], &[]).into_string();
         assert!(html.contains(r#"<select id="roomContest">"#));
         assert!(html.contains(
-            r#"<option value="0193f3a0" data-cities="[{&quot;name&quot;:&quot;Buffalo, NY&quot;,&quot;lat&quot;:42.94,&quot;lon&quot;:-78.73}]">Lake Effect</option>"#
+            r#"<option value="0193f3a0" data-picked="1" data-cities="[{&quot;name&quot;:&quot;Buffalo, NY&quot;,&quot;lat&quot;:42.94,&quot;lon&quot;:-78.73}]">Lake Effect</option>"#
         ));
 
-        let live = Contests::Live(vec![contest]);
+        let live = Contests::Live(vec![TuningGroup {
+            picked: 0,
+            ..contest
+        }]);
         let html = watch_page("lobby", Viewer::SignedOut, &[], &live, &[], &[], &[]).into_string();
-        assert!(html.contains(r#"<select id="roomContest" data-shuffle>"#));
+        assert!(html.contains(r#"<option value="0193f3a0" data-cities="#));
 
         let html = watch_page("lobby", Viewer::SignedOut, &[], &NONE, &[], &[], &[]).into_string();
         assert!(!html.contains("roomContest"));
