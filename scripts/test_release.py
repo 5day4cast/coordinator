@@ -271,6 +271,19 @@ class ReleaseTests(unittest.TestCase):
             self.assertIn(SOURCE, html)
             self.assertNotIn("__WASM_BASE64__", html)
             self.assertNotIn("__SCRIPT_SHA256__", html)
+        standalone = self.root / "release/5day4cast-recovery.html"
+        sidecar = self.root / "release/5day4cast-recovery.html.sha256"
+        self.assertTrue(standalone.is_file())
+        self.assertTrue(sidecar.is_file())
+        expected_sha = release.digest(standalone)
+        self.assertEqual(sidecar.read_text(), f"{expected_sha}  5day4cast-recovery.html\n")
+        notes_out = release.render_release_notes(
+            self.root, VERSION, SOURCE, sidecar, self.root / "release-notes.md"
+        )
+        notes = notes_out.read_text()
+        self.assertIn(expected_sha, notes)
+        self.assertIn(f"nix build github:5day4cast/coordinator/v{VERSION}#recovery-page", notes)
+        self.assertIn("docs/RECOVERY_AUDIT.md", notes)
 
     def test_wasm_binary_is_required(self):
         self.put("wasm/coordinator_wasm.js", "binding fixture")

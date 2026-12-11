@@ -208,6 +208,100 @@
           '';
         };
 
+        # Deterministic recovery-only WASM module (`coordinator-recover-wasm`):
+        # single host import (`env.random_bytes`), zero wasm-bindgen, bit-for-bit reproducible.
+        recoverWasmRustFlags = builtins.concatStringsSep " " [
+          ''--cfg getrandom_backend="custom"''
+          "--remap-path-prefix=/build=/src"
+          "--remap-path-prefix=${rustToolchain}=/rustc"
+          "-C debuginfo=0"
+        ];
+
+        recoverWasmDeps = craneLib.buildDepsOnly ({
+          pname = "coordinator-recover-wasm-deps";
+          version = workspaceVersion;
+          inherit src;
+          buildInputs = commonBuildInputs;
+          nativeBuildInputs = commonNativeBuildInputs ++ [ wasm32-clang ];
+          CARGO_BUILD_TARGET = wasmTarget;
+          cargoExtraArgs = "-p coordinator-recover-wasm";
+          CARGO_PROFILE = "wasm-release";
+          CC_wasm32_unknown_unknown = "${wasm32-clang}/bin/wasm32-clang";
+          RUSTFLAGS = recoverWasmRustFlags;
+        } // commonEnvs // {
+          CARGO_INCREMENTAL = "0";
+        });
+
+        coordinator-recover-wasm = pkgs.stdenv.mkDerivation {
+          pname = "coordinator-recover-wasm";
+          version = workspaceVersion;
+
+          src = craneLib.buildPackage ({
+            pname = "coordinator-recover-wasm-cargo";
+            version = workspaceVersion;
+            inherit src;
+            cargoArtifacts = recoverWasmDeps;
+            buildInputs = commonBuildInputs;
+            nativeBuildInputs = commonNativeBuildInputs ++ [ wasm32-clang ];
+            CARGO_BUILD_TARGET = wasmTarget;
+            cargoExtraArgs = "-p coordinator-recover-wasm";
+            CARGO_PROFILE = "wasm-release";
+            CC_wasm32_unknown_unknown = "${wasm32-clang}/bin/wasm32-clang";
+            RUSTFLAGS = recoverWasmRustFlags;
+            doCheck = false;
+
+            installPhase = ''
+              mkdir -p $out
+              cp target/${wasmTarget}/wasm-release/coordinator_recover_wasm.wasm $out/
+            '';
+          } // commonEnvs // {
+            CARGO_INCREMENTAL = "0";
+          });
+
+          nativeBuildInputs = [ pkgs.binaryen ];
+
+          buildPhase = ''
+            wasm-opt -Oz --strip-debug --strip-producers --strip-dwarf \
+              --enable-bulk-memory --enable-nontrapping-float-to-int \
+              --enable-sign-ext --enable-mutable-globals --enable-reference-types \
+              --enable-multivalue \
+              $src/coordinator_recover_wasm.wasm -o coordinator_recover_wasm.wasm
+          '';
+
+          installPhase = ''
+            mkdir -p $out
+            cp coordinator_recover_wasm.wasm $out/coordinator_recover_wasm.wasm
+          '';
+        };
+
+        # Single-file guided recovery page (`5day4cast-recovery.html`), reproducible bit-for-bit.
+        recoveryPageCommit = self.rev or self.dirtyRev or "dirty";
+        recovery-page = pkgs.stdenv.mkDerivation {
+          pname = "5day4cast-recovery-page";
+          version = workspaceVersion;
+          dontUnpack = true;
+          nativeBuildInputs = [ pkgs.python3 ];
+
+          buildPhase = ''
+            python3 ${./scripts/assemble-recover-page.py} \
+              --template ${./crates/coordinator-recover-wasm/page/template.html} \
+              --css ${./crates/coordinator-recover-wasm/page/recover.css} \
+              --js ${./crates/coordinator-recover-wasm/page/recover.js} \
+              --wasm ${coordinator-recover-wasm}/coordinator_recover_wasm.wasm \
+              --version ${pkgs.lib.escapeShellArg workspaceVersion} \
+              --commit ${pkgs.lib.escapeShellArg recoveryPageCommit} \
+              --output 5day4cast-recovery.html
+            sha256sum 5day4cast-recovery.html > 5day4cast-recovery.html.sha256
+          '';
+
+          installPhase = ''
+            mkdir -p $out
+            cp 5day4cast-recovery.html $out/5day4cast-recovery.html
+            cp 5day4cast-recovery.html.sha256 $out/5day4cast-recovery.html.sha256
+            cp ${coordinator-recover-wasm}/coordinator_recover_wasm.wasm $out/coordinator_recover_wasm.wasm
+          '';
+        };
+
         # Main coordinator binary
         coordinator = craneLib.buildPackage ({
           pname = "coordinator";
@@ -1197,7 +1291,7 @@
       in {
         packages = {
           default = coordinator;
-          inherit coordinator coordinator-wasm wallet-cli synth docker-coordinator docker-synth;
+          inherit coordinator coordinator-wasm coordinator-recover-wasm recovery-page wallet-cli synth docker-coordinator docker-synth;
           inherit coordinator-verifier-enclave coordinator-verifier-enclave-lnurl coordinator-verifier-enclave-simulation coordinator-lnurl-relay coordinator-payout-witness;
           inherit docker-coordinator-verifier-enclave docker-coordinator-verifier-enclave-lnurl docker-coordinator-lnurl-relay;
           inherit build-coordinator-eif;

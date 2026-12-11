@@ -10,7 +10,11 @@ root=$(cd "$(dirname "$0")/.." && pwd)
 target_dir=${CARGO_TARGET_DIR:-$root/target}
 
 mkdir -p "$out"
-RUSTFLAGS="${RUSTFLAGS:-} --cfg getrandom_backend=\"custom\"" \
+cargo_home=${CARGO_HOME:-$HOME/.cargo}
+rustc_sysroot=$(rustc --print sysroot)
+repro_flags="--remap-path-prefix=$root=/src --remap-path-prefix=$cargo_home=/cargo --remap-path-prefix=$rustc_sysroot=/rustc -C debuginfo=0"
+CARGO_INCREMENTAL=0 \
+RUSTFLAGS="${RUSTFLAGS:-} --cfg getrandom_backend=\"custom\" $repro_flags" \
   cargo build --locked --manifest-path "$root/Cargo.toml" \
   --profile wasm-release --target wasm32-unknown-unknown -p coordinator-recover-wasm
 
