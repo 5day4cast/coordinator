@@ -45,6 +45,84 @@ function showAccount(account) {
   }
 }
 
+function recoveryKeyManagerLabel(username) {
+  const clean = String(username || "").trim();
+  return clean ? `${clean} recovery key` : "5day4cast recovery key";
+}
+
+function recoveryKeyFileName(username) {
+  const clean = String(username || "")
+    .trim()
+    .replace(/[^a-zA-Z0-9_-]+/g, "-")
+    .replace(/^-+|-+$/g, "");
+  return `5day4cast-recovery-key-${clean || "account"}.txt`;
+}
+
+function buildRecoveryKeyFileContents(nsec) {
+  return [
+    nsec,
+    "This is your 5day4cast recovery key. Anyone who has this file can take your funds.",
+    "Recover your funds at https://5day4cast.com/recover or with 5day4cast-recovery.html.",
+    "",
+  ].join("\n");
+}
+
+function populateRecoveryKeyControls(prefix, displayId, username, nsec) {
+  const display = document.getElementById(displayId);
+  if (display) display.value = nsec || "";
+  const mgrUser = document.getElementById(`${prefix}ManagerUsername`);
+  if (mgrUser) mgrUser.value = nsec ? recoveryKeyManagerLabel(username) : "";
+  const mgrPass = document.getElementById(`${prefix}ManagerPassword`);
+  if (mgrPass) mgrPass.value = nsec || "";
+  const status = document.getElementById(`${prefix}SaveStatus`);
+  if (status) status.textContent = "";
+}
+
+function clearRecoveryKeyControls(prefix, displayId) {
+  populateRecoveryKeyControls(prefix, displayId, "", "");
+}
+
+async function saveRecoveryKeyToPasswordManager(usernameOrLabel, nsec, isLabel = false) {
+  if (!nsec) return false;
+  const label = isLabel ? usernameOrLabel : recoveryKeyManagerLabel(usernameOrLabel);
+  if (
+    typeof window !== "undefined" &&
+    typeof window.PasswordCredential === "function" &&
+    navigator.credentials &&
+    typeof navigator.credentials.store === "function"
+  ) {
+    try {
+      const cred = new window.PasswordCredential({
+        id: label,
+        password: nsec,
+        name: label,
+      });
+      await navigator.credentials.store(cred);
+      return true;
+    } catch (_) {
+      // Browser/extension may still capture the form submission.
+    }
+  }
+  return false;
+}
+
+function downloadRecoveryKeyFile(username, nsec) {
+  if (!nsec) return null;
+  const filename = recoveryKeyFileName(username);
+  const blob = new Blob([buildRecoveryKeyFileContents(nsec)], {
+    type: "text/plain;charset=utf-8",
+  });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = filename;
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+  return filename;
+}
+
 function resetRegisterModal() {
   const usernameError = document.querySelector("#usernameRegisterError");
   if (usernameError) usernameError.textContent = "";
@@ -78,14 +156,17 @@ function resetRegisterModal() {
     field.querySelector('input[value=""]').checked = true;
   }
 
-  const display = document.getElementById("usernameNsecDisplay");
-  if (display) display.value = "";
+  clearRecoveryKeyControls("username", "usernameNsecDisplay");
 
   const checkbox = document.getElementById("usernameNsecSavedCheckbox");
   if (checkbox) checkbox.checked = false;
 
   const step2Button = document.getElementById("usernameRegisterStep2Button");
   if (step2Button) step2Button.disabled = true;
+
+  if (window.authManager) {
+    window.authManager.recoveryKeySavedAction = false;
+  }
 
   document
     .getElementById("usernameRegisterStep1")
@@ -228,8 +309,24 @@ class AuthManager {
     this.network = network;
     this.authorizedClient = null;
     this.pendingRegistration = null;
+    this.recoveryKeySavedAction = false;
     this.forgotChallenge = null;
     this.forgotNpub = null;
+  }
+
+  updateStep2CompleteButton() {
+    const btn = document.getElementById("usernameRegisterStep2Button");
+    const checkbox = document.getElementById("usernameNsecSavedCheckbox");
+    if (btn) {
+      btn.disabled = !(this.recoveryKeySavedAction && Boolean(checkbox?.checked));
+    }
+  }
+
+  markRecoveryKeySaved(methodText) {
+    this.recoveryKeySavedAction = true;
+    const status = document.getElementById("usernameSaveStatus");
+    if (status) status.textContent = methodText;
+    this.updateStep2CompleteButton();
   }
 
   attachEventListeners() {
@@ -253,6 +350,43 @@ class AuthManager {
       ?.addEventListener("click", () => this.handleExtensionRegistration());
 
     document
+      .getElementById("usernameManagerPassword")
+      ?.addEventListener("input", (e) => {
+        const nsec = document.getElementById("usernameNsecDisplay")?.value || "";
+        if (e.target.value !== nsec) {
+          e.target.value = nsec;
+        }
+      });
+
+    document
+      .getElementById("usernamePasswordManagerForm")
+      ?.addEventListener("submit", async (e) => {
+        e.preventDefault();
+        const nsec = document.getElementById("usernameNsecDisplay")?.value;
+        const username = this.pendingRegistration?.username || "";
+        if (!nsec) return;
+        const mgrPass = document.getElementById("usernameManagerPassword");
+        if (mgrPass) mgrPass.value = nsec;
+        const mgrUser = document.getElementById("usernameManagerUsername");
+        const label = mgrUser?.value?.trim() || recoveryKeyManagerLabel(username);
+        if (mgrUser && !mgrUser.value.trim()) mgrUser.value = label;
+        await saveRecoveryKeyToPasswordManager(label, nsec, true);
+        this.markRecoveryKeySaved(
+          `Prepared "${label}" for your password manager.`,
+        );
+      });
+
+    document
+      .getElementById("usernameDownloadButton")
+      ?.addEventListener("click", () => {
+        const nsec = document.getElementById("usernameNsecDisplay")?.value;
+        const username = this.pendingRegistration?.username || "";
+        if (!nsec) return;
+        const filename = downloadRecoveryKeyFile(username, nsec);
+        this.markRecoveryKeySaved(`Downloaded ${filename}.`);
+      });
+
+    document
       .getElementById("copyUsernameNsec")
       ?.addEventListener("click", () => this.handleCopyNsec());
 
@@ -262,9 +396,8 @@ class AuthManager {
 
     document
       .getElementById("usernameNsecSavedCheckbox")
-      ?.addEventListener("change", (e) => {
-        const btn = document.getElementById("usernameRegisterStep2Button");
-        if (btn) btn.disabled = !e.target.checked;
+      ?.addEventListener("change", () => {
+        this.updateStep2CompleteButton();
       });
 
     document
@@ -492,8 +625,16 @@ class AuthManager {
         sealedNsec: session.nostrClient.sealForLogin(credentials),
       };
 
-      const display = document.getElementById("usernameNsecDisplay");
-      if (display) display.value = session.nostrClient.recoveryKey();
+      this.recoveryKeySavedAction = false;
+      populateRecoveryKeyControls(
+        "username",
+        "usernameNsecDisplay",
+        username,
+        session.nostrClient.recoveryKey(),
+      );
+      const savedCheckbox = document.getElementById("usernameNsecSavedCheckbox");
+      if (savedCheckbox) savedCheckbox.checked = false;
+      this.updateStep2CompleteButton();
       const setup = document.getElementById("usernameSatchelSetup");
       setup?.classList.toggle("is-hidden", !useSatchel);
       const link = setup?.querySelector("[data-signup-satchel]");
@@ -579,9 +720,8 @@ class AuthManager {
       wallet.free();
       await this.loadWallet();
       this.pendingRegistration = null;
-
-      const display = document.getElementById("usernameNsecDisplay");
-      if (display) display.value = "";
+      this.recoveryKeySavedAction = false;
+      clearRecoveryKeyControls("username", "usernameNsecDisplay");
 
       document
         .getElementById("usernameRegisterStep2")
@@ -657,7 +797,8 @@ class AuthManager {
   handleCopyNsec() {
     const nsec = document.getElementById("usernameNsecDisplay")?.value;
     if (nsec) {
-      navigator.clipboard.writeText(nsec);
+      navigator.clipboard?.writeText(nsec)?.catch?.(() => {});
+      this.markRecoveryKeySaved("Copied recovery key to clipboard.");
     }
   }
 
@@ -1036,12 +1177,11 @@ class AuthManager {
     // but require a fresh key/recovery step before submitting with a password.
     if (!tab.classList.contains("is-active")) {
       this.pendingRegistration = null;
-      const display = document.getElementById("usernameNsecDisplay");
-      if (display) display.value = "";
+      this.recoveryKeySavedAction = false;
+      clearRecoveryKeyControls("username", "usernameNsecDisplay");
       const saved = document.getElementById("usernameNsecSavedCheckbox");
       if (saved) saved.checked = false;
-      const finish = document.getElementById("usernameRegisterStep2Button");
-      if (finish) finish.disabled = true;
+      this.updateStep2CompleteButton();
       document.getElementById("usernameRegisterStep1")?.classList.remove("is-hidden");
       document.getElementById("usernameRegisterStep2")?.classList.add("is-hidden");
       document.getElementById("extensionSatchelSetup")?.classList.add("is-hidden");

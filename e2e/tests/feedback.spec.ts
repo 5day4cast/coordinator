@@ -26,7 +26,7 @@ test.describe("without JavaScript", () => {
   test("the feedback page sends a message", async ({ page }) => {
     await page.goto("/feedback");
     await page.locator('textarea[name="message"]').fill(`e2e without script ${Date.now()}`);
-    await page.locator('button[type="submit"]').click();
+    await page.locator('main button[type="submit"]').click();
     await expect(page.getByText("Your message reached the 5day4cast team.")).toBeVisible();
   });
 });

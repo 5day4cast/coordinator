@@ -32,6 +32,7 @@ async function registerWithUsername(
   await expect(page.locator("#usernameNsecDisplay")).toHaveValue(/^nsec1/, {
     timeout: 15000,
   });
+  await page.locator("#copyUsernameNsec").click();
   await page.locator("#usernameNsecSavedCheckbox").check();
   await page.locator("#usernameRegisterStep2Button").click();
 

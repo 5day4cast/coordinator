@@ -33,6 +33,7 @@ async function registerWithUsername(
 
   const nsec = await page.locator("#usernameNsecDisplay").inputValue();
 
+  await page.locator("#copyUsernameNsec").click();
   await page.locator("#usernameNsecSavedCheckbox").check();
 
   await finishUsernameSignup(page);
@@ -114,8 +115,60 @@ test.describe("Username/Password Authentication", () => {
       timeout: 15000,
     });
 
+    const nsec = await page.locator("#usernameNsecDisplay").inputValue();
+
+    // Verify all three save methods appear in order.
+    const saveOrder = await page
+      .locator("[data-recovery-save-group='username'] [data-recovery-save]")
+      .evaluateAll((els) => els.map((el) => el.getAttribute("data-recovery-save")));
+    expect(saveOrder).toEqual(["manager", "download", "copy"]);
+
+    // Verify password manager form attributes and entry label.
+    await expect(page.locator("#usernameManagerUsername")).toHaveAttribute("autocomplete", "username");
+    await expect(page.locator("#usernameManagerUsername")).toHaveValue(`${username} recovery key`);
+    await expect(page.locator("#usernameManagerPassword")).toHaveAttribute("autocomplete", "new-password");
+    await expect(page.locator("#usernameManagerPassword")).toHaveValue(nsec);
+
+    // Checkbox alone cannot enable completion.
+    await expect(page.locator("#usernameRegisterStep2Button")).toBeDisabled();
+    await page.locator("#usernameNsecSavedCheckbox").check();
+    await expect(page.locator("#usernameRegisterStep2Button")).toBeDisabled();
+    await page.locator("#usernameNsecSavedCheckbox").uncheck();
+
+    // Track every outbound request to verify the nsec is never transmitted.
+    const leakedRequests: string[] = [];
+    page.on("request", (req) => {
+      const url = req.url();
+      const postData = req.postData() || "";
+      if (url.includes(nsec) || postData.includes(nsec)) {
+        leakedRequests.push(url);
+      }
+    });
+
+    // Submitting the password manager form stays in the browser and counts as a save action,
+    // but still requires the checkbox before registration can complete.
+    await page.locator("#usernameSaveManagerButton").click();
+    await expect(page.locator("#usernameSaveStatus")).toContainText(`${username} recovery key`);
     await expect(page.locator("#usernameRegisterStep2Button")).toBeDisabled();
 
+    // Downloading produces 5day4cast-recovery-key-<username>.txt with nsec on line 1 + 2 lines.
+    const [download] = await Promise.all([
+      page.waitForEvent("download"),
+      page.locator("#usernameDownloadButton").click(),
+    ]);
+    expect(download.suggestedFilename()).toBe(`5day4cast-recovery-key-${username}.txt`);
+    const downloadPath = await download.path();
+    expect(downloadPath).toBeTruthy();
+    const { readFileSync } = await import("node:fs");
+    const lines = readFileSync(downloadPath!, "utf8").trimEnd().split("\n");
+    expect(lines.length).toBe(3);
+    expect(lines[0]).toBe(nsec);
+    expect(lines[1]).toContain("recovery key");
+    expect(lines[2]).toContain("5day4cast.com/recover");
+
+    expect(leakedRequests).toEqual([]);
+
+    // Now ticking the checkbox enables completion.
     await page.locator("#usernameNsecSavedCheckbox").check();
     await expect(page.locator("#usernameRegisterStep2Button")).toBeEnabled();
 
@@ -216,6 +269,7 @@ test.describe("Username/Password Authentication", () => {
     await expect(page.locator("#usernameNsecDisplay")).toHaveValue(/^nsec1/, {
       timeout: 15000,
     });
+    await page.locator("#copyUsernameNsec").click();
     await page.locator("#usernameNsecSavedCheckbox").check();
     await page.locator("#usernameRegisterStep2Button").click();
 
@@ -451,6 +505,7 @@ test.describe("Username/Password Authentication", () => {
     await expect(page.locator("#usernameNsecDisplay")).toHaveValue(/^nsec1/, {
       timeout: 15000,
     });
+    await page.locator("#copyUsernameNsec").click();
     await page.locator("#usernameNsecSavedCheckbox").check();
     await page.locator("#usernameRegisterStep2Button").click();
 

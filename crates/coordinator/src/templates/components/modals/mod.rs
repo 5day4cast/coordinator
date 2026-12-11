@@ -89,6 +89,83 @@ fn session_note() -> Markup {
     }
 }
 
+/// Reusable recovery-key save controls shared by sign-up and "Show my recovery key".
+/// Leaves a `data-recovery-default-slot` at the top so a default option (such as Google Drive
+/// backup) can be added without redesigning the step.
+pub fn recovery_key_save_controls(
+    prefix: &str,
+    display_id: &str,
+    copy_id: &str,
+    recovery_text: &str,
+) -> Markup {
+    let form_id = format!("{prefix}PasswordManagerForm");
+    let mgr_user_id = format!("{prefix}ManagerUsername");
+    let mgr_pass_id = format!("{prefix}ManagerPassword");
+    let mgr_btn_id = format!("{prefix}SaveManagerButton");
+    let dl_btn_id = format!("{prefix}DownloadButton");
+    let status_id = format!("{prefix}SaveStatus");
+    html! {
+        div class="recovery-save-group mt-4" data-recovery-save-group=(prefix) {
+            div class="recovery-default-slot" data-recovery-default-slot=(prefix) {}
+
+            form id=(form_id) class="recovery-save-option" data-recovery-save="manager"
+                 method="post" {
+                p class="recovery-save-heading" { "1. Save to my password manager" }
+                div class="recovery-manager-fields" {
+                    div class="field" {
+                        label class="label is-small" for=(mgr_user_id) { "Password manager entry name" }
+                        div class="control" {
+                            input class="input is-small" type="text" name="username"
+                                  id=(mgr_user_id) autocomplete="username" spellcheck="false";
+                        }
+                    }
+                    div class="field" {
+                        label class="label is-small" for=(mgr_pass_id) { "Recovery key" }
+                        div class="control" {
+                            input class="input is-small" type="password" name="password"
+                                  id=(mgr_pass_id) autocomplete="new-password" spellcheck="false";
+                        }
+                    }
+                }
+                button type="submit" class="button is-primary is-fullwidth" id=(mgr_btn_id) {
+                    "Save to my password manager"
+                }
+                p class="help" {
+                    "Uses a separate entry name so your password manager keeps both your login and recovery key. Never sent to the server."
+                }
+            }
+
+            div class="recovery-save-option" data-recovery-save="download" {
+                p class="recovery-save-heading" { "2. Download my recovery key" }
+                button type="button" class="button is-light is-fullwidth" id=(dl_btn_id) {
+                    "Download my recovery key"
+                }
+                p class="help is-warning" {
+                    "Anyone who has this file can take your funds; keep it off shared and synced folders."
+                }
+            }
+
+            div class="recovery-save-option" data-recovery-save="copy" {
+                p class="recovery-save-heading" { "3. Copy" }
+                div class="field" {
+                    label class="label is-small" for=(display_id) { "Your Recovery Key (nsec)" }
+                    div class="control" {
+                        input class="input" type="text" id=(display_id) readonly;
+                    }
+                }
+                p class="help" {
+                    (recovery_text)
+                }
+                button type="button" class="button is-light is-fullwidth mt-2" id=(copy_id) {
+                    "Copy to clipboard"
+                }
+            }
+
+            p class="help is-success mt-2" id=(status_id) aria-live="polite" {}
+        }
+    }
+}
+
 fn extension_note() -> Markup {
     html! {
         p class="mb-4" {
@@ -303,18 +380,12 @@ fn register_modal(recovery: RecoveryHelp, satchel: Option<&str>) -> Markup {
                                     "Without it, your funds will be permanently lost."
                                 }
                             }
-                            div class="field mt-4" {
-                                label class="label" for="usernameNsecDisplay" { "Your Recovery Key (nsec)" }
-                                div class="control" {
-                                    input class="input" type="text" id="usernameNsecDisplay" readonly;
-                                }
-                            }
-                            p class="help" {
-                                (recovery.text())
-                            }
-                            button class="button is-light is-fullwidth mt-2" id="copyUsernameNsec" {
-                                "Copy to clipboard"
-                            }
+                            (recovery_key_save_controls(
+                                "username",
+                                "usernameNsecDisplay",
+                                "copyUsernameNsec",
+                                recovery.text(),
+                            ))
                             div class="field mt-4" {
                                 label class="checkbox" {
                                     input type="checkbox" id="usernameNsecSavedCheckbox";
@@ -604,5 +675,29 @@ mod tests {
         assert!(!html.contains("Satchel"));
         assert!(!html.contains("data-wallet-choice"));
         assert!(html.contains(r#"id="registerLightningAddress""#));
+    }
+
+    #[test]
+    fn sign_up_recovery_step_offers_manager_download_copy_in_order() {
+        let html = auth_modals(RecoveryHelp::FileAndRelays, None).into_string();
+        let default_slot = html
+            .find(r#"data-recovery-default-slot="username""#)
+            .expect("default option slot");
+        let manager = html
+            .find(r#"data-recovery-save="manager""#)
+            .expect("password manager option");
+        let download = html
+            .find(r#"data-recovery-save="download""#)
+            .expect("download option");
+        let copy = html
+            .find(r#"data-recovery-save="copy""#)
+            .expect("copy option");
+        assert!(default_slot < manager && manager < download && download < copy);
+        assert!(html.contains(r#"id="usernameManagerUsername" autocomplete="username""#));
+        assert!(html.contains(r#"id="usernameManagerPassword" autocomplete="new-password""#));
+        assert!(!html.contains(r#"id="usernamePasswordManagerForm" class="recovery-save-option" data-recovery-save="manager" method="post" action="#));
+        assert!(html.contains(
+            "Anyone who has this file can take your funds; keep it off shared and synced folders."
+        ));
     }
 }
