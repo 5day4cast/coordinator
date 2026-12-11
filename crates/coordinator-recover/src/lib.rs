@@ -39,7 +39,8 @@ pub use identity::Identity;
 pub use keys::{EntryKey, WalletSeed};
 pub use nostr_min::{Event, PublicKey};
 pub use session::{
-    network as parse_network, ClaimPlan, ClaimTx, Deadline, DecryptRequest, EscrowTarget, Session,
+    kit_mirror_events, network as parse_network, ClaimPlan, ClaimTx, Deadline, DecryptRequest,
+    EscrowTarget, Session,
 };
 
 use uuid::Uuid;

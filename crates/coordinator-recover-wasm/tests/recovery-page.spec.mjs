@@ -501,6 +501,48 @@ try {
   assert.ok(logText.includes('mutinynet.com'), 'request log should include Esplora host');
   assert.ok(logText.includes('arkd.example'), 'request log should include Arkade host');
   assert.ok(logText.includes('Broadcast outcome transaction'), 'request log should include purpose');
+
+  // Step 6b: Mirror loaded signed records to two new relays (one accepts all, one refuses with reason).
+  const mirroredEvents = [];
+  await page.routeWebSocket(/wss:\/\/mirror-(good|picky)\.example\/?/, (ws) => {
+    const picky = ws.url().includes('mirror-picky');
+    ws.onMessage((raw) => {
+      let msg;
+      try {
+        msg = JSON.parse(String(raw));
+      } catch (_) {
+        return;
+      }
+      if (!Array.isArray(msg) || msg[0] !== 'EVENT' || !msg[1]) return;
+      const ev = msg[1];
+      const dTag = (ev.tags || []).find((t) => t[0] === 'd')?.[1] || '';
+      if (picky && dTag.startsWith('competition:')) {
+        ws.send(JSON.stringify(['OK', ev.id, false, 'blocked: payload too large']));
+      } else {
+        if (!picky) mirroredEvents.push(ev);
+        ws.send(JSON.stringify(['OK', ev.id, true, '']));
+      }
+    });
+  });
+
+  await page.locator('#recover-mirror-details summary').click();
+  await page.fill(
+    '#recover-mirror-relays',
+    'wss://mirror-good.example\nwss://mirror-picky.example',
+  );
+  await page.click('#recover-mirror-btn');
+  await page.waitForFunction(
+    () => {
+      const el = document.getElementById('recover-mirror-report');
+      return el && el.textContent.includes('mirror-good.example') && el.textContent.includes('blocked: payload too large');
+    },
+    { timeout: 10000 },
+  );
+  assert.ok(mirroredEvents.length >= 2, 'mirror-good.example must receive signed recovery events');
+  const mirrorReport = await page.textContent('#recover-mirror-report');
+  assert.match(mirrorReport, /mirror-good\.example: accepted \d+\/\d+, refused 0/);
+  assert.match(mirrorReport, /blocked: payload too large/);
+
   assert.deepEqual(pageErrors, [], `unexpected page errors: ${pageErrors.join('; ')}`);
 
   console.log('OK: file:// 5day4cast-recovery.html Mutinynet inspect + preview + broadcast + Arkade refund verified');

@@ -214,6 +214,29 @@ fn recover_body() -> Markup {
             div id="recover-warnings" {}
             div id="recover-entries" {}
         }
+        section class="panel" id="recover-mirror-section" aria-labelledby="mirror-heading" {
+            details id="recover-mirror-details" {
+                summary id="mirror-heading" { "Copy my records to another relay" }
+                p class="hint" {
+                    "Re-publish your signed recovery records (from a v2 recovery file selected above, or from the records just loaded) to any Nostr relay you choose."
+                }
+                div class="field" {
+                    label for="recover-mirror-relays" {
+                        "Destination relays (one "
+                        code { "wss://" }
+                        " URL per line)"
+                    }
+                    textarea id="recover-mirror-relays" rows="3" spellcheck="false"
+                             placeholder="wss://relay.example" {}
+                }
+                div class="actions" {
+                    button type="button" id="recover-mirror-btn" class="btn btn-secondary" {
+                        "Copy my records to these relays"
+                    }
+                }
+                div id="recover-mirror-report" class="status" aria-live="polite" {}
+            }
+        }
         section class="panel" aria-labelledby="log-heading" {
             details id="recover-log-details" open {
                 summary id="log-heading" {

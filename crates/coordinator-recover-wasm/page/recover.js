@@ -122,6 +122,10 @@ const network = (() => {
     }
   }
 
+  function openSocket(url) {
+    return new WebSocket(url);
+  }
+
   function relayQuery(url, filters, purpose) {
     const done = logEntry("WSS", url, purpose);
     return new Promise((resolve) => {
@@ -143,7 +147,7 @@ const network = (() => {
       };
       const timer = setTimeout(() => finish(`${events.length} events (timeout)`), 15000);
       try {
-        socket = new WebSocket(url);
+        socket = openSocket(url);
       } catch (err) {
         finish(`error: ${err && err.message ? err.message : String(err)}`);
         return;
@@ -169,7 +173,88 @@ const network = (() => {
     });
   }
 
-  return { http, relayQuery };
+  function relayPublish(url, events, purpose) {
+    const done = logEntry("WSS", url, purpose);
+    return new Promise((resolve) => {
+      const pending = new Map();
+      for (const ev of events) {
+        const dTag = Array.isArray(ev.tags)
+          ? (ev.tags.find((t) => Array.isArray(t) && t[0] === "d") || [])[1] || null
+          : null;
+        pending.set(ev.id, dTag);
+      }
+      let accepted = 0;
+      const refused = [];
+      let socket = null;
+      let settled = false;
+      const finish = (note, error = null) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        done(note);
+        try {
+          if (socket) socket.close();
+        } catch (_) {
+          // Ignore close errors.
+        }
+        resolve({ relay: url, accepted, refused, error });
+      };
+      const timer = setTimeout(() => {
+        for (const [id, dTag] of pending.entries()) {
+          refused.push({ id, d_tag: dTag, reason: "timed out waiting for OK" });
+        }
+        finish(`${accepted} accepted, ${refused.length} refused (timeout)`);
+      }, 20000);
+      try {
+        socket = openSocket(url);
+      } catch (err) {
+        const msg = err && err.message ? err.message : String(err);
+        finish(`error: ${msg}`, msg);
+        return;
+      }
+      socket.onopen = () => {
+        for (const ev of events) {
+          socket.send(JSON.stringify(["EVENT", ev]));
+        }
+      };
+      socket.onmessage = (msg) => {
+        let parsed;
+        try {
+          parsed = JSON.parse(msg.data);
+        } catch (_) {
+          return;
+        }
+        if (!Array.isArray(parsed) || parsed[0] !== "OK") return;
+        const id = String(parsed[1] || "");
+        if (!pending.has(id)) return;
+        const dTag = pending.get(id);
+        pending.delete(id);
+        if (parsed[2] === true) {
+          accepted += 1;
+        } else {
+          refused.push({
+            id,
+            d_tag: dTag,
+            reason: typeof parsed[3] === "string" && parsed[3] ? parsed[3] : "refused",
+          });
+        }
+        if (pending.size === 0) {
+          finish(`${accepted} accepted, ${refused.length} refused`);
+        }
+      };
+      socket.onerror = () => finish("connection error", "connection error");
+      socket.onclose = () => {
+        if (pending.size > 0) {
+          for (const [id, dTag] of pending.entries()) {
+            refused.push({ id, d_tag: dTag, reason: "relay closed connection before OK" });
+          }
+        }
+        finish(`${accepted} accepted, ${refused.length} refused`);
+      };
+    });
+  }
+
+  return { http, relayQuery, relayPublish };
 })();
 
 function decodeBase64(b64) {
@@ -1568,6 +1653,79 @@ async function prefillFromCoordinator() {
   }
 }
 
+async function handleMirrorRecords() {
+  const relaysInput = byId("recover-mirror-relays");
+  const reportEl = byId("recover-mirror-report");
+  const btn = byId("recover-mirror-btn");
+  if (!reportEl) return;
+  reportEl.replaceChildren();
+
+  const targets = parseLines(relaysInput ? relaysInput.value : "").filter((u) =>
+    /^wss?:\/\//i.test(u),
+  );
+  if (targets.length === 0) {
+    reportEl.textContent = "Enter at least one destination relay (wss://...).";
+    return;
+  }
+
+  if (btn) btn.disabled = true;
+  try {
+    reportEl.textContent = "Preparing verified signed recovery records…";
+    const wasm = await loadWasmClient();
+    let events = [];
+    const kitFile = byId("recover-kit")?.files?.[0];
+    try {
+      const res = wasm.call({ op: "mirror_events" });
+      if (Array.isArray(res.events)) events = res.events;
+    } catch (_) {
+      // No active session yet — fall back to a selected v2 recovery file below.
+    }
+    if (events.length === 0 && kitFile) {
+      const kitText = await kitFile.text();
+      const res = wasm.call({ op: "kit_mirror_events", kit: kitText });
+      if (Array.isArray(res.events)) events = res.events;
+    }
+    if (events.length === 0) {
+      reportEl.textContent =
+        "No signed recovery records are loaded yet. Either select a v2 recovery file above or click Find my entries first.";
+      return;
+    }
+
+    reportEl.textContent = `Copying ${events.length} signed record(s) to ${targets.length} relay(s)…`;
+    const reports = await Promise.all(
+      targets.map((url) =>
+        network.relayPublish(url, events, `Copy ${events.length} recovery records`),
+      ),
+    );
+    reportEl.replaceChildren();
+    for (const r of reports) {
+      const block = document.createElement("div");
+      block.className = "mirror-relay-result";
+      const line = document.createElement("p");
+      if (r.error) {
+        line.textContent = `${r.relay}: failed (${r.error})`;
+      } else {
+        line.textContent = `${r.relay}: accepted ${r.accepted}/${events.length}, refused ${r.refused.length}`;
+      }
+      block.append(line);
+      if (r.refused && r.refused.length > 0) {
+        const list = document.createElement("ul");
+        for (const item of r.refused) {
+          const li = document.createElement("li");
+          li.textContent = `${item.d_tag || item.id}: ${item.reason}`;
+          list.append(li);
+        }
+        block.append(list);
+      }
+      reportEl.append(block);
+    }
+  } catch (err) {
+    reportEl.textContent = `Stopped: ${err && err.message ? err.message : String(err)}`;
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+
 document.addEventListener("DOMContentLoaded", () => {
   const toggleBtn = byId("recover-toggle-nsec");
   const nsecInput = byId("recover-nsec");
@@ -1634,6 +1792,9 @@ document.addEventListener("DOMContentLoaded", () => {
       "Extensions do not inject into local file:// pages by default. Use the hosted recovery page (https://5day4cast.com/recover) to sign in with a Nostr extension, or paste your nsec above.";
   }
   if (extBtn) extBtn.addEventListener("click", handleExtensionSignIn);
+
+  const mirrorBtn = byId("recover-mirror-btn");
+  if (mirrorBtn) mirrorBtn.addEventListener("click", handleMirrorRecords);
 
   const form = byId("recover-form");
   if (form) form.addEventListener("submit", handleSubmit);

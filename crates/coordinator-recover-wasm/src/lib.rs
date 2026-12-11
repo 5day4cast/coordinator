@@ -130,6 +130,10 @@ enum Request {
     ArkBatchRegistered { intent_id: String },
     /// Process one SSE event JSON frame from `GET /v1/batch/events`.
     ArkBatchEvent { event: Value },
+    /// Verified signed recovery events from the active session, for mirroring to another relay.
+    MirrorEvents,
+    /// Extract verified signed recovery events from a v2 recovery file without needing an `nsec`.
+    KitMirrorEvents { kit: Value },
 }
 
 /// Stateful wrapper around one optional [`Session`].
@@ -581,6 +585,21 @@ impl Core {
                     self.active_batch = None;
                 }
                 serde_json::to_value(action).map_err(|e| e.to_string())
+            }
+            Request::MirrorEvents => {
+                let events = self.session()?.mirror_events();
+                Ok(json!({ "events": events }))
+            }
+            Request::KitMirrorEvents { kit } => {
+                let text = match kit {
+                    Value::String(s) => s,
+                    other => serde_json::to_string(&other).map_err(|e| e.to_string())?,
+                };
+                let parsed = Kit::parse(&text).map_err(|e| e.to_string())?;
+                let relays = parsed.relays.clone();
+                let events =
+                    coordinator_recover::kit_mirror_events(&parsed).map_err(|e| e.to_string())?;
+                Ok(json!({ "events": events, "relays": relays }))
             }
         }
     }
