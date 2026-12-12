@@ -499,7 +499,7 @@ impl Swapper {
                 // that cannot be settled for.
                 let payment_hash = bytes32(&swap.payment_hash)?;
                 let held = self.lnd.invoice_status(&payment_hash).await?;
-                let tip = self.lnd.block_height().await?;
+                let tip = self.wallet.block_height().await?;
                 if !may_pay_against(held.state)
                     || !held.has_safe_cltv_margin(tip, MIN_HTLC_CLTV_MARGIN_BLOCKS)
                 {
@@ -558,7 +558,7 @@ impl Swapper {
                             }
                         }
                         let recheck = self.lnd.invoice_status(&payment_hash).await?;
-                        let recheck_tip = self.lnd.block_height().await?;
+                        let recheck_tip = self.wallet.block_height().await?;
                         if !recheck.has_safe_cltv_margin(recheck_tip, MIN_HTLC_CLTV_MARGIN_BLOCKS) {
                             anyhow::bail!(
                                 "payer HTLC lost safe CLTV margin while waiting for payment lock (state={:?}, expiry={:?}, tip={recheck_tip})",
