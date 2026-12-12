@@ -387,9 +387,34 @@ function resetRegisterModal() {
     ?.click();
 }
 
+function resetUnusedNostrClient() {
+  if (!session.dlcWallet && session.wasm?.NostrClientWrapper) {
+    try {
+      session.nostrClient?.free?.();
+    } catch (_) {}
+    session.nostrClient = new session.wasm.NostrClientWrapper();
+  }
+  if (activeAuthManager) {
+    if (!session.dlcWallet) {
+      activeAuthManager.authorizedClient = null;
+    }
+    activeAuthManager.forgotChallenge = null;
+    activeAuthManager.forgotUsername = null;
+    activeAuthManager.forgotSignedChallenge = null;
+  }
+}
+
 function resetForgotPasswordModal() {
+  resetUnusedNostrClient();
+
   const error = document.querySelector("#forgotStep1Error");
   if (error) error.textContent = "";
+
+  const step2Error = document.querySelector("#forgotStep2Error");
+  if (step2Error) step2Error.textContent = "";
+
+  const step3Error = document.querySelector("#forgotStep3Error");
+  if (step3Error) step3Error.textContent = "";
 
   const usernameInput = document.getElementById("forgotUsername");
   if (usernameInput) usernameInput.value = "";
@@ -474,6 +499,12 @@ function setupAuthModals(authManager) {
       resetForgotPasswordModal();
       closeModal(document.getElementById("forgotPasswordModal"));
     });
+
+  // Closing the forgot-password modal by any path (Escape, backdrop, X, Back to log in)
+  // must wipe any recovery nsec loaded in step 2 and drop in-flight challenge state.
+  document
+    .getElementById("forgotPasswordModal")
+    ?.addEventListener("fw:modal-closed", resetForgotPasswordModal);
 
   document
     .getElementById("showRegisterButton")
@@ -864,6 +895,7 @@ class AuthManager {
 
       this.onLoginSuccess();
     } catch (error) {
+      resetUnusedNostrClient();
       window.fdcMark?.("login_fail");
       console.error("Username login failed:", error);
       if (errorElement) {
@@ -892,6 +924,7 @@ class AuthManager {
       );
       await this.performLogin();
     } catch (error) {
+      resetUnusedNostrClient();
       window.fdcMark?.("login_fail");
       console.error("Extension login failed:", error);
       if (errorElement) {
@@ -1263,6 +1296,7 @@ class AuthManager {
       );
       await this.performLogin();
     } catch (error) {
+      resetUnusedNostrClient();
       window.fdcMark?.("login_fail");
       console.error("Passkey login failed:", error);
       if (errorElement) {
@@ -1497,6 +1531,7 @@ class AuthManager {
       document.getElementById("forgotStep2")?.classList.add("is-hidden");
       document.getElementById("forgotStep3")?.classList.remove("is-hidden");
     } catch (error) {
+      resetUnusedNostrClient();
       console.error("Forgot password step 2 failed:", error);
       if (errorElement)
         errorElement.textContent = "Invalid recovery key. Please try again.";
@@ -1555,11 +1590,8 @@ class AuthManager {
       );
 
       const resetNpub = await session.nostrClient.getPublicKey?.().catch(() => null);
-      this.forgotChallenge = null;
-      this.forgotUsername = null;
-      this.forgotSignedChallenge = null;
-      // The recovery key only proved ownership; log in again with the new password.
-      session.nostrClient = new session.wasm.NostrClientWrapper();
+      // The recovery key only proved ownership; free it and log in again with the new password.
+      resetUnusedNostrClient();
 
       closeModal(document.getElementById("forgotPasswordModal"));
       resetLoginModal();

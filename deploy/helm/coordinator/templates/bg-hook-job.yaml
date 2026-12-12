@@ -35,7 +35,14 @@ spec:
       restartPolicy: Never
       containers:
         - name: switchover
-          image: bitnami/kubectl:latest
+          image: {{ .Values.blueGreen.kubectlImage | default "bitnami/kubectl:1.31" }}
+          imagePullPolicy: IfNotPresent
+          securityContext:
+            runAsNonRoot: true
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
           command: ["/bin/bash", "/scripts/bg-switchover.sh"]
           env:
             - name: NAMESPACE

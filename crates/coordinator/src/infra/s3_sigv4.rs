@@ -81,9 +81,22 @@ impl S3Client {
         }
     }
 
+    /// Validate `key` and apply the configured prefix, rejecting empty keys, leading/trailing
+    /// slashes, empty segments, dot-segment traversals (`.`/`..`), backslashes, and control chars.
+    fn checked_prefixed_key(&self, key: &str) -> anyhow::Result<String> {
+        validate_object_key(key)?;
+        let prefix = self.config.prefix.trim_matches('/');
+        if !prefix.is_empty() {
+            validate_object_key(prefix)?;
+            Ok(format!("{prefix}/{key}"))
+        } else {
+            Ok(key.to_owned())
+        }
+    }
+
     /// Download `key`, returning `Ok(None)` when the bucket answers 404.
     pub async fn get_object(&self, key: &str) -> anyhow::Result<Option<Bytes>> {
-        let full_key = self.prefixed_key(key);
+        let full_key = self.checked_prefixed_key(key)?;
         let response = self
             .send(Method::GET, &full_key, Bytes::new(), None, None)
             .await?;
@@ -107,7 +120,7 @@ impl S3Client {
         content_type: &str,
         cache_control: &str,
     ) -> anyhow::Result<()> {
-        let full_key = self.prefixed_key(key);
+        let full_key = self.checked_prefixed_key(key)?;
         let response = self
             .send(
                 Method::PUT,
@@ -127,7 +140,7 @@ impl S3Client {
 
     /// Delete `key`. Treating 404 as success keeps cleanup idempotent.
     pub async fn delete_object(&self, key: &str) -> anyhow::Result<()> {
-        let full_key = self.prefixed_key(key);
+        let full_key = self.checked_prefixed_key(key)?;
         let response = self
             .send(Method::DELETE, &full_key, Bytes::new(), None, None)
             .await?;
@@ -168,8 +181,36 @@ impl S3Client {
     }
 }
 
+/// Reject empty keys, leading/trailing slashes, empty path segments, `.`/`..` traversal segments,
+/// backslashes, and ASCII control characters before signing or constructing an S3 URL.
+pub(crate) fn validate_object_key(key: &str) -> anyhow::Result<()> {
+    ensure!(
+        !key.is_empty() && !key.starts_with('/') && !key.ends_with('/'),
+        "invalid S3 object key {key:?}: must be a non-empty relative path"
+    );
+    for segment in key.split('/') {
+        ensure!(
+            !segment.is_empty()
+                && segment != "."
+                && segment != ".."
+                && !segment.bytes().any(|b| b.is_ascii_control() || b == b'\\'),
+            "invalid S3 object key {key:?}: unsafe path segment {segment:?}"
+        );
+    }
+    Ok(())
+}
+
 /// Path-style URL and its SigV4 canonical URI path for `bucket`/`key`.
 fn object_url(endpoint: &Url, bucket: &str, key: &str) -> anyhow::Result<(Url, String)> {
+    ensure!(
+        !bucket.is_empty()
+            && !bucket.contains('/')
+            && bucket != "."
+            && bucket != ".."
+            && !bucket.bytes().any(|b| b.is_ascii_control() || b == b'\\'),
+        "invalid S3 bucket name {bucket:?}"
+    );
+    validate_object_key(key)?;
     let base_path = endpoint.path().trim_end_matches('/');
     let mut segments = Vec::new();
     if !base_path.is_empty() {
@@ -178,7 +219,7 @@ fn object_url(endpoint: &Url, bucket: &str, key: &str) -> anyhow::Result<(Url, S
         }
     }
     segments.push(uri_encode_segment(bucket));
-    for segment in key.trim_start_matches('/').split('/') {
+    for segment in key.split('/') {
         segments.push(uri_encode_segment(segment));
     }
     let canonical_uri = format!("/{}", segments.join("/"));
@@ -186,6 +227,11 @@ fn object_url(endpoint: &Url, bucket: &str, key: &str) -> anyhow::Result<(Url, S
     url.set_path(&canonical_uri);
     url.set_query(None);
     url.set_fragment(None);
+    ensure!(
+        url.path() == canonical_uri,
+        "S3 URL path normalization altered canonical URI {canonical_uri:?} -> {:?}",
+        url.path()
+    );
     Ok((url, canonical_uri))
 }
 
@@ -499,5 +545,33 @@ mod tests {
         // Deleting again (404) stays idempotent.
         client.delete_object("v/conus/abcd.mp4").await.unwrap();
         assert_eq!(client.get_object("v/conus/abcd.mp4").await.unwrap(), None);
+
+        // Reject traversal, leading/trailing slash, empty, and control-char keys before issuing HTTP.
+        for bad in [
+            "",
+            "/",
+            "/v/conus/abcd.mp4",
+            "v/conus/abcd.mp4/",
+            "../other-bucket/secret",
+            "v/../manifest.json",
+            "v/./conus/abcd.mp4",
+            "v//conus/abcd.mp4",
+            "v\\conus\\abcd.mp4",
+            "v/conus/ab\ncd.mp4",
+        ] {
+            assert!(
+                client.delete_object(bad).await.is_err(),
+                "expected delete_object({bad:?}) to fail"
+            );
+            assert!(
+                object_url(
+                    &Url::parse("https://s3.example.test").unwrap(),
+                    "bucket",
+                    bad
+                )
+                .is_err(),
+                "expected object_url({bad:?}) to fail"
+            );
+        }
     }
 }

@@ -8,10 +8,14 @@ use crate::{
     infra::db::{parse_required_datetime, DBConnection},
 };
 
+/// Maximum number of passkey backup copies allowed per account.
+pub const MAX_PASSKEY_COPIES_PER_USER: i64 = 16;
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StoredPasskeyCopy {
     pub v: u8,
     pub credential_id: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub npub: String,
     pub cipher: String,
     pub nonce: String,
@@ -300,6 +304,23 @@ impl UserStore {
         nostr_pubkey: String,
         display_name: Option<String>,
     ) -> Result<(), Error> {
+        if let Some(ref name) = display_name {
+            let taken: i64 = sqlx::query_scalar(
+                "SELECT EXISTS(SELECT 1 FROM user
+                 WHERE (display_name = ? COLLATE NOCASE OR username = ? COLLATE NOCASE)
+                   AND nostr_pubkey != ?)",
+            )
+            .bind(name)
+            .bind(name)
+            .bind(&nostr_pubkey)
+            .fetch_one(&mut *conn)
+            .await?;
+            if taken == 1 {
+                return Err(Error::BadRequest(
+                    "Another player already uses that name".to_string(),
+                ));
+            }
+        }
         let updated = sqlx::query(
             "UPDATE user
             SET display_name = ?,
@@ -420,6 +441,33 @@ impl UserStore {
         nostr_pubkey: String,
         copy: StoredPasskeyCopy,
     ) -> Result<Vec<StoredPasskeyCopy>, Error> {
+        let user_exists: i64 =
+            sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM user WHERE nostr_pubkey = ?)")
+                .bind(&nostr_pubkey)
+                .fetch_one(&mut *conn)
+                .await?;
+        if user_exists == 0 {
+            return Err(Error::NotFound("User not found".to_string()));
+        }
+        let credential_exists: i64 = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM user_passkeys WHERE nostr_pubkey = ? AND credential_id = ?)",
+        )
+        .bind(&nostr_pubkey)
+        .bind(&copy.credential_id)
+        .fetch_one(&mut *conn)
+        .await?;
+        if credential_exists == 0 {
+            let count: i64 =
+                sqlx::query_scalar("SELECT COUNT(*) FROM user_passkeys WHERE nostr_pubkey = ?")
+                    .bind(&nostr_pubkey)
+                    .fetch_one(&mut *conn)
+                    .await?;
+            if count >= MAX_PASSKEY_COPIES_PER_USER {
+                return Err(Error::BadRequest(format!(
+                    "Account may store at most {MAX_PASSKEY_COPIES_PER_USER} passkeys"
+                )));
+            }
+        }
         let sealed_json = serde_json::to_string(&copy)?;
         sqlx::query(
             "INSERT INTO user_passkeys (nostr_pubkey, credential_id, sealed_nsec, label, created_at)
@@ -588,6 +636,20 @@ impl UserStore {
             lightning_address,
         } = user;
 
+        let taken: i64 = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM user
+             WHERE (username = ? COLLATE NOCASE OR display_name = ? COLLATE NOCASE)
+               AND nostr_pubkey != ?)",
+        )
+        .bind(&username)
+        .bind(&username)
+        .bind(&nostr_pubkey)
+        .fetch_one(&mut *conn)
+        .await?;
+        if taken == 1 {
+            return Err(Error::BadRequest("Username is already taken".to_string()));
+        }
+
         let user = sqlx::query_as::<_, User>(
             "INSERT INTO user (
                 nostr_pubkey,
@@ -630,7 +692,7 @@ impl UserStore {
                 created_at,
                 updated_at
             FROM user
-            WHERE username = ?",
+            WHERE username = ? COLLATE NOCASE",
         )
         .bind(username)
         .fetch_optional(self.db_connection.read())
@@ -640,11 +702,12 @@ impl UserStore {
     }
 
     pub async fn username_exists(&self, username: &str) -> Result<bool, Error> {
-        let result: i64 =
-            sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM user WHERE username = ?)")
-                .bind(username)
-                .fetch_one(self.db_connection.read())
-                .await?;
+        let result: i64 = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM user WHERE username = ? COLLATE NOCASE)",
+        )
+        .bind(username)
+        .fetch_one(self.db_connection.read())
+        .await?;
 
         Ok(result == 1)
     }
@@ -684,8 +747,10 @@ impl UserStore {
     ) -> Result<bool, Error> {
         let held: i64 = sqlx::query_scalar(
             "SELECT EXISTS(SELECT 1 FROM user
-             WHERE display_name = ? COLLATE NOCASE AND nostr_pubkey != ?)",
+             WHERE (display_name = ? COLLATE NOCASE OR username = ? COLLATE NOCASE)
+               AND nostr_pubkey != ?)",
         )
+        .bind(username)
         .bind(username)
         .bind(nostr_pubkey)
         .fetch_one(self.db_connection.read())
@@ -775,7 +840,7 @@ impl UserStore {
 
     pub async fn get_pubkey_by_username(&self, username: &str) -> Result<String, Error> {
         let pubkey: Option<String> =
-            sqlx::query_scalar("SELECT nostr_pubkey FROM user WHERE username = ?")
+            sqlx::query_scalar("SELECT nostr_pubkey FROM user WHERE username = ? COLLATE NOCASE")
                 .bind(username)
                 .fetch_optional(self.db_connection.read())
                 .await?;
@@ -794,6 +859,19 @@ impl UserStore {
         nostr_pubkey: String,
         username: String,
     ) -> Result<(), Error> {
+        let taken: i64 = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM user
+             WHERE (username = ? COLLATE NOCASE OR display_name = ? COLLATE NOCASE)
+               AND nostr_pubkey != ?)",
+        )
+        .bind(&username)
+        .bind(&username)
+        .bind(&nostr_pubkey)
+        .fetch_one(&mut *conn)
+        .await?;
+        if taken == 1 {
+            return Err(Error::BadRequest("Username is already taken".to_string()));
+        }
         let rows_affected = sqlx::query(
             "UPDATE user
              SET username = ?,

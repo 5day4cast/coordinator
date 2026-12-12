@@ -600,6 +600,9 @@ pub async fn set_lightning_address(
         Ok(encoded) => encoded,
         Err(never) => match never {},
     };
+    // Verify the signing key belongs to a registered account before making any outbound
+    // LNURL-pay resolution/invoice HTTP requests.
+    state.users_info.login(nostr_pubkey.clone()).await?;
     let address = checked_lightning_address(&state, &body.lightning_address).await?;
     state
         .users_info
@@ -1142,10 +1145,26 @@ pub async fn store_passkey_copy(
             "Passkey backup npub does not match signed account".into(),
         )));
     }
-    if copy.nonce.trim().is_empty() || copy.ciphertext.trim().is_empty() {
+    if copy.nonce.trim().is_empty()
+        || copy.nonce.len() > 64
+        || copy.ciphertext.trim().is_empty()
+        || copy.ciphertext.len() > 512
+        || copy
+            .nonce
+            .bytes()
+            .chain(copy.ciphertext.bytes())
+            .any(|b| b.is_ascii_control())
+    {
         return Err(ApiError::from(domain::Error::BadRequest(
-            "Passkey backup is missing ciphertext or nonce".into(),
+            "Passkey backup ciphertext or nonce is missing or invalid".into(),
         )));
+    }
+    if let Some(ref label) = copy.label {
+        if label.len() > 128 || label.chars().any(char::is_control) {
+            return Err(ApiError::from(domain::Error::BadRequest(
+                "Passkey backup label is too long or invalid".into(),
+            )));
+        }
     }
     let copies = state.users_info.add_passkey_copy(&npub, &copy).await?;
 
