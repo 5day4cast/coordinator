@@ -32,11 +32,11 @@ const EXPIRY_GRACE_SECS: i64 = 60;
 
 /// How long after sending an escrow payment Arkade's indexer is given to list it. Until then
 /// a payment whose outcome is unknown is only looked for, never sent again.
-const PAYMENT_LISTING_GRACE_SECS: i64 = 60;
+pub const PAYMENT_LISTING_GRACE_SECS: i64 = 60;
 
 /// Escrow payments that Arkade showed never landed, before the swap fails and the payer's
 /// invoice is cancelled.
-const PAY_ATTEMPTS: u32 = 3;
+pub const PAY_ATTEMPTS: u32 = 3;
 
 /// The first wait before looking a settled swap's escrow VTXO up again. Each miss doubles it,
 /// up to `VTXO_LOOKUP_MAX_WAIT_SECS`.
@@ -48,7 +48,7 @@ const VTXO_LOOKUP_MAX_WAIT_SECS: i64 = 10 * 60;
 const VTXO_LOOKUPS: u32 = 20;
 
 /// Kept spare beyond what unpaid swaps promise, for the fees of paying their escrows.
-const FEE_MARGIN_SAT: u64 = 1_000;
+pub const FEE_MARGIN_SAT: u64 = 1_000;
 
 /// The wallet cannot pay a new swap's escrow on top of those its unpaid swaps promise. The API
 /// answers 503: the swap may be asked for again once the wallet has been topped up, or once a
@@ -630,7 +630,7 @@ impl Swapper {
 
 /// What a swap paying its escrow does next.
 #[derive(Debug, PartialEq, Eq)]
-enum PaymentStep {
+pub enum PaymentStep {
     /// Arkade lists the payment: record it and settle.
     Record,
     /// Send a payment: none was sent, or the last never landed.
@@ -648,7 +648,7 @@ fn may_pay_against(state: InvoiceState) -> bool {
     state == InvoiceState::Accepted
 }
 
-fn payment_step(swap: &Swap, listed: bool, now: i64) -> PaymentStep {
+pub fn payment_step(swap: &Swap, listed: bool, now: i64) -> PaymentStep {
     if listed {
         return PaymentStep::Record;
     }
@@ -663,7 +663,7 @@ fn payment_step(swap: &Swap, listed: bool, now: i64) -> PaymentStep {
 /// Whether a wallet that can pay escrows with `spendable_sat` funds a swap of `amount_sat` on
 /// top of the `promised_sat` its unpaid swaps promise. `awaiting_renewal_sat` funds nothing until
 /// a batch settles it; it is only reported.
-fn check_funded(
+pub fn check_funded(
     spendable_sat: u64,
     awaiting_renewal_sat: u64,
     promised_sat: u64,

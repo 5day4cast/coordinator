@@ -26,4 +26,5 @@ secp256k1 = { version = "0.31", features = ["serde"] }
 tokio = { workspace = true, features = ["io-util"], optional = true }
 
 [dev-dependencies]
+proptest.workspace = true
 tokio = { workspace = true, features = ["io-util", "rt-multi-thread"] }

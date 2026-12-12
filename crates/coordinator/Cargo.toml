@@ -120,6 +120,7 @@ pem-rfc7468.workspace = true
 libc = "0.2"
 
 [dev-dependencies]
+proptest.workspace = true
 coordinator-ark = { workspace = true, features = ["test-utils"] }
 coordinator-recover.workspace = true
 # The LNURL provider fixtures let enclave tests exercise a refund end to end.
