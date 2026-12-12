@@ -146,22 +146,6 @@ impl Lnd {
         })
     }
 
-    /// Current chain tip height as seen by LND (`GET /v1/getinfo`).
-    pub async fn block_height(&self) -> anyhow::Result<u32> {
-        #[derive(Deserialize)]
-        struct Info {
-            block_height: u32,
-        }
-        let response = self
-            .client
-            .get(format!("{}v1/getinfo", self.base_url))
-            .header(MACAROON_HEADER, &self.macaroon)
-            .send()
-            .await?;
-        let response = checked(response, "read LND node info").await?;
-        Ok(response.json::<Info>().await?.block_height)
-    }
-
     /// Follow one invoice on LND's `SubscribeSingleInvoice` stream, recording each state it
     /// shows in `seen`, until the stream ends. LND sends the invoice's current state first.
     pub async fn follow_invoice(

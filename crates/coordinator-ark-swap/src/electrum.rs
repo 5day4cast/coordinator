@@ -59,6 +59,15 @@ impl Electrum {
         Ok(chain)
     }
 
+    /// Current chain tip height from electrs (`blockchain.headers.subscribe`).
+    pub async fn block_height(&self) -> anyhow::Result<u32> {
+        let (height, _) = self
+            .with_rpc(|request| request.tip())
+            .await
+            .map_err(|error| anyhow::anyhow!("{error}"))?;
+        u32::try_from(height).context("invalid chain tip height")
+    }
+
     async fn with_rpc<T, F>(&self, operation: F) -> Result<T, Error>
     where
         T: Send + 'static,

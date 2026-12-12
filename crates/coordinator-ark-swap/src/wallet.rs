@@ -353,6 +353,12 @@ impl ArkWallet {
         })
     }
 
+    /// Current chain tip height from the configured Electrum server (keeps `ark-swapd`
+    /// scoped to least-privilege `invoices.macaroon` without requiring LND `info:read`).
+    pub async fn block_height(&self) -> anyhow::Result<u32> {
+        self.chain.block_height().await
+    }
+
     /// Parse an escrow address and check it belongs to this wallet's Arkade server.
     pub fn escrow_address(&self, address: &str) -> anyhow::Result<ArkAddress> {
         let address = ArkAddress::decode(address).context("not an Ark address")?;
