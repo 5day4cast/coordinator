@@ -137,6 +137,8 @@ pub struct MockArkd {
     pub vtxo_tree: Option<Vec<PublicKey>>,
     /// The server's signer key, which signs no proof.
     pub server: XOnlyPublicKey,
+    /// Optional server keypair for co-signing offchain spends like arkd.
+    pub server_key: Option<Keypair>,
     /// Where events go: the latest subscription. Each recovery subscribes anew.
     pub sender: Mutex<mpsc::UnboundedSender<Result<StreamEvent, Error>>>,
     pub receiver: Mutex<Option<mpsc::UnboundedReceiver<Result<StreamEvent, Error>>>>,
@@ -242,6 +244,9 @@ impl MockArkd {
             selects: true,
             vtxo_tree: None,
             server: info.signer_pk.x_only_public_key().0,
+            server_key: (1u8..=32)
+                .map(keypair)
+                .find(|kp| kp.public_key() == info.signer_pk),
             sender: Mutex::new(sender),
             receiver: Mutex::new(Some(receiver)),
             state: Mutex::default(),
@@ -262,6 +267,9 @@ impl MockArkd {
             selects: true,
             vtxo_tree: None,
             server: info.signer_pk.x_only_public_key().0,
+            server_key: (1u8..=32)
+                .map(keypair)
+                .find(|kp| kp.public_key() == info.signer_pk),
             sender: Mutex::new(sender),
             receiver: Mutex::new(Some(receiver)),
             state: Mutex::default(),
@@ -590,6 +598,13 @@ impl MockArkd {
         if self.commitment == Commitment::PaysSomeoneElse {
             paid.script_pubkey = p2tr(66);
         }
+        let cosigners = [recovery.cosigner, tree_cosigner().public_key()];
+        let batch_script = crate::recover::tree_output_script(
+            &cosigners,
+            Sequence::from_512_second_intervals(100),
+            self.server,
+        )
+        .expect("valid mock batch tree output script");
         let commitment = Transaction {
             version: Version::TWO,
             lock_time: LockTime::ZERO,
@@ -604,7 +619,7 @@ impl MockArkd {
                 // The batch output, which the tree spends.
                 TxOut {
                     value: paid.value,
-                    script_pubkey: p2tr(72),
+                    script_pubkey: batch_script,
                 },
                 ark_core::anchor_output(),
             ],
@@ -620,7 +635,6 @@ impl MockArkd {
         })
         .unwrap();
         // arkd names a tree transaction's cosigners in its input's PSBT fields.
-        let cosigners = [recovery.cosigner, tree_cosigner().public_key()];
         for (index, cosigner) in cosigners.iter().enumerate() {
             let mut key = ark_core::VTXO_COSIGNER_PSBT_KEY.to_vec();
             key.push(index as u8);
@@ -827,6 +841,31 @@ impl ArkTransport for MockArkd {
             return Err(Error::VtxoRecoverable(format!(
                 "VTXO_RECOVERABLE (8): {outpoint} is recoverable"
             )));
+        }
+        let mut ark_tx = ark_tx;
+        let mut checkpoints = checkpoints;
+        if let Some(server_kp) = self.server_key {
+            let secp = Secp256k1::new();
+            let server_xonly = server_kp.x_only_public_key().0;
+            ark_core::send::sign_ark_transaction(
+                |_, msg| {
+                    let sig = secp.sign_schnorr_no_aux_rand(&msg, &server_kp);
+                    Ok(vec![(sig, server_xonly)])
+                },
+                &mut ark_tx,
+                0,
+            )
+            .map_err(|e| Error::Protocol(format!("mock arkd ark_tx sign: {e}")))?;
+            for checkpoint in &mut checkpoints {
+                ark_core::send::sign_checkpoint_transaction(
+                    |_, msg| {
+                        let sig = secp.sign_schnorr_no_aux_rand(&msg, &server_kp);
+                        Ok(vec![(sig, server_xonly)])
+                    },
+                    checkpoint,
+                )
+                .map_err(|e| Error::Protocol(format!("mock arkd checkpoint sign: {e}")))?;
+            }
         }
         state.offchain.push(OffchainSpend {
             ark_tx: ark_tx.clone(),

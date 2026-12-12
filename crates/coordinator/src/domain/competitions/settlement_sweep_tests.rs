@@ -1685,6 +1685,66 @@ async fn a_split_output_already_swept_to_the_market_maker_counts_as_swept() {
     settlement.database.close().await.unwrap();
 }
 
+/// A winner spending their own split output while adding a dust output to the market maker's
+/// P2TR script must still be classified as claimed by the winner, not swept by the coordinator.
+#[tokio::test]
+async fn a_winner_claim_with_dust_output_to_market_maker_is_not_attributed_as_coordinator_sweep() {
+    let (contract, market_maker, players) = signed_contract_funded(Amount::from_sat(100_000));
+    let spoofed_claim = Transaction {
+        version: Version::TWO,
+        lock_time: LockTime::ZERO,
+        input: vec![],
+        output: vec![
+            TxOut {
+                value: Amount::from_sat(330),
+                script_pubkey: p2tr_script_pubkey(contract.params().market_maker.pubkey),
+            },
+            TxOut {
+                value: Amount::from_sat(32_500),
+                script_pubkey: ScriptBuf::new(),
+            },
+        ],
+    };
+    let setup = ChainSetup {
+        refuse_broadcasts: true,
+        output_status: PayoutOutputStatus {
+            confirmation_height: Some(100),
+            current_height: 1_000,
+            unspent: false,
+        },
+        spender: Some(spoofed_claim.clone()),
+        ..ChainSetup::default()
+    };
+    let settlement = UnpaidWinners::with_chain(
+        (contract, market_maker, players),
+        Amount::from_sat(100_000),
+        HashMap::from([(1, 2.0), (ECONOMY_FEE_TARGET, 1.0)]),
+        setup,
+    )
+    .await;
+    settlement
+        .coordinator
+        .process_status(CompetitionStatus::from(settlement.competition.clone()))
+        .await;
+    settlement.approve_every_sweep().await;
+    let status = settlement
+        .coordinator
+        .process_status(CompetitionStatus::from(settlement.competition.clone()))
+        .await;
+    assert_eq!(status.state_name(), "completed");
+    for entry in settlement.entries().await {
+        assert!(entry.split_output_spent_at.is_some());
+        assert!(entry.reclaimed_broadcasted_at.is_none());
+    }
+    assert!(settlement
+        .coordinator
+        .owed_winners(false)
+        .await
+        .unwrap()
+        .is_empty());
+    settlement.database.close().await.unwrap();
+}
+
 /// Once every winner is paid, the coordinator closes the whole outcome at once, long before the
 /// split transaction becomes valid, instead of waiting until it is.
 #[tokio::test]

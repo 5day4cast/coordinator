@@ -581,6 +581,7 @@ const TEST_SIGNET_SWEEP_ADDR = 'tb1pqqqqp399et2xygdj5xreqhjjvcmzhxw4aywxecjdzew6
 const TEST_ARK_DEST =
   'tark1qqellv77udfmr20tun8dvju5vgudpf9vxe8jwhthrkn26fz96pawqfdy8nk05rsmrf8h94j26905e7n6sng8y059z8ykn2j5xcuw4xt846qj6x';
 const [escrowTxid, escrowVoutStr] = bundle.escrow_outpoint.split(':');
+let capturedEscrowScriptHex = null;
 let arkDigestVersion = 1;
 let forceOneDigestMismatch = true;
 let browser;
@@ -734,6 +735,8 @@ try {
         });
       }
       if (req.method() === 'GET' && apiPath.startsWith('/v1/indexer/vtxos')) {
+        const scriptsParam = new URL(url).searchParams.get('scripts');
+        if (scriptsParam) capturedEscrowScriptHex = scriptsParam;
         return route.fulfill({
           status: 200,
           contentType: 'application/json',
@@ -972,25 +975,6 @@ try {
     .update(Buffer.from(unrollPlayerPk, 'hex'))
     .digest('hex');
 
-  const commitTxBuf = serializeLegacyTx(
-    2,
-    [{ txid: '33'.repeat(32), vout: 0, sequence: 0xffffffff }],
-    [{ value: 50000, scriptPubKey: Buffer.concat([Buffer.from([0x51, 0x20]), Buffer.alloc(32, 0x11)]) }],
-    0,
-  );
-  const commitTxid = txidFromRawTx(commitTxBuf);
-  const virtualTxBuf = serializeLegacyTx(
-    3,
-    [{ txid: commitTxid, vout: 0, sequence: 0xfffffffd }],
-    [
-      { value: 50000, scriptPubKey: Buffer.concat([Buffer.from([0x51, 0x20]), Buffer.alloc(32, 0x22)]) },
-      { value: 0, scriptPubKey: Buffer.from([0x51, 0x02, 0x4e, 0x73]) },
-    ],
-    0,
-  );
-  const virtualTxid = txidFromRawTx(virtualTxBuf);
-  const virtualPsbtB64 = buildPsbtWithTapKeySig(virtualTxBuf);
-
   const fixtureWalletEv = bundle.events.find((e) =>
     e.tags.some((t) => t[0] === 'd' && t[1].endsWith(':wallet')),
   );
@@ -1001,6 +985,31 @@ try {
   const escrowObjU = JSON.parse(
     nip44DecryptV2(bundle.player_secret_hex, bundle.coordinator_pubkey, fixtureEscrowEv.content),
   );
+  const escrowAmountSat = Number(escrowObjU.escrow.amount_sat);
+  assert.ok(Number.isInteger(escrowAmountSat) && escrowAmountSat > 0, `expected positive escrow amount_sat, got ${escrowObjU.escrow.amount_sat}`);
+
+  const commitTxBuf = serializeLegacyTx(
+    2,
+    [{ txid: '33'.repeat(32), vout: 0, sequence: 0xffffffff }],
+    [{ value: escrowAmountSat, scriptPubKey: Buffer.concat([Buffer.from([0x51, 0x20]), Buffer.alloc(32, 0x11)]) }],
+    0,
+  );
+  const commitTxid = txidFromRawTx(commitTxBuf);
+  assert.ok(
+    capturedEscrowScriptHex && /^[0-9a-f]{68}$/.test(capturedEscrowScriptHex),
+    `expected 34-byte P2TR escrow script from /v1/indexer/vtxos, got ${capturedEscrowScriptHex}`,
+  );
+  const virtualTxBuf = serializeLegacyTx(
+    3,
+    [{ txid: commitTxid, vout: 0, sequence: 0xfffffffd }],
+    [
+      { value: escrowAmountSat, scriptPubKey: Buffer.from(capturedEscrowScriptHex, 'hex') },
+      { value: 0, scriptPubKey: Buffer.from([0x51, 0x02, 0x4e, 0x73]) },
+    ],
+    0,
+  );
+  const virtualTxid = txidFromRawTx(virtualTxBuf);
+  const virtualPsbtB64 = buildPsbtWithTapKeySig(virtualTxBuf);
   escrowObjU.coordinator_pubkey = unrollCoordPk;
   escrowObjU.escrow.outpoint = `${virtualTxid}:0`;
 
@@ -1055,7 +1064,7 @@ try {
             vtxos: [
               {
                 outpoint: { txid: virtualTxid, vout: 0 },
-                amount: '50000',
+                amount: String(escrowAmountSat),
                 isSpent: false,
                 isUnrolled: false,
                 isSwept: false,

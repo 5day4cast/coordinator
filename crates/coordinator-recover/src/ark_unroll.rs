@@ -23,6 +23,12 @@ const VTXO_INPUT_INDEX: usize = 0;
 /// PSBT proprietary key `"condition"` under type 222 (extra witness elements such as preimages).
 const VTXO_CONDITION_KEY: [u8; 9] = *b"condition";
 
+/// Hard upper bound on the number of virtual transactions in an unroll chain.
+pub const MAX_CHAIN_NODES: usize = 512;
+
+/// Hard upper bound on DFS traversal depth when ordering an unroll chain.
+pub const MAX_CHAIN_DEPTH: usize = 128;
+
 /// One entry from arkd's `GET /v1/indexer/vtxo/{txid}/{vout}/chain` response.
 #[derive(Debug, Clone, Deserialize)]
 pub struct IndexerChainEntry {
@@ -80,8 +86,17 @@ fn is_commitment_type(tx_type: &str) -> bool {
 /// Topologically sort every virtual ancestor of `ark_txid` (parent-first, ending with `ark_txid`),
 /// stopping at on-chain commitment transactions.
 ///
-/// Mirrors `ark_core::unilateral_exit::build_unilateral_exit_tree_txids`.
+/// Mirrors `ark_core::unilateral_exit::build_unilateral_exit_tree_txids`, using an explicit
+/// iterative traversal with strict depth and node caps so malicious `arkd` responses cannot
+/// overflow the stack or exhaust memory.
 pub fn exit_tree_txids(chain: &[IndexerChainEntry], ark_txid: Txid) -> Result<Vec<Txid>, String> {
+    if chain.len() > MAX_CHAIN_NODES * 4 {
+        return Err(format!(
+            "arkd vtxo chain has {} entries, exceeding limit {}",
+            chain.len(),
+            MAX_CHAIN_NODES * 4
+        ));
+    }
     struct ParsedNode {
         is_commitment: bool,
         spends: Vec<Txid>,
@@ -106,50 +121,83 @@ pub fn exit_tree_txids(chain: &[IndexerChainEntry], ark_txid: Txid) -> Result<Ve
         );
     }
 
-    fn visit(
-        current: Txid,
-        map: &HashMap<Txid, ParsedNode>,
-        visiting: &mut HashSet<Txid>,
-        visited: &mut HashSet<Txid>,
-        sorted: &mut Vec<Txid>,
-    ) -> Result<bool, String> {
-        if visited.contains(&current) {
-            return Ok(true);
-        }
-        if !visiting.insert(current) {
-            return Err("arkd vtxo chain traversal led to a cycle".into());
-        }
-        let node = map
-            .get(&current)
-            .ok_or_else(|| format!("could not find vtxo chain entry for txid {current}"))?;
-        if node.spends.is_empty() {
-            return Err(format!(
-                "dead end reached at txid {current} with no commitment transaction"
-            ));
-        }
-
-        let mut reached_commitment = false;
-        for &parent in &node.spends {
-            let parent_node = map.get(&parent).ok_or_else(|| {
-                format!("could not find vtxo chain entry for parent txid {parent}")
-            })?;
-            if parent_node.is_commitment {
-                reached_commitment = true;
-            } else {
-                reached_commitment |= visit(parent, map, visiting, visited, sorted)?;
-            }
-        }
-
-        visiting.remove(&current);
-        visited.insert(current);
-        sorted.push(current);
-        Ok(reached_commitment)
+    struct Frame {
+        txid: Txid,
+        next_parent: usize,
+        reached_commitment: bool,
     }
 
     let mut visiting = HashSet::new();
     let mut visited = HashSet::new();
     let mut sorted = Vec::new();
-    if !visit(ark_txid, &map, &mut visiting, &mut visited, &mut sorted)? {
+    let mut stack: Vec<Frame> = Vec::new();
+
+    let push_node = |txid: Txid,
+                     map: &HashMap<Txid, ParsedNode>,
+                     visiting: &mut HashSet<Txid>,
+                     visited: &HashSet<Txid>,
+                     stack: &mut Vec<Frame>|
+     -> Result<(), String> {
+        if !visiting.insert(txid) {
+            return Err("arkd vtxo chain traversal led to a cycle".into());
+        }
+        if stack.len() >= MAX_CHAIN_DEPTH {
+            return Err(format!(
+                "arkd vtxo chain exceeds maximum depth of {MAX_CHAIN_DEPTH}"
+            ));
+        }
+        if visited.len() + visiting.len() > MAX_CHAIN_NODES {
+            return Err(format!(
+                "arkd vtxo chain exceeds maximum node count of {MAX_CHAIN_NODES}"
+            ));
+        }
+        let node = map
+            .get(&txid)
+            .ok_or_else(|| format!("could not find vtxo chain entry for txid {txid}"))?;
+        if node.spends.is_empty() {
+            return Err(format!(
+                "dead end reached at txid {txid} with no commitment transaction"
+            ));
+        }
+        stack.push(Frame {
+            txid,
+            next_parent: 0,
+            reached_commitment: false,
+        });
+        Ok(())
+    };
+
+    push_node(ark_txid, &map, &mut visiting, &visited, &mut stack)?;
+    let mut root_reached = false;
+
+    while let Some(frame) = stack.last_mut() {
+        let txid = frame.txid;
+        let node = &map[&txid];
+        if frame.next_parent < node.spends.len() {
+            let parent = node.spends[frame.next_parent];
+            frame.next_parent += 1;
+            let parent_node = map.get(&parent).ok_or_else(|| {
+                format!("could not find vtxo chain entry for parent txid {parent}")
+            })?;
+            if parent_node.is_commitment || visited.contains(&parent) {
+                frame.reached_commitment = true;
+            } else {
+                push_node(parent, &map, &mut visiting, &visited, &mut stack)?;
+            }
+        } else {
+            let finished = stack.pop().expect("stack non-empty");
+            visiting.remove(&finished.txid);
+            visited.insert(finished.txid);
+            sorted.push(finished.txid);
+            if let Some(parent_frame) = stack.last_mut() {
+                parent_frame.reached_commitment |= finished.reached_commitment;
+            } else {
+                root_reached = finished.reached_commitment;
+            }
+        }
+    }
+
+    if !root_reached {
         return Err(format!(
             "no path found from Ark transaction {ark_txid} to a commitment transaction"
         ));
@@ -166,6 +214,163 @@ pub fn finalize_exit_txs(
     psbts_b64: &[String],
     commitment_txs_hex: &[String],
 ) -> Result<Vec<Transaction>, String> {
+    let (finalized, _) =
+        finalize_exit_txs_with_commitments(ordered_txids, psbts_b64, commitment_txs_hex)?;
+    Ok(finalized)
+}
+
+/// Finalize the virtual transactions for `escrow` and cryptographically verify that:
+/// 1. The terminal transaction creates `escrow.outpoint` with `escrow.amount` and
+///    `escrow.script.script_pubkey()`.
+/// 2. Every returned transaction is a genuine backward Bitcoin `TxIn` ancestor of
+///    `escrow.outpoint.txid`, rooted in the supplied on-chain commitment transactions, with no
+///    unrelated decoy transactions smuggled ahead of the escrow chain.
+pub fn finalize_exit_txs_for_escrow(
+    ordered_txids: &[Txid],
+    psbts_b64: &[String],
+    commitment_txs_hex: &[String],
+    escrow: &crate::escrow::Escrow,
+) -> Result<Vec<Transaction>, String> {
+    let (finalized, commitments) =
+        finalize_exit_txs_with_commitments(ordered_txids, psbts_b64, commitment_txs_hex)?;
+    verify_exit_txs_for_escrow(&finalized, &commitments, escrow)?;
+    Ok(finalized)
+}
+
+/// Verify that `txs` form a valid, decoy-free Bitcoin `TxIn` ancestor graph rooted in
+/// `commitments` and terminating at `escrow.outpoint` with the expected script and amount.
+pub fn verify_exit_txs_for_escrow(
+    txs: &[Transaction],
+    commitments: &[Transaction],
+    escrow: &crate::escrow::Escrow,
+) -> Result<(), String> {
+    if txs.is_empty() {
+        return Err("unroll exit tree is empty".into());
+    }
+    if txs.len() > MAX_CHAIN_NODES {
+        return Err(format!(
+            "unroll exit tree has {} transactions, exceeding limit {MAX_CHAIN_NODES}",
+            txs.len()
+        ));
+    }
+
+    let mut tx_by_id: HashMap<Txid, &Transaction> = HashMap::with_capacity(txs.len());
+    for tx in txs {
+        tx_by_id.insert(tx.compute_txid(), tx);
+    }
+    let commitment_by_id: HashMap<Txid, &Transaction> = commitments
+        .iter()
+        .map(|tx| (tx.compute_txid(), tx))
+        .collect();
+
+    let escrow_tx = tx_by_id
+        .get(&escrow.outpoint.txid)
+        .copied()
+        .ok_or_else(|| {
+            format!(
+                "unroll exit tree does not contain escrow transaction {}",
+                escrow.outpoint.txid
+            )
+        })?;
+    let escrow_output = escrow_tx
+        .output
+        .get(escrow.outpoint.vout as usize)
+        .ok_or_else(|| {
+            format!(
+                "escrow transaction {} has no output {}",
+                escrow.outpoint.txid, escrow.outpoint.vout
+            )
+        })?;
+    let expected_script = escrow.script.script_pubkey();
+    if escrow_output.script_pubkey != expected_script {
+        return Err(format!(
+            "escrow output {} script does not match expected escrow taproot script",
+            escrow.outpoint
+        ));
+    }
+    if escrow_output.value != escrow.amount {
+        return Err(format!(
+            "escrow output {} value {} does not match expected escrow amount {}",
+            escrow.outpoint, escrow_output.value, escrow.amount
+        ));
+    }
+
+    // Walk backward from escrow.outpoint.txid over actual Bitcoin TxIn previous_output links.
+    let mut reachable: HashSet<Txid> = HashSet::with_capacity(tx_by_id.len());
+    let mut stack: Vec<Txid> = vec![escrow.outpoint.txid];
+    let mut reached_commitment = false;
+
+    while let Some(txid) = stack.pop() {
+        if !reachable.insert(txid) {
+            continue;
+        }
+        let tx = tx_by_id[&txid];
+        if tx.input.is_empty() {
+            return Err(format!("unroll transaction {txid} has no inputs"));
+        }
+        for input in &tx.input {
+            let prev = input.previous_output;
+            if let Some(parent_tx) = tx_by_id.get(&prev.txid) {
+                if parent_tx.output.get(prev.vout as usize).is_none() {
+                    return Err(format!(
+                        "unroll transaction {txid} references missing output {prev}"
+                    ));
+                }
+                stack.push(prev.txid);
+            } else if let Some(commit_tx) = commitment_by_id.get(&prev.txid) {
+                if commit_tx.output.get(prev.vout as usize).is_none() {
+                    return Err(format!(
+                        "unroll transaction {txid} references missing commitment output {prev}"
+                    ));
+                }
+                reached_commitment = true;
+            } else {
+                return Err(format!(
+                    "unroll transaction {txid} spends unknown parent outpoint {prev}"
+                ));
+            }
+        }
+    }
+
+    if !reached_commitment {
+        return Err(format!(
+            "escrow transaction {} does not trace back to any supplied commitment transaction",
+            escrow.outpoint.txid
+        ));
+    }
+    if reachable.len() != tx_by_id.len() {
+        return Err(
+            "unroll exit tree contains decoy transaction(s) not on the escrow's Bitcoin ancestry"
+                .into(),
+        );
+    }
+    Ok(())
+}
+
+fn finalize_exit_txs_with_commitments(
+    ordered_txids: &[Txid],
+    psbts_b64: &[String],
+    commitment_txs_hex: &[String],
+) -> Result<(Vec<Transaction>, Vec<Transaction>), String> {
+    if ordered_txids.len() > MAX_CHAIN_NODES {
+        return Err(format!(
+            "ordered exit tree has {} transactions, exceeding limit {MAX_CHAIN_NODES}",
+            ordered_txids.len()
+        ));
+    }
+    if psbts_b64.len() > MAX_CHAIN_NODES * 2 {
+        return Err(format!(
+            "virtual transaction batch has {} entries, exceeding limit {}",
+            psbts_b64.len(),
+            MAX_CHAIN_NODES * 2
+        ));
+    }
+    if commitment_txs_hex.len() > MAX_CHAIN_NODES {
+        return Err(format!(
+            "commitment transaction batch has {} entries, exceeding limit {MAX_CHAIN_NODES}",
+            commitment_txs_hex.len()
+        ));
+    }
     let mut psbt_by_txid: HashMap<Txid, Psbt> = HashMap::with_capacity(psbts_b64.len());
     for raw_b64 in psbts_b64 {
         let bytes = BASE64
@@ -238,7 +443,7 @@ pub fn finalize_exit_txs(
         finalized.push(tx);
     }
 
-    Ok(finalized)
+    Ok((finalized, commitments))
 }
 
 fn finalize_taproot_script_spend_witness(input: &psbt::Input) -> Result<Witness, String> {
@@ -550,5 +755,99 @@ mod tests {
             assert_eq!(ark_core_finalized.len(), 1);
             assert_eq!(ark_core_finalized[0], finalized);
         }
+    }
+
+    #[test]
+    fn rejects_excessive_chain_depth_and_decoy_exit_txs() {
+        let mut deep = Vec::new();
+        let commit = Txid::from_byte_array([0xAA; 32]);
+        deep.push(IndexerChainEntry {
+            txid: commit.to_string(),
+            tx_type: "CHAINED_TX_TYPE_COMMITMENT".into(),
+            spends: vec![],
+        });
+        let mut prev = commit;
+        for i in 1..=(MAX_CHAIN_DEPTH + 2) {
+            let mut bytes = [0u8; 32];
+            bytes[0..8].copy_from_slice(&(i as u64).to_le_bytes());
+            let cur = Txid::from_byte_array(bytes);
+            deep.push(IndexerChainEntry {
+                txid: cur.to_string(),
+                tx_type: "CHAINED_TX_TYPE_TREE".into(),
+                spends: vec![prev.to_string()],
+            });
+            prev = cur;
+        }
+        assert!(exit_tree_txids(&deep, prev).unwrap_err().contains("depth"));
+
+        let secp = Secp256k1::new();
+        let kp = |b: u8| Keypair::from_seckey_slice(&secp, &[b; 32]).unwrap();
+        let escrow_script =
+            coordinator_ark_escrow::EntryEscrow::new(coordinator_ark_escrow::EscrowTerms {
+                player: kp(1).x_only_public_key().0,
+                coordinator: kp(2).x_only_public_key().0,
+                server: kp(3).x_only_public_key().0,
+                refund_locktime: LockTime::from_consensus(1_800_000_000),
+                unilateral_refund_delay: coordinator_ark_escrow::RelativeTimelock::Seconds(1024),
+                exit_delay: coordinator_ark_escrow::RelativeTimelock::Seconds(512),
+            })
+            .unwrap();
+        let commit_tx = Transaction {
+            version: Version::TWO,
+            lock_time: LockTime::ZERO,
+            input: vec![],
+            output: vec![
+                TxOut {
+                    value: Amount::from_sat(10_000),
+                    script_pubkey: ScriptBuf::new(),
+                },
+                TxOut {
+                    value: Amount::from_sat(10_000),
+                    script_pubkey: ScriptBuf::new(),
+                },
+            ],
+        };
+        let escrow_tx = Transaction {
+            version: Version(3),
+            lock_time: LockTime::ZERO,
+            input: vec![TxIn {
+                previous_output: OutPoint::new(commit_tx.compute_txid(), 0),
+                sequence: Sequence::MAX,
+                ..Default::default()
+            }],
+            output: vec![TxOut {
+                value: Amount::from_sat(10_000),
+                script_pubkey: escrow_script.script_pubkey(),
+            }],
+        };
+        let decoy_tx = Transaction {
+            version: Version(3),
+            lock_time: LockTime::ZERO,
+            input: vec![TxIn {
+                previous_output: OutPoint::new(commit_tx.compute_txid(), 1),
+                sequence: Sequence::MAX,
+                ..Default::default()
+            }],
+            output: vec![TxOut {
+                value: Amount::from_sat(10_000),
+                script_pubkey: ScriptBuf::new(),
+            }],
+        };
+        let escrow = crate::escrow::Escrow {
+            outpoint: OutPoint::new(escrow_tx.compute_txid(), 0),
+            amount: Amount::from_sat(10_000),
+            script: escrow_script,
+        };
+        assert!(verify_exit_txs_for_escrow(
+            std::slice::from_ref(&escrow_tx),
+            std::slice::from_ref(&commit_tx),
+            &escrow,
+        )
+        .is_ok());
+        assert!(
+            verify_exit_txs_for_escrow(&[decoy_tx, escrow_tx], &[commit_tx], &escrow)
+                .unwrap_err()
+                .contains("decoy")
+        );
     }
 }

@@ -142,12 +142,16 @@ impl Coordinator {
             .await?
             || competition.completed_at.is_some()
             || competition.cancelled_at.is_some();
+        let held = self.competition_store.payout_held(entry_id).await?;
+        let claims_used = self.competition_store.payout_claims_used(entry_id).await?;
         let status = self
             .competition_store
             .payout_job_status(entry_id)
             .await?
             .unwrap_or_else(|| {
-                if window_closed {
+                if held {
+                    "Payout held for review".into()
+                } else if window_closed {
                     "On-chain settlement".into()
                 } else {
                     "Awaiting payout".into()
@@ -166,7 +170,9 @@ impl Coordinator {
             automatic_lightning_address: policy.automatic_lightning_address,
             allow_invoice_fallback: policy.allow_invoice_fallback
                 && !window_closed
-                && entry.paid_out_at.is_none(),
+                && entry.paid_out_at.is_none()
+                && !held
+                && claims_used < MAX_AUTOMATIC_CLAIMS_PER_ENTRY,
             status,
         })
     }
@@ -178,6 +184,18 @@ impl Coordinator {
         entry_id: Uuid,
         request: InvoiceFallbackRequest,
     ) -> Result<Uuid, Error> {
+        if self.competition_store.payout_held(entry_id).await? {
+            return Err(Error::BadRequest(
+                "Payout for this entry is currently held for review".into(),
+            ));
+        }
+        if self.competition_store.payout_claims_used(entry_id).await?
+            >= MAX_AUTOMATIC_CLAIMS_PER_ENTRY
+        {
+            return Err(Error::BadRequest(
+                "Entry has reached the maximum number of Lightning payout claims".into(),
+            ));
+        }
         let info = self
             .payout_authorization_info(owner, competition_id, entry_id)
             .await?;
@@ -850,6 +868,13 @@ impl Coordinator {
             .as_ref()
             .ok_or_else(|| anyhow!("Missing contract parameters"))?;
         let owed = winner_payout_sats(params, &outcome, &entry.ephemeral_pubkey.parse()?)?;
+        if self.competition_store.payout_held(entry.id).await? {
+            warn!(
+                "Skipping payout job {} for entry {}: Lightning payout is held",
+                job.id, entry.id
+            );
+            return Ok(());
+        }
         let ark_funding = self
             .competition_store
             .ark_commitment(entry.event_id)

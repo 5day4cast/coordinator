@@ -36,7 +36,10 @@ pub use kickoff::{
     KickoffHooks, PoolFunding,
 };
 pub use recover::{recover_escrow, recover_escrow_into, Recovery};
-pub use refund::{build_refund, sign_refund_ark_tx, sign_refund_checkpoint, RefundTransactions};
+pub use refund::{
+    build_refund, sign_refund_ark_tx, sign_refund_checkpoint, verify_server_offchain_submission,
+    RefundTransactions,
+};
 pub use server::{address_hrp, escrow_terms, server_rules, ArkServer};
 pub use signer::{
     script_spend_sighash, EscrowSigner, KeypairSigner, SigningPurpose, SigningRequest,

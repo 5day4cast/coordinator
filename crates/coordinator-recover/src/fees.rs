@@ -21,6 +21,43 @@ use bitcoin::{
 use dlctix::anchor::{cpfp_child_template, find_anchor, CpfpFundingInput};
 use serde::Serialize;
 
+/// Maximum fee rate (sat/vB) accepted by recovery transaction builders and fee estimators.
+pub const MAX_FEE_RATE_SAT_VB: f64 = 1_000.0;
+
+/// Maximum `FeeRate` accepted by recovery transaction signers (`1_000 sat/vB = 250_000 sat/kwu`).
+pub const MAX_FEE_RATE: FeeRate = FeeRate::from_sat_per_kwu(250_000);
+
+/// Validate that a `FeeRate` is within the safe recovery bounds (`[1, MAX_FEE_RATE_SAT_VB]`).
+pub fn check_fee_rate(fee_rate: FeeRate) -> Result<(), String> {
+    if fee_rate < FeeRate::from_sat_per_kwu(250) {
+        return Err("the fee rate must be at least 1 sat/vB".into());
+    }
+    if fee_rate > MAX_FEE_RATE {
+        return Err(format!(
+            "fee rate {} sat/vB exceeds safety cap of {} sat/vB",
+            fee_rate.to_sat_per_vb_ceil(),
+            MAX_FEE_RATE_SAT_VB as u64
+        ));
+    }
+    Ok(())
+}
+
+/// Parse and bound a user- or API-supplied sat/vB fee rate.
+pub fn parse_bounded_fee_rate(sat_per_vb: f64) -> Result<FeeRate, String> {
+    if !sat_per_vb.is_finite() || sat_per_vb < 1.0 {
+        return Err("the fee rate must be at least 1 sat/vB".into());
+    }
+    if sat_per_vb > MAX_FEE_RATE_SAT_VB {
+        return Err(format!(
+            "fee rate {sat_per_vb} sat/vB exceeds safety cap of {} sat/vB",
+            MAX_FEE_RATE_SAT_VB as u64
+        ));
+    }
+    let fee_rate = FeeRate::from_sat_per_kwu((sat_per_vb * 250.0).ceil() as u64);
+    check_fee_rate(fee_rate)?;
+    Ok(fee_rate)
+}
+
 /// The pay-to-anchor output script: `OP_1 <0x4e73>`.
 pub fn p2a_script() -> ScriptBuf {
     dlctix::anchor::anchor_script_pubkey()
@@ -219,6 +256,7 @@ impl AnchorBumper for FeeCoin {
         parent_fee: Amount,
         fee_rate: FeeRate,
     ) -> Result<Transaction, String> {
+        check_fee_rate(fee_rate)?;
         let (_, anchor_output) =
             find_anchor(parent).ok_or("the transaction has no anchor to spend")?;
         let anchor_output = anchor_output.clone();

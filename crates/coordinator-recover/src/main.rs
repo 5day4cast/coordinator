@@ -402,7 +402,7 @@ async fn run(mut cli: Cli) -> Result<(), String> {
             .ok_or("no public Esplora on this network: pass --esplora")?
             .to_owned(),
     };
-    let esplora = Esplora::new(&esplora_url);
+    let esplora = Esplora::try_new(&esplora_url)?;
     let fee_args = FeeArgs {
         utxos: cli.fee_utxo.clone(),
         key: cli_fee_key,
@@ -635,12 +635,12 @@ async fn claim(
     println!("Entry {entry_id}");
     let mut fee_rate = match args.fees {
         FeePolicy::Given(rate) => *rate,
-        FeePolicy::Estimated(estimates) => estimates.within(DEFAULT_TARGET_BLOCKS),
+        FeePolicy::Estimated(estimates) => estimates.within_checked(DEFAULT_TARGET_BLOCKS)?,
     };
     let mut plan = plan_claim(session, esplora, entry_id, &args, fee_rate).await?;
     let urgent = match (args.fees, &plan) {
         (FeePolicy::Estimated(estimates), Ok(planned)) => {
-            let urgent = estimates.within(1);
+            let urgent = estimates.within_checked(1)?;
             (urgent > fee_rate && deadline_near(planned, session)).then_some(urgent)
         }
         _ => None,
@@ -880,11 +880,8 @@ fn destination(address: &str, network: Network) -> Result<ScriptBuf, String> {
 }
 
 fn given_fee_rate(rate: f64) -> Result<FeeRate, String> {
-    if rate.is_finite() && rate >= 1.0 {
-        Ok(FeeRate::from_sat_per_kwu((rate * 250.0).ceil() as u64))
-    } else {
-        Err(format!("--fee-rate {rate}: at least 1 sat/vB"))
-    }
+    coordinator_recover::fees::parse_bounded_fee_rate(rate)
+        .map_err(|e| format!("--fee-rate {rate}: {e}"))
 }
 
 fn now() -> u64 {

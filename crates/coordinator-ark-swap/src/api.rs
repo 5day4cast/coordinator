@@ -16,7 +16,7 @@
 
 use std::sync::Arc;
 
-use axum::extract::{Path, Query, Request, State};
+use axum::extract::{Extension, Path, Query, Request, State};
 use axum::http::{header, StatusCode};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
@@ -28,18 +28,31 @@ use uuid::Uuid;
 
 use crate::swap::{Swapper, Unfunded};
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum CallerScope {
+    Full,
+    ReadOnly,
+}
+
 #[derive(Clone)]
 struct AppState {
     swapper: Arc<Swapper>,
     token: Arc<String>,
+    read_token: Option<Arc<String>>,
     /// This instance, as a holder of the worker lease.
     holder: Arc<String>,
 }
 
-pub fn router(swapper: Arc<Swapper>, token: String, holder: String) -> Router {
+pub fn router(
+    swapper: Arc<Swapper>,
+    token: String,
+    read_token: Option<String>,
+    holder: String,
+) -> Router {
     let state = AppState {
         swapper,
         token: Arc::new(token),
+        read_token: read_token.map(Arc::new),
         holder: Arc::new(holder),
     };
     let authenticated = Router::new()
@@ -85,8 +98,12 @@ pub(crate) struct IndexerPermit {
 
 async fn indexer_permit(
     State(state): State<AppState>,
+    Extension(scope): Extension<CallerScope>,
     Query(request): Query<IndexerPermit>,
 ) -> Response {
+    if scope != CallerScope::Full && request.priority.as_deref() == Some("payment") {
+        return StatusCode::FORBIDDEN.into_response();
+    }
     reserve_indexer(&state.swapper.store, request).await
 }
 
@@ -113,18 +130,29 @@ pub(crate) async fn reserve_indexer(
     }
 }
 
-async fn authenticate(State(state): State<AppState>, request: Request, next: Next) -> Response {
+async fn authenticate(State(state): State<AppState>, mut request: Request, next: Next) -> Response {
     let presented = request
         .headers()
         .get(header::AUTHORIZATION)
         .and_then(|value| value.to_str().ok())
         .and_then(|value| value.strip_prefix("Bearer "))
         .unwrap_or_default();
-    if constant_time_eq(presented.as_bytes(), state.token.as_bytes()) {
-        next.run(request).await
+    let scope = if constant_time_eq(presented.as_bytes(), state.token.as_bytes()) {
+        Some(CallerScope::Full)
+    } else if state
+        .read_token
+        .as_deref()
+        .is_some_and(|read_token| constant_time_eq(presented.as_bytes(), read_token.as_bytes()))
+    {
+        Some(CallerScope::ReadOnly)
     } else {
-        StatusCode::UNAUTHORIZED.into_response()
-    }
+        None
+    };
+    let Some(scope) = scope else {
+        return StatusCode::UNAUTHORIZED.into_response();
+    };
+    request.extensions_mut().insert(scope);
+    next.run(request).await
 }
 
 fn constant_time_eq(left: &[u8], right: &[u8]) -> bool {
@@ -146,7 +174,14 @@ struct CreateSwap {
     preimage: Option<String>,
 }
 
-async fn create_swap(State(state): State<AppState>, Json(request): Json<CreateSwap>) -> Response {
+async fn create_swap(
+    State(state): State<AppState>,
+    Extension(scope): Extension<CallerScope>,
+    Json(request): Json<CreateSwap>,
+) -> Response {
+    if scope != CallerScope::Full {
+        return StatusCode::FORBIDDEN.into_response();
+    }
     let preimage = match request.preimage.as_deref().map(hex::decode).transpose() {
         Ok(Some(bytes)) => match <[u8; 32]>::try_from(bytes) {
             Ok(preimage) => Some(preimage),
@@ -240,7 +275,14 @@ struct MintRefund {
     deadline: u32,
 }
 
-async fn mint_refund(State(state): State<AppState>, Json(request): Json<MintRefund>) -> Response {
+async fn mint_refund(
+    State(state): State<AppState>,
+    Extension(scope): Extension<CallerScope>,
+    Json(request): Json<MintRefund>,
+) -> Response {
+    if scope != CallerScope::Full {
+        return StatusCode::FORBIDDEN.into_response();
+    }
     let payment_hash = match bytes32(&request.payment_hash) {
         Ok(hash) => hash,
         Err(error) => return failure(StatusCode::BAD_REQUEST, error),
@@ -273,9 +315,13 @@ struct RefundPaid {
 
 async fn refund_paid(
     State(state): State<AppState>,
+    Extension(scope): Extension<CallerScope>,
     Path(id): Path<Uuid>,
     Json(request): Json<RefundPaid>,
 ) -> Response {
+    if scope != CallerScope::Full {
+        return StatusCode::FORBIDDEN.into_response();
+    }
     // Either instance records the payment; the lease holder's worker claims the swap.
     let preimage = match bytes32(&request.preimage) {
         Ok(preimage) => preimage,
@@ -307,7 +353,13 @@ async fn wallet(State(state): State<AppState>) -> Response {
     }
 }
 
-async fn board(State(state): State<AppState>) -> Response {
+async fn board(
+    State(state): State<AppState>,
+    Extension(scope): Extension<CallerScope>,
+) -> Response {
+    if scope != CallerScope::Full {
+        return StatusCode::FORBIDDEN.into_response();
+    }
     // Only the lease holder moves the wallet's coins, so two instances never spend the same one.
     match state.swapper.store.holds_lease(&state.holder).await {
         Ok(true) => {}

@@ -443,6 +443,7 @@ async fn run_batch<T: ArkTransport + ?Sized>(
                 };
             }
             StreamEvent::TreeTx(event) => {
+                const MAX_CONNECTOR_CHUNKS: usize = 4_096;
                 if let State::Joined {
                     batch_id,
                     connectors,
@@ -452,6 +453,12 @@ async fn run_batch<T: ArkTransport + ?Sized>(
                     if event.id == *batch_id
                         && matches!(event.batch_tree_event_type, BatchTreeEventType::Connector)
                     {
+                        if connectors.len() >= MAX_CONNECTOR_CHUNKS {
+                            return Err(Error::Protocol(format!(
+                                "batch {} connector tree exceeded limit of {MAX_CONNECTOR_CHUNKS} chunks",
+                                event.id
+                            )));
+                        }
                         connectors.push(event.tx_graph_chunk);
                     }
                 }

@@ -152,7 +152,10 @@ impl Event {
             return Err("event id mismatch");
         }
         let msg = Message::from_digest(digest);
-        Secp256k1::verification_only()
+        static SECP_VERIFY: std::sync::OnceLock<Secp256k1<bitcoin::secp256k1::VerifyOnly>> =
+            std::sync::OnceLock::new();
+        SECP_VERIFY
+            .get_or_init(Secp256k1::verification_only)
             .verify_schnorr(&sig, &msg, &self.pubkey.xonly())
             .map_err(|_| "invalid event signature")
     }

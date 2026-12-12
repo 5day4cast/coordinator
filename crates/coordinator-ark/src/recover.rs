@@ -26,19 +26,23 @@
 //! Refusing to sign a tree, as one that does not pay the swap, fails the batch, and arkd then
 //! bans the escrow's script for its ban duration, as it does for a missing forfeit.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use ark_core::batch::{aggregate_nonces, generate_nonce_tree, sign_batch_tree_tx, NonceKps};
 use ark_core::intent::{self, make_intent, Intent, IntentMessage};
-use ark_core::server::{BatchTreeEventType, Info, PartialSigTree, StreamEvent};
+use ark_core::server::{BatchTreeEventType, Info, NoncePks, PartialSigTree, StreamEvent};
 use ark_core::TxGraph;
 use bitcoin::hashes::{sha256, Hash};
 use bitcoin::hex::DisplayHex;
 use bitcoin::key::{Keypair, Secp256k1};
+use bitcoin::relative::LockTime as RelativeLockTime;
 use bitcoin::secp256k1::rand::rngs::OsRng;
-use bitcoin::taproot::LeafVersion;
-use bitcoin::{OutPoint, Psbt, ScriptBuf, Sequence, TapLeafHash, TxOut, Txid};
+use bitcoin::secp256k1::PublicKey;
+use bitcoin::taproot::{LeafVersion, TaprootBuilder};
+use bitcoin::{
+    Amount, OutPoint, Psbt, ScriptBuf, Sequence, TapLeafHash, TxOut, Txid, XOnlyPublicKey,
+};
 use coordinator_ark_escrow::{EscrowPath, RefundSwap};
 use futures::StreamExt;
 use tokio::time::{timeout_at, Instant};
@@ -239,13 +243,102 @@ async fn sign_refund_intent(
     Ok(())
 }
 
+/// Hard upper bound on streamed VTXO tree chunks accepted per recovery batch.
+const MAX_VTXO_TREE_CHUNKS: usize = 4_096;
+
+/// Minimum acceptable batch VTXO tree relative expiry in seconds (1 hour) or blocks (6 blocks)
+/// so a malicious server cannot issue an immediately-sweepable recovery VTXO.
+const MIN_RECOVERY_BATCH_EXPIRY_SECS: u32 = 3_600;
+const MIN_RECOVERY_BATCH_EXPIRY_BLOCKS: u16 = 6;
+
 /// The batch's VTXO tree as this intent sees it, once it is being signed.
 struct Tree {
     graph: TxGraph,
     commitment: Psbt,
     /// This cosigner's nonces, one per tree transaction. Each is used once.
     nonces: NonceKps,
+    /// Our submitted public nonces, keyed by tree txid, used to verify membership and integrity.
+    own_nonce_pks: NoncePks,
     swap_vtxo: OutPoint,
+}
+
+fn validate_batch_expiry(expiry: Sequence) -> Result<(), Error> {
+    match expiry.to_relative_lock_time() {
+        Some(RelativeLockTime::Time(t)) => {
+            let secs = u32::from(t.value()) * 512;
+            if secs < MIN_RECOVERY_BATCH_EXPIRY_SECS {
+                return Err(Error::Protocol(format!(
+                    "batch_expiry {secs}s is below minimum recovery floor of {MIN_RECOVERY_BATCH_EXPIRY_SECS}s"
+                )));
+            }
+            Ok(())
+        }
+        Some(RelativeLockTime::Blocks(b)) => {
+            if b.value() < MIN_RECOVERY_BATCH_EXPIRY_BLOCKS {
+                return Err(Error::Protocol(format!(
+                    "batch_expiry {} blocks is below minimum recovery floor of {MIN_RECOVERY_BATCH_EXPIRY_BLOCKS} blocks",
+                    b.value()
+                )));
+            }
+            Ok(())
+        }
+        None => Err(Error::Protocol(
+            "batch_expiry is not a valid BIP68 relative timelock".into(),
+        )),
+    }
+}
+
+fn extract_cosigner_pks(psbt: &Psbt) -> Result<Vec<PublicKey>, Error> {
+    let input = psbt
+        .inputs
+        .first()
+        .ok_or_else(|| Error::Protocol("VTXO tree PSBT has no input metadata".into()))?;
+    let mut pks = Vec::new();
+    for (key, value) in &input.unknown {
+        if key.type_value == 222 && key.key.starts_with(&ark_core::VTXO_COSIGNER_PSBT_KEY) {
+            let pk = PublicKey::from_slice(value).map_err(|e| {
+                Error::Protocol(format!("invalid cosigner pubkey in VTXO tree PSBT: {e}"))
+            })?;
+            pks.push(pk);
+        }
+    }
+    if pks.is_empty() {
+        return Err(Error::Protocol(
+            "VTXO tree PSBT carries no cosigner pubkeys".into(),
+        ));
+    }
+    pks.sort_by_key(|k| k.serialize());
+    Ok(pks)
+}
+
+/// Compute the expected internal/root VTXO tree output P2TR script: MuSig2 aggregate key of
+/// sorted `cosigners` with the single server sweep tapleaf (`csv_sig_script(batch_expiry, server)`).
+pub(crate) fn tree_output_script(
+    cosigners: &[PublicKey],
+    batch_expiry: Sequence,
+    server: XOnlyPublicKey,
+) -> Result<ScriptBuf, Error> {
+    let mut sorted = cosigners.to_vec();
+    sorted.sort_by_key(|k| k.serialize());
+    let points: Vec<dlctix::secp::Point> = sorted
+        .iter()
+        .map(|pk| {
+            dlctix::secp::Point::from_slice(&pk.serialize())
+                .map_err(|e| Error::Protocol(format!("invalid cosigner point: {e}")))
+        })
+        .collect::<Result<_, _>>()?;
+    let agg_ctx = dlctix::musig2::KeyAggContext::new(points)
+        .map_err(|e| Error::Protocol(format!("cosigner key aggregation failed: {e}")))?;
+    let agg_point: dlctix::secp::Point = agg_ctx.aggregated_pubkey_untweaked();
+    let agg_xonly = XOnlyPublicKey::from_slice(&agg_point.serialize_xonly())
+        .map_err(|e| Error::Protocol(format!("invalid aggregated cosigner key: {e}")))?;
+    let sweep_script = ark_core::script::csv_sig_script(batch_expiry, server);
+    let spend_info = TaprootBuilder::new()
+        .add_leaf_with_ver(0, sweep_script, LeafVersion::TapScript)
+        .map_err(|e| Error::Protocol(format!("failed to build VTXO tree taproot: {e}")))?
+        .finalize(&Secp256k1::new(), agg_xonly)
+        .map_err(|_| Error::Protocol("failed to finalize VTXO tree taproot".into()))?;
+    Ok(ScriptBuf::new_p2tr_tweaked(spend_info.output_key()))
 }
 
 /// Follow the batch from the intent's registration to its finalization. `signed` is set once
@@ -292,6 +385,7 @@ async fn run_batch<T: ArkTransport + ?Sized>(
             StreamEvent::BatchStarted(event)
                 if batch.is_none() && event.intent_id_hashes.contains(&intent_hash) =>
             {
+                validate_batch_expiry(event.batch_expiry)?;
                 transport.confirm_registration(intent_id.clone()).await?;
                 log::info!("batch {} selected recovery intent {intent_id}", event.id);
                 batch = Some((event.id, event.batch_expiry));
@@ -301,6 +395,12 @@ async fn run_batch<T: ArkTransport + ?Sized>(
                     && tree.is_none()
                     && matches!(event.batch_tree_event_type, BatchTreeEventType::Vtxo) =>
             {
+                if chunks.len() >= MAX_VTXO_TREE_CHUNKS {
+                    return Err(Error::Protocol(format!(
+                        "batch {} VTXO tree exceeded limit of {MAX_VTXO_TREE_CHUNKS} chunks",
+                        event.id
+                    )));
+                }
                 chunks.push(event.tx_graph_chunk);
             }
             StreamEvent::TreeSigningStarted(event) if in_batch(&event.id) && tree.is_none() => {
@@ -310,18 +410,23 @@ async fn run_batch<T: ArkTransport + ?Sized>(
                             .into(),
                     ));
                 }
+                let (_, expiry) = batch.as_ref().expect("batch present when in_batch");
                 let graph = TxGraph::new(std::mem::take(&mut chunks))?;
                 let commitment = event.unsigned_commitment_tx;
-                // Nothing is signed for a tree that does not pay the swap.
-                let swap_vtxo = paid_vtxo(&graph, &commitment, paid)?;
+                // Validate full VTXO tree structure, parent script commitments, value
+                // conservation, and cosigner lineage before generating/submitting nonces.
+                let swap_vtxo =
+                    validate_vtxo_tree(&graph, &commitment, paid, *expiry, server, own)?;
                 let nonces = generate_nonce_tree(&mut OsRng, &graph, own, &commitment)?;
+                let own_nonce_pks = nonces.to_nonce_pks();
                 transport
-                    .submit_tree_nonces(&event.id, own, nonces.to_nonce_pks())
+                    .submit_tree_nonces(&event.id, own, own_nonce_pks.clone())
                     .await?;
                 tree = Some(Tree {
                     graph,
                     commitment,
                     nonces,
+                    own_nonce_pks,
                     swap_vtxo,
                 });
             }
@@ -329,17 +434,34 @@ async fn run_batch<T: ArkTransport + ?Sized>(
                 let (Some((_, expiry)), Some(tree)) = (&batch, &mut tree) else {
                     continue;
                 };
-                // Only the transactions this cosigner signs carry its nonce.
-                if !event.nonces.0.contains_key(&own_xonly) {
+                // Ignore unknown txids not in our tree graph or that we did not generate nonces for.
+                let Some(expected_own_nonce) = tree.own_nonce_pks.get(&event.txid) else {
+                    continue;
+                };
+                // Only accept nonces carrying our exact unmodified public nonce.
+                let Some(returned_own_nonce) = event.nonces.0.get(&own_xonly) else {
+                    continue;
+                };
+                if returned_own_nonce != &expected_own_nonce {
+                    return Err(Error::Protocol(format!(
+                        "batch {} altered our cosigner nonce for tree transaction {}",
+                        event.id, event.txid
+                    )));
+                }
+                aggregated
+                    .entry(event.txid)
+                    .or_insert_with(|| aggregate_nonces(event.nonces));
+                let expected_txids: Vec<Txid> = tree
+                    .graph
+                    .as_map()
+                    .into_keys()
+                    .filter(|txid| tree.own_nonce_pks.get(txid).is_some())
+                    .collect();
+                if aggregated.len() < expected_txids.len() {
                     continue;
                 }
-                aggregated.insert(event.txid, aggregate_nonces(event.nonces));
-                if aggregated.len() < tree.graph.nb_of_nodes() {
-                    continue;
-                }
-                let txids: Vec<Txid> = tree.graph.as_map().into_keys().collect();
                 let mut signatures = PartialSigTree::default();
-                for txid in txids {
+                for txid in expected_txids {
                     let nonce = aggregated.get(&txid).ok_or_else(|| {
                         Error::Protocol(format!(
                             "the cosigners sent no nonce for tree transaction {txid}"
@@ -395,15 +517,107 @@ async fn run_batch<T: ArkTransport + ?Sized>(
     }
 }
 
-/// The VTXO paying exactly `paid` among the leaves of a tree that spends from `commitment`.
-fn paid_vtxo(graph: &TxGraph, commitment: &Psbt, paid: &TxOut) -> Result<OutPoint, Error> {
+/// Validate the batch's VTXO tree before signing:
+/// - Root spends a valid output of `commitment` matching its expected cosigner+sweep P2TR script.
+/// - Every internal/leaf node spends an output of its parent matching its expected cosigner+sweep
+///   P2TR script and conserves value (`sum(outputs) <= parent_output.value`).
+/// - Exactly one leaf output equals `paid`, and every ancestor along the path from root to that
+///   leaf includes `own` in its cosigner set.
+fn validate_vtxo_tree(
+    graph: &TxGraph,
+    commitment: &Psbt,
+    paid: &TxOut,
+    batch_expiry: Sequence,
+    server: XOnlyPublicKey,
+    own: PublicKey,
+) -> Result<OutPoint, Error> {
     let commitment_txid = commitment.unsigned_tx.compute_txid();
-    let root_inputs = &graph.root().unsigned_tx.input;
+    let root = graph.root();
+    let root_txid = root.unsigned_tx.compute_txid();
+    let root_inputs = &root.unsigned_tx.input;
     if root_inputs.len() != 1 || root_inputs[0].previous_output.txid != commitment_txid {
         return Err(Error::Protocol(
             "the VTXO tree does not spend from the commitment transaction".into(),
         ));
     }
+
+    let map = graph.as_map();
+    if map.len() > MAX_VTXO_TREE_CHUNKS {
+        return Err(Error::Protocol(format!(
+            "VTXO tree has {} nodes, exceeding limit {MAX_VTXO_TREE_CHUNKS}",
+            map.len()
+        )));
+    }
+
+    let mut parent_of: HashMap<Txid, Txid> = HashMap::with_capacity(map.len());
+    for (&txid, psbt) in &map {
+        if psbt.unsigned_tx.input.len() != 1 {
+            return Err(Error::Protocol(format!(
+                "VTXO tree transaction {txid} must have exactly 1 input"
+            )));
+        }
+        let prevout = psbt.unsigned_tx.input[0].previous_output;
+        let parent_out = if txid == root_txid {
+            if prevout.txid != commitment_txid {
+                return Err(Error::Protocol(
+                    "VTXO tree root does not spend commitment transaction".into(),
+                ));
+            }
+            commitment
+                .unsigned_tx
+                .output
+                .get(prevout.vout as usize)
+                .ok_or_else(|| {
+                    Error::Protocol(format!(
+                        "VTXO tree root references missing commitment output {prevout}"
+                    ))
+                })?
+        } else {
+            let parent_psbt = map.get(&prevout.txid).ok_or_else(|| {
+                Error::Protocol(format!(
+                    "VTXO tree transaction {txid} references unknown parent {}",
+                    prevout.txid
+                ))
+            })?;
+            parent_of.insert(txid, prevout.txid);
+            parent_psbt
+                .unsigned_tx
+                .output
+                .get(prevout.vout as usize)
+                .ok_or_else(|| {
+                    Error::Protocol(format!(
+                        "VTXO tree transaction {txid} references missing parent output {prevout}"
+                    ))
+                })?
+        };
+
+        // Check value conservation: total output value cannot exceed the spent parent output.
+        let mut total_out = Amount::ZERO;
+        for out in &psbt.unsigned_tx.output {
+            total_out = total_out.checked_add(out.value).ok_or_else(|| {
+                Error::Protocol(format!(
+                    "VTXO tree transaction {txid} output value overflow"
+                ))
+            })?;
+        }
+        if total_out > parent_out.value {
+            return Err(Error::Protocol(format!(
+                "VTXO tree transaction {txid} outputs {total_out} exceed parent output {}",
+                parent_out.value
+            )));
+        }
+
+        // Check parent output script matches the expected MuSig2 + sweep-leaf P2TR commitment.
+        let cosigners = extract_cosigner_pks(psbt)?;
+        let expected_script = tree_output_script(&cosigners, batch_expiry, server)?;
+        if parent_out.script_pubkey != expected_script {
+            return Err(Error::Protocol(format!(
+                "VTXO tree transaction {txid} parent output script does not match expected \
+                 cosigner/sweep taproot commitment"
+            )));
+        }
+    }
+
     let mut paying = Vec::new();
     for leaf in graph.leaves() {
         let txid = leaf.unsigned_tx.compute_txid();
@@ -413,13 +627,44 @@ fn paid_vtxo(graph: &TxGraph, commitment: &Psbt, paid: &TxOut) -> Result<OutPoin
             }
         }
     }
-    match paying.as_slice() {
-        [vtxo] => Ok(*vtxo),
-        [] => Err(Error::Protocol(
-            "the batch's VTXO tree does not pay the swap, so nothing was signed".into(),
-        )),
-        _ => Err(Error::Protocol(
-            "the batch's VTXO tree pays the swap twice, so nothing was signed".into(),
-        )),
+    let swap_vtxo = match paying.as_slice() {
+        [vtxo] => *vtxo,
+        [] => {
+            return Err(Error::Protocol(
+                "the batch's VTXO tree does not pay the swap, so nothing was signed".into(),
+            ));
+        }
+        _ => {
+            return Err(Error::Protocol(
+                "the batch's VTXO tree pays the swap twice, so nothing was signed".into(),
+            ));
+        }
+    };
+
+    // Walk from the paying leaf back to root, verifying cycle freedom and that `own` cosigns
+    // every transaction along our VTXO's path to the commitment transaction.
+    let mut cur = swap_vtxo.txid;
+    let mut seen = HashSet::new();
+    loop {
+        if !seen.insert(cur) {
+            return Err(Error::Protocol("cycle detected in VTXO tree".into()));
+        }
+        let psbt = map
+            .get(&cur)
+            .ok_or_else(|| Error::Protocol(format!("missing VTXO tree node {cur} on swap path")))?;
+        let cosigners = extract_cosigner_pks(psbt)?;
+        if !cosigners.contains(&own) {
+            return Err(Error::Protocol(format!(
+                "own cosigner key missing from VTXO tree ancestor {cur}"
+            )));
+        }
+        if cur == root_txid {
+            break;
+        }
+        cur = *parent_of.get(&cur).ok_or_else(|| {
+            Error::Protocol(format!("VTXO tree node {cur} does not connect to root"))
+        })?;
     }
+
+    Ok(swap_vtxo)
 }

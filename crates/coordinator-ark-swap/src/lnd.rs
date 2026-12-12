@@ -29,6 +29,27 @@ pub enum InvoiceState {
     Canceled,
 }
 
+/// Minimum remaining HTLC CLTV blocks required before paying an irreversible Arkade escrow.
+pub const MIN_HTLC_CLTV_MARGIN_BLOCKS: u32 = 10;
+
+/// Hold invoice state plus the earliest expiry block height among accepted HTLCs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct HeldInvoice {
+    pub state: InvoiceState,
+    pub min_htlc_expiry_height: Option<u32>,
+}
+
+impl HeldInvoice {
+    /// Whether the invoice is still `Accepted` with at least `min_margin` blocks remaining
+    /// before its earliest accepted HTLC expires at `block_height`.
+    pub fn has_safe_cltv_margin(self, block_height: u32, min_margin: u32) -> bool {
+        self.state == InvoiceState::Accepted
+            && self
+                .min_htlc_expiry_height
+                .is_some_and(|expiry| expiry.saturating_sub(block_height) >= min_margin)
+    }
+}
+
 #[derive(Clone)]
 pub struct Lnd {
     client: reqwest::Client,
@@ -83,9 +104,23 @@ impl Lnd {
     }
 
     pub async fn invoice_state(&self, payment_hash: &[u8; 32]) -> anyhow::Result<InvoiceState> {
+        Ok(self.invoice_status(payment_hash).await?.state)
+    }
+
+    /// Look up the invoice state and the earliest expiry height among its accepted HTLCs.
+    pub async fn invoice_status(&self, payment_hash: &[u8; 32]) -> anyhow::Result<HeldInvoice> {
+        #[derive(Deserialize)]
+        struct Htlc {
+            #[serde(default)]
+            state: String,
+            #[serde(default)]
+            expiry_height: u32,
+        }
         #[derive(Deserialize)]
         struct Lookup {
             state: InvoiceState,
+            #[serde(default)]
+            htlcs: Vec<Htlc>,
         }
         let response = self
             .client
@@ -98,7 +133,33 @@ impl Lnd {
             .send()
             .await?;
         let response = checked(response, "look up the invoice").await?;
-        Ok(response.json::<Lookup>().await?.state)
+        let lookup: Lookup = response.json().await?;
+        let min_htlc_expiry_height = lookup
+            .htlcs
+            .iter()
+            .filter(|htlc| htlc.state == "ACCEPTED" && htlc.expiry_height > 0)
+            .map(|htlc| htlc.expiry_height)
+            .min();
+        Ok(HeldInvoice {
+            state: lookup.state,
+            min_htlc_expiry_height,
+        })
+    }
+
+    /// Current chain tip height as seen by LND (`GET /v1/getinfo`).
+    pub async fn block_height(&self) -> anyhow::Result<u32> {
+        #[derive(Deserialize)]
+        struct Info {
+            block_height: u32,
+        }
+        let response = self
+            .client
+            .get(format!("{}v1/getinfo", self.base_url))
+            .header(MACAROON_HEADER, &self.macaroon)
+            .send()
+            .await?;
+        let response = checked(response, "read LND node info").await?;
+        Ok(response.json::<Info>().await?.block_height)
     }
 
     /// Follow one invoice on LND's `SubscribeSingleInvoice` stream, recording each state it

@@ -157,6 +157,23 @@ impl SwapSql {
         Ok(Some(Duration::from_millis(wait_ms)))
     }
 
+    async fn is_indexer_lookup_due(
+        &self,
+        pool: &SqlitePool,
+        purpose: &str,
+        id: Uuid,
+        now: i64,
+    ) -> anyhow::Result<bool> {
+        let retry_after: Option<i64> = sqlx::query_scalar(
+            "SELECT retry_after FROM indexer_backoff WHERE purpose = ? AND id = ?",
+        )
+        .bind(purpose)
+        .bind(id.to_string())
+        .fetch_optional(pool)
+        .await?;
+        Ok(retry_after.is_none_or(|after| after <= now))
+    }
+
     async fn reserve_indexer_lookup(
         &self,
         conn: &mut SqliteConnection,
@@ -296,11 +313,23 @@ impl SwapSql {
     }
 
     async fn update_swap(&self, conn: &mut SqliteConnection, swap: &Swap) -> anyhow::Result<()> {
-        sqlx::query(
-            "UPDATE swaps SET state = ?, escrow_vtxo = ?, ark_txid = ?, error = ?, updated_at = ?,
-                vtxo_lookups = ?, vtxo_lookup_after = ?, vtxo_lookup_gave_up_at = ?,
-                pay_attempted_at = ?, pay_attempts = ?
-             WHERE id = ?",
+        // Refuse to downgrade a terminal swap (settled/failed) back to an active state or
+        // wipe an already-recorded escrow_vtxo/ark_txid if a stale former lease holder writes.
+        let target_is_final = i64::from(swap.state.is_final());
+        let changed = sqlx::query(
+            "UPDATE swaps
+             SET state = ?,
+                 escrow_vtxo = COALESCE(?, escrow_vtxo),
+                 ark_txid = COALESCE(?, ark_txid),
+                 error = ?,
+                 updated_at = ?,
+                 vtxo_lookups = ?,
+                 vtxo_lookup_after = ?,
+                 vtxo_lookup_gave_up_at = ?,
+                 pay_attempted_at = COALESCE(?, pay_attempted_at),
+                 pay_attempts = MAX(pay_attempts, ?)
+             WHERE id = ?
+               AND (state NOT IN ('settled', 'failed') OR ? = 1)",
         )
         .bind(swap.state.as_str())
         .bind(&swap.escrow_vtxo)
@@ -313,8 +342,17 @@ impl SwapSql {
         .bind(swap.pay_attempted_at)
         .bind(swap.pay_attempts)
         .bind(swap.id.to_string())
+        .bind(target_is_final)
         .execute(&mut *conn)
-        .await?;
+        .await?
+        .rows_affected();
+        if changed == 0 {
+            anyhow::bail!(
+                "swap {} is already in a terminal state; refusing stale update to {:?}",
+                swap.id,
+                swap.state
+            );
+        }
         Ok(())
     }
 
@@ -473,22 +511,117 @@ impl SwapSql {
         refund: &Refund,
         sealed_preimage: Option<&[u8]>,
     ) -> anyhow::Result<()> {
+        // Never wipe an already-sealed preimage, swap_vtxo, or claim_txid, and never revert
+        // a claimed refund back to an earlier state.
         sqlx::query(
-            "UPDATE refunds SET state = ?, preimage = ?, preimage_ciphertext = ?, swap_vtxo = ?,
-                claim_txid = ?, error = ?, updated_at = ? WHERE id = ?",
+            "UPDATE refunds
+             SET state = ?,
+                 preimage = NULL,
+                 preimage_ciphertext = COALESCE(?, preimage_ciphertext),
+                 swap_vtxo = COALESCE(?, swap_vtxo),
+                 claim_txid = COALESCE(?, claim_txid),
+                 error = ?,
+                 updated_at = ?
+             WHERE id = ?
+               AND (state <> 'claimed' OR ? = 'claimed')",
         )
         .bind(refund.state.as_str())
-        // Only the sealed copy is kept.
-        .bind(None::<String>)
         .bind(sealed_preimage)
         .bind(&refund.swap_vtxo)
         .bind(&refund.claim_txid)
         .bind(&refund.error)
         .bind(refund.updated_at)
         .bind(refund.id.to_string())
+        .bind(refund.state.as_str())
         .execute(&mut *conn)
         .await?;
         Ok(())
+    }
+
+    async fn record_refund_preimage(
+        &self,
+        conn: &mut SqliteConnection,
+        id: Uuid,
+        preimage: [u8; 32],
+        updated_at: i64,
+    ) -> anyhow::Result<Refund> {
+        use sha2::{Digest, Sha256};
+        let row = sqlx::query("SELECT * FROM refunds WHERE id = ?")
+            .bind(id.to_string())
+            .fetch_optional(&mut *conn)
+            .await?
+            .with_context(|| format!("no refund {id}"))?;
+        let current = self.refund_row(&row)?;
+        let hash: [u8; 32] = Sha256::digest(preimage).into();
+        anyhow::ensure!(
+            hex::encode(hash) == current.payment_hash,
+            "this preimage does not settle the refund's invoice"
+        );
+        if current.preimage.is_none() && current.state != RefundState::Claimed {
+            let preimage_hex = hex::encode(preimage);
+            let sealed = self.seal(
+                PreimageRow::Refund,
+                id,
+                &current.payment_hash,
+                &preimage_hex,
+            )?;
+            sqlx::query(
+                "UPDATE refunds
+                 SET state = 'paid',
+                     preimage = NULL,
+                     preimage_ciphertext = ?,
+                     error = NULL,
+                     updated_at = ?
+                 WHERE id = ? AND state <> 'claimed' AND preimage_ciphertext IS NULL",
+            )
+            .bind(&sealed)
+            .bind(updated_at)
+            .bind(id.to_string())
+            .execute(&mut *conn)
+            .await?;
+        }
+        let reloaded = sqlx::query("SELECT * FROM refunds WHERE id = ?")
+            .bind(id.to_string())
+            .fetch_one(&mut *conn)
+            .await?;
+        self.refund_row(&reloaded)
+    }
+
+    async fn mark_refund_reclaimable(
+        &self,
+        conn: &mut SqliteConnection,
+        id: Uuid,
+        had_preimage: bool,
+        error: Option<&str>,
+        updated_at: i64,
+    ) -> anyhow::Result<bool> {
+        let changed = if had_preimage {
+            sqlx::query(
+                "UPDATE refunds
+                 SET state = 'reclaimable', error = ?, updated_at = ?
+                 WHERE id = ? AND state = 'paid' AND claim_txid IS NULL",
+            )
+            .bind(error)
+            .bind(updated_at)
+            .bind(id.to_string())
+            .execute(&mut *conn)
+            .await?
+            .rows_affected()
+        } else {
+            sqlx::query(
+                "UPDATE refunds
+                 SET state = 'reclaimable', error = ?, updated_at = ?
+                 WHERE id = ? AND state = 'minted'
+                   AND preimage IS NULL AND preimage_ciphertext IS NULL",
+            )
+            .bind(error)
+            .bind(updated_at)
+            .bind(id.to_string())
+            .execute(&mut *conn)
+            .await?
+            .rows_affected()
+        };
+        Ok(changed == 1)
     }
 
     async fn refund(&self, pool: &SqlitePool, id: Uuid) -> anyhow::Result<Option<Refund>> {
@@ -612,6 +745,18 @@ impl Store {
     ) -> anyhow::Result<Option<Duration>> {
         self.sql
             .reserve_indexer_request(conn, now_ms, priority)
+            .await
+    }
+
+    /// Read-only check for whether `id`'s indexer backoff window has elapsed at `now`.
+    pub async fn is_indexer_lookup_due(
+        &self,
+        purpose: &str,
+        id: Uuid,
+        now: i64,
+    ) -> anyhow::Result<bool> {
+        self.sql
+            .is_indexer_lookup_due(self.db.readers(), purpose, id, now)
             .await
     }
 
@@ -869,6 +1014,35 @@ impl Store {
     ) -> anyhow::Result<()> {
         self.sql
             .update_refund(conn, &refund, sealed.as_deref())
+            .await
+    }
+
+    /// Atomically validate and store `preimage` for refund `id` inside the write transaction,
+    /// without overwriting a concurrently claimed refund.
+    #[sole_writer::write(conn)]
+    pub async fn record_refund_preimage(
+        &self,
+        id: Uuid,
+        preimage: [u8; 32],
+        updated_at: i64,
+    ) -> anyhow::Result<Refund> {
+        self.sql
+            .record_refund_preimage(conn, id, preimage, updated_at)
+            .await
+    }
+
+    /// Atomically mark refund `id` as `reclaimable` inside the write transaction, guarded so a
+    /// stale unpaid snapshot can never overwrite a concurrently recorded preimage.
+    #[sole_writer::write(conn)]
+    pub async fn mark_refund_reclaimable(
+        &self,
+        id: Uuid,
+        had_preimage: bool,
+        error: Option<String>,
+        updated_at: i64,
+    ) -> anyhow::Result<bool> {
+        self.sql
+            .mark_refund_reclaimable(conn, id, had_preimage, error.as_deref(), updated_at)
             .await
     }
 

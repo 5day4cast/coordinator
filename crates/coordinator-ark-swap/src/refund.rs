@@ -19,6 +19,7 @@ use ark_core::server::VirtualTxOutPoint;
 use ark_core::ArkAddress;
 use bitcoin::{Amount, OutPoint, XOnlyPublicKey};
 use coordinator_ark_escrow::{RefundSwap, SwapTerms, VtxoScript};
+#[cfg(test)]
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
@@ -128,6 +129,13 @@ where
         })
         .collect())
 }
+
+/// Clock-skew slack subtracted from `refund.created_at` when matching funded refund swap VTXOs
+/// stamped by external `arkd`.
+const REFUND_CLOCK_SKEW_SECS: i64 = 120;
+/// Stop polling `Reclaimable` refunds once their deadline is more than a week old (beyond any
+/// VTXO expiry window) so spent/expired reclaimable rows never accumulate in lookup batches.
+const RECLAIMABLE_POLL_HORIZON_SECS: i64 = 7 * 86_400;
 
 impl Swapper {
     /// Mint the swap an escrow's refund pays, or return the one already minted for this invoice.
@@ -254,18 +262,26 @@ impl Swapper {
         let now = unix_now();
         let mut swaps = Vec::new();
         for refund in waiting {
+            if refund.state == RefundState::Reclaimable
+                && now
+                    > refund
+                        .deadline
+                        .saturating_add(RECLAIMABLE_POLL_HORIZON_SECS)
+            {
+                continue;
+            }
             if self.claim_lookups.found(refund.id).is_some() {
                 continue;
             }
             match self
                 .store
-                .reserve_indexer_lookup("refund", refund.id, now)
+                .is_indexer_lookup_due("refund", refund.id, now)
                 .await
             {
                 Ok(true) => {}
                 Ok(false) => continue,
                 Err(error) => {
-                    log::error!("refund {}: reserve its swap's lookup: {error:#}", refund.id);
+                    log::error!("refund {}: check its swap's lookup: {error:#}", refund.id);
                     continue;
                 }
             }
@@ -274,7 +290,7 @@ impl Swapper {
                     refund: refund.id,
                     address,
                     amount: Amount::from_sat(refund.amount_sat),
-                    since: refund.created_at,
+                    since: refund.created_at.saturating_sub(REFUND_CLOCK_SKEW_SECS),
                 }),
                 Err(error) => log::warn!("refund {}: {error:#}", refund.id),
             }
@@ -288,7 +304,19 @@ impl Swapper {
                 for swap in &swaps {
                     match found.get(&swap.refund) {
                         Some(vtxo) => self.claim_lookups.remember(swap.refund, *vtxo),
-                        None => log::debug!("refund {}: its swap is not funded yet", swap.refund),
+                        None => {
+                            if let Err(error) = self
+                                .store
+                                .reserve_indexer_lookup("refund", swap.refund, now)
+                                .await
+                            {
+                                log::error!(
+                                    "refund {}: record lookup backoff: {error:#}",
+                                    swap.refund
+                                );
+                            }
+                            log::debug!("refund {}: its swap is not funded yet", swap.refund);
+                        }
                     }
                 }
             }
@@ -300,6 +328,14 @@ impl Swapper {
     }
 
     async fn advance_refund(&self, refund: &mut Refund) -> anyhow::Result<()> {
+        // Reload fresh state before deciding deadline transitions so a preimage recorded
+        // concurrently via POST /v1/refunds/{id}/paid is never missed or overwritten.
+        if let Some(current) = self.store.refund(refund.id).await? {
+            *refund = current;
+        }
+        if refund.state == RefundState::Claimed {
+            return Ok(());
+        }
         if unix_now() >= refund.deadline {
             // The claim leaf has no timelock: a swap this service paid for can still be claimed
             // after the deadline, until the player takes it back.
@@ -315,17 +351,21 @@ impl Swapper {
                 return Ok(());
             }
             let unclaimed = refund.preimage.is_some();
-            self.transition_refund(
-                refund,
-                RefundState::Reclaimable,
-                unclaimed.then(|| "the deadline passed before the swap was claimed".to_string()),
-            )
-            .await?;
-            if unclaimed {
-                log::error!(
-                    "refund {} paid the player but never claimed its swap",
-                    refund.id
-                );
+            let reason =
+                unclaimed.then(|| "the deadline passed before the swap was claimed".to_string());
+            let transitioned = self
+                .store
+                .mark_refund_reclaimable(refund.id, unclaimed, reason.clone(), unix_now())
+                .await?;
+            if transitioned {
+                refund.state = RefundState::Reclaimable;
+                refund.error = reason;
+                if unclaimed {
+                    log::error!(
+                        "refund {} paid the player but never claimed its swap",
+                        refund.id
+                    );
+                }
             }
             return Ok(());
         }
@@ -391,23 +431,7 @@ impl Swapper {
 
 /// Record `preimage` as settling refund `id`'s invoice, and mark the refund paid.
 async fn record_preimage(store: &Store, id: Uuid, preimage: [u8; 32]) -> anyhow::Result<Refund> {
-    let mut refund = store
-        .refund(id)
-        .await?
-        .with_context(|| format!("no refund {id}"))?;
-    let hash: [u8; 32] = Sha256::digest(preimage).into();
-    anyhow::ensure!(
-        hex::encode(hash) == refund.payment_hash,
-        "this preimage does not settle the refund's invoice"
-    );
-    if refund.preimage.is_none() {
-        refund.preimage = Some(hex::encode(preimage));
-        refund.state = RefundState::Paid;
-        refund.error = None;
-        refund.updated_at = unix_now();
-        store.update_refund(&refund).await?;
-    }
-    Ok(refund)
+    store.record_refund_preimage(id, preimage, unix_now()).await
 }
 
 /// Where a pass over refunds listed as `ids`, oldest first, starts: after `last`, the last one
@@ -486,6 +510,15 @@ mod tests {
         assert!(record_preimage(&store, Uuid::now_v7(), preimage)
             .await
             .is_err());
+
+        // A stale unpaid deadline transition cannot overwrite the recorded preimage.
+        assert!(!store
+            .mark_refund_reclaimable(refund.id, false, None, unix_now())
+            .await
+            .unwrap());
+        let preserved = store.refund(refund.id).await.unwrap().unwrap();
+        assert_eq!(preserved.state, RefundState::Paid);
+        assert_eq!(preserved.preimage, paid.preimage);
     }
 
     #[test]

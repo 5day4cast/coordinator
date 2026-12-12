@@ -1,6 +1,7 @@
 //! Chain state and broadcasting through any Esplora API.
 
 use std::str::FromStr;
+use std::time::Duration;
 
 use bitcoin::consensus::encode::{deserialize_hex, serialize_hex};
 use bitcoin::{FeeRate, Network, Transaction, Txid};
@@ -8,6 +9,10 @@ use reqwest::{Client, StatusCode};
 use serde::Deserialize;
 
 use crate::chain::{ChainView, Outspend, Query, TxStatus};
+use crate::fees::MAX_FEE_RATE_SAT_VB;
+
+const ESPLORA_CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
+const ESPLORA_REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// The public Esplora for `network`, if there is one: mempool.space on mainnet, Mutinynet's on
 /// signet.
@@ -31,14 +36,33 @@ pub struct Esplora {
 pub struct FeeEstimates(std::collections::BTreeMap<u16, f64>);
 
 impl FeeEstimates {
-    /// The estimate for the longest target within `blocks`, at least 1 sat/vB.
+    /// The estimate for the longest target within `blocks`, clamped to `[1, MAX_FEE_RATE_SAT_VB]`.
     pub fn within(&self, blocks: u16) -> FeeRate {
         let rate = self
             .0
             .range(..=blocks)
-            .next_back()
-            .map_or(1.0, |(_, rate)| rate.max(1.0));
+            .rev()
+            .find_map(|(_, rate)| (rate.is_finite() && *rate > 0.0).then_some(*rate))
+            .map_or(1.0, |rate| rate.clamp(1.0, MAX_FEE_RATE_SAT_VB));
         FeeRate::from_sat_per_kwu((rate * 250.0).ceil() as u64)
+    }
+
+    /// Checked variant that refuses implausible API estimates above `MAX_FEE_RATE_SAT_VB`
+    /// instead of silently clamping them.
+    pub fn within_checked(&self, blocks: u16) -> Result<FeeRate, String> {
+        if let Some((_, rate)) = self.0.range(..=blocks).next_back() {
+            if !rate.is_finite() || *rate <= 0.0 {
+                return Err(format!("Esplora returned an invalid fee estimate: {rate}"));
+            }
+            if *rate > MAX_FEE_RATE_SAT_VB {
+                return Err(format!(
+                    "Esplora returned an implausible fee estimate of {rate} sat/vB \
+                     (above safety cap of {} sat/vB); pass --fee-rate explicitly",
+                    MAX_FEE_RATE_SAT_VB as u64
+                ));
+            }
+        }
+        Ok(self.within(blocks))
     }
 }
 
@@ -60,10 +84,53 @@ struct BlockJson {
     mediantime: u64,
 }
 
+fn is_allowed_esplora_url(base: &str) -> Result<String, String> {
+    let trimmed = base.trim().trim_end_matches('/');
+    let url =
+        reqwest::Url::parse(trimmed).map_err(|e| format!("invalid Esplora URL {base}: {e}"))?;
+    match url.scheme() {
+        "https" => Ok(trimmed.to_owned()),
+        "http" => {
+            let is_loopback = url.host_str().is_some_and(|host| {
+                host.eq_ignore_ascii_case("localhost")
+                    || host
+                        .trim_matches(['[', ']'])
+                        .parse::<std::net::IpAddr>()
+                        .is_ok_and(|ip| ip.is_loopback())
+            });
+            if is_loopback {
+                Ok(trimmed.to_owned())
+            } else {
+                Err(format!(
+                    "refusing non-HTTPS Esplora URL {base} (plain HTTP is only allowed for loopback hosts)"
+                ))
+            }
+        }
+        scheme => Err(format!(
+            "unsupported Esplora URL scheme {scheme:?} in {base}"
+        )),
+    }
+}
+
+fn build_esplora_client() -> Result<Client, String> {
+    Client::builder()
+        .connect_timeout(ESPLORA_CONNECT_TIMEOUT)
+        .timeout(ESPLORA_REQUEST_TIMEOUT)
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .map_err(|e| format!("failed to build Esplora HTTP client: {e}"))
+}
+
 impl Esplora {
+    pub fn try_new(base: &str) -> Result<Self, String> {
+        let base = is_allowed_esplora_url(base)?;
+        let client = build_esplora_client()?;
+        Ok(Self { client, base })
+    }
+
     pub fn new(base: &str) -> Self {
         Self {
-            client: Client::new(),
+            client: build_esplora_client().unwrap_or_else(|_| Client::new()),
             base: base.trim_end_matches('/').to_owned(),
         }
     }
@@ -247,14 +314,17 @@ impl Esplora {
         Ok(FeeEstimates(
             estimates
                 .into_iter()
-                .filter_map(|(target, rate)| Some((target.parse::<u16>().ok()?, rate)))
+                .filter_map(|(target, rate)| {
+                    (rate.is_finite() && rate > 0.0).then_some((target.parse::<u16>().ok()?, rate))
+                })
                 .collect(),
         ))
     }
 
-    /// The fee rate Esplora estimates for confirmation within `blocks`, at least 1 sat/vB.
+    /// The fee rate Esplora estimates for confirmation within `blocks`, bounded by
+    /// `[1, MAX_FEE_RATE_SAT_VB]`.
     pub async fn fee_rate(&self, blocks: u16) -> Result<FeeRate, String> {
-        Ok(self.fee_estimates().await?.within(blocks))
+        self.fee_estimates().await?.within_checked(blocks)
     }
 
     /// The average seconds between the last `blocks` blocks, by their median times past: about
@@ -304,5 +374,22 @@ mod tests {
             FeeEstimates::default().within(6),
             FeeRate::from_sat_per_kwu(250)
         );
+    }
+
+    #[test]
+    fn rejects_implausible_fee_estimates_and_non_https_remote_urls() {
+        let hostile = FeeEstimates([(6, 50_000.0)].into_iter().collect());
+        assert!(hostile.within_checked(6).is_err());
+        assert_eq!(hostile.within(6), crate::fees::MAX_FEE_RATE);
+
+        let nan_est = FeeEstimates([(6, f64::NAN)].into_iter().collect());
+        assert!(nan_est.within_checked(6).is_err());
+        assert_eq!(nan_est.within(6), FeeRate::from_sat_per_kwu(250));
+
+        assert!(Esplora::try_new("https://mempool.space/api").is_ok());
+        assert!(Esplora::try_new("http://127.0.0.1:3000").is_ok());
+        assert!(Esplora::try_new("http://localhost:3000").is_ok());
+        assert!(Esplora::try_new("http://[::1]:3000").is_ok());
+        assert!(Esplora::try_new("http://mempool.space/api").is_err());
     }
 }
