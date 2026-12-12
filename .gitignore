@@ -61,3 +61,8 @@ coverage/
 e2e/node_modules/
 e2e/test-results
 e2e/playwright-report
+
+# Fuzzing build outputs and local corpora/crash artifacts
+fuzz/target/
+fuzz/corpus/
+fuzz/artifacts/

@@ -1,0 +1,87 @@
+# Standalone libFuzzer workspace for coordinator & coordinator-ark-swap parsers,
+# recovery kits, Arkade scripts/addresses, PSBTs, oracle statements, BOLT11/preimages,
+# and payout-witness JSONL records. Kept separate from the main workspace so normal
+# builds and Cargo.lock stay untouched. Build and run inside `nix develop .#fuzz`.
+[package]
+name = "coordinator-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2021"
+
+[package.metadata]
+cargo-fuzz = true
+
+[workspace]
+members = ["."]
+
+[dependencies]
+bitcoin = { version = "0.32", default-features = false, features = ["std", "secp-recovery"] }
+coordinator-ark-escrow = { path = "../crates/coordinator-ark-escrow" }
+coordinator-ark-swap = { path = "../crates/coordinator-ark-swap" }
+coordinator-escrow = { path = "../crates/coordinator-escrow" }
+coordinator-payout-witness = { path = "../crates/coordinator-payout-witness" }
+coordinator-recover = { path = "../crates/coordinator-recover", default-features = false }
+dlctix = "0.2.2"
+libfuzzer-sys = "0.4"
+serde_json = "1"
+toml = "0.8"
+uuid = { version = "1", features = ["v7"] }
+
+[profile.release]
+debug = "line-tables-only"
+
+[patch.crates-io]
+ark-client = { git = "https://github.com/tee8z/rust-sdk", rev = "a734f91eddf559ce436e4e516d7d6360e5b3339d" }
+ark-core = { git = "https://github.com/tee8z/rust-sdk", rev = "a734f91eddf559ce436e4e516d7d6360e5b3339d" }
+ark-delegator = { git = "https://github.com/tee8z/rust-sdk", rev = "a734f91eddf559ce436e4e516d7d6360e5b3339d" }
+ark-fees = { git = "https://github.com/tee8z/rust-sdk", rev = "a734f91eddf559ce436e4e516d7d6360e5b3339d" }
+ark-grpc = { git = "https://github.com/tee8z/rust-sdk", rev = "a734f91eddf559ce436e4e516d7d6360e5b3339d" }
+
+[[bin]]
+name = "recovery_kit_v2"
+path = "fuzz_targets/recovery_kit_v2.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "ark_tap_tree_and_address"
+path = "fuzz_targets/ark_tap_tree_and_address.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "oracle_statement_and_terms"
+path = "fuzz_targets/oracle_statement_and_terms.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "ark_escrow_spends"
+path = "fuzz_targets/ark_escrow_spends.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "bolt11_and_preimage"
+path = "fuzz_targets/bolt11_and_preimage.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "ark_swap_inputs"
+path = "fuzz_targets/ark_swap_inputs.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "payout_witness_jsonl"
+path = "fuzz_targets/payout_witness_jsonl.rs"
+test = false
+doc = false
+bench = false
