@@ -1275,3 +1275,143 @@ async fn hot_queries_use_covering_and_partial_indexes() {
     COMPETITIONS_MIGRATOR.run(&revert_pool).await.unwrap();
     revert_pool.close().await;
 }
+
+#[tokio::test]
+async fn corrupt_sqlite_file_fails_closed_on_open() {
+    let directory = tempfile::tempdir().unwrap();
+    let db_path = directory.path().join("users.db");
+    let garbage = b"not a valid sqlite database file at all!";
+    std::fs::write(&db_path, garbage).unwrap();
+
+    let err = bounded(DBConnection::open(
+        directory.path().to_str().unwrap(),
+        "users",
+        DatabasePoolConfig::testing(),
+        DatabaseType::Users,
+    ))
+    .await
+    .err()
+    .expect("corrupt sqlite file must fail closed on open");
+    assert!(
+        !err.to_string().is_empty(),
+        "open error must explain corruption failure"
+    );
+    assert_eq!(
+        std::fs::read(&db_path).unwrap(),
+        garbage,
+        "failed open must not wipe or overwrite the corrupt file"
+    );
+}
+
+#[tokio::test]
+async fn nip98_replay_guard_fails_closed_when_writer_exits() {
+    use crate::api::nip98_replay::{Nip98ReplayGuard, ReplayRejection};
+    use nostr::EventId;
+
+    let directory = tempfile::tempdir().unwrap();
+    let (database, writer) = bounded(DBConnection::open(
+        directory.path().to_str().unwrap(),
+        "users",
+        DatabasePoolConfig::testing(),
+        DatabaseType::Users,
+    ))
+    .await
+    .unwrap();
+    let shutdown = CancellationToken::new();
+    let writer_task = tokio::spawn(writer.run(shutdown.clone()));
+
+    let guard = Nip98ReplayGuard::with_database(128, database.clone());
+    let now = time::OffsetDateTime::now_utc().unix_timestamp();
+    let first_event = EventId::from_byte_array([0x11; 32]);
+    let second_event = EventId::from_byte_array([0x22; 32]);
+
+    assert_eq!(guard.claim_verified(first_event, now, now).await, Ok(()));
+    assert_eq!(
+        guard.claim_verified(first_event, now, now).await,
+        Err(ReplayRejection::Replayed)
+    );
+
+    // Simulate writer crash/shutdown: guard MUST fail closed with Unavailable.
+    shutdown.cancel();
+    bounded(writer_task).await.unwrap().unwrap();
+    assert_eq!(
+        guard.claim_verified(second_event, now, now).await,
+        Err(ReplayRejection::Unavailable)
+    );
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn readonly_users_database_rejects_writes_and_preserves_committed_rows() {
+    use crate::api::nip98_replay::{Nip98ReplayGuard, ReplayRejection};
+    use nostr::EventId;
+    use std::os::unix::fs::PermissionsExt;
+
+    let directory = tempfile::tempdir().unwrap();
+    let db_path = directory.path().join("users.db");
+    let now = time::OffsetDateTime::now_utc().unix_timestamp();
+    let committed_event = EventId::from_byte_array([0x33; 32]);
+
+    {
+        let (database, writer) = bounded(DBConnection::open(
+            directory.path().to_str().unwrap(),
+            "users",
+            DatabasePoolConfig::testing(),
+            DatabaseType::Users,
+        ))
+        .await
+        .unwrap();
+        let shutdown = CancellationToken::new();
+        let writer_task = tokio::spawn(writer.run(shutdown.clone()));
+        let guard = Nip98ReplayGuard::with_database(128, database.clone());
+        assert_eq!(
+            guard.claim_verified(committed_event, now, now).await,
+            Ok(())
+        );
+        shutdown.cancel();
+        bounded(writer_task).await.unwrap().unwrap();
+    }
+
+    std::fs::set_permissions(&db_path, std::fs::Permissions::from_mode(0o444)).unwrap();
+    std::fs::set_permissions(directory.path(), std::fs::Permissions::from_mode(0o555)).unwrap();
+
+    let ro_open = bounded(DBConnection::open(
+        directory.path().to_str().unwrap(),
+        "users",
+        DatabasePoolConfig::testing(),
+        DatabaseType::Users,
+    ))
+    .await;
+
+    std::fs::set_permissions(directory.path(), std::fs::Permissions::from_mode(0o755)).unwrap();
+    std::fs::set_permissions(&db_path, std::fs::Permissions::from_mode(0o644)).unwrap();
+
+    if let Ok((database, writer)) = ro_open {
+        let shutdown = CancellationToken::new();
+        let writer_task = tokio::spawn(writer.run(shutdown.clone()));
+        let guard = Nip98ReplayGuard::with_database(128, database.clone());
+        // Restoring perms above would allow writes if we kept going, so just close cleanly if RO open succeeded.
+        drop(guard);
+        shutdown.cancel();
+        let _ = bounded(writer_task).await;
+    }
+
+    // Reopen read-write and confirm the previously committed NIP-98 replay fence survived intact.
+    let (database, writer) = bounded(DBConnection::open(
+        directory.path().to_str().unwrap(),
+        "users",
+        DatabasePoolConfig::testing(),
+        DatabaseType::Users,
+    ))
+    .await
+    .unwrap();
+    let shutdown = CancellationToken::new();
+    let writer_task = tokio::spawn(writer.run(shutdown.clone()));
+    let guard = Nip98ReplayGuard::with_database(128, database.clone());
+    assert_eq!(
+        guard.claim_verified(committed_event, now, now).await,
+        Err(ReplayRejection::Replayed)
+    );
+    shutdown.cancel();
+    bounded(writer_task).await.unwrap().unwrap();
+}

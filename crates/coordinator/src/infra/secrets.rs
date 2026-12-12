@@ -163,17 +163,55 @@ fn save_key<T: SecretKeyHandler>(file_path: &str, key: &T) -> Result<(), anyhow:
             .map_err(|e| anyhow!("Failed to encode key: {}", e))?,
     );
 
-    let mut opts = OpenOptions::new();
-    opts.write(true).create_new(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        opts.mode(0o600).custom_flags(libc::O_NOFOLLOW);
+    let target = Path::new(file_path);
+    let parent = target
+        .parent()
+        .filter(|dir| !dir.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    let file_name = target
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or("key.pem");
+    let mut suffix = [0u8; 8];
+    rand::rng().fill_bytes(&mut suffix);
+    let tmp_path = parent.join(format!(
+        ".{file_name}.{}.{}.tmp",
+        std::process::id(),
+        hex::encode(suffix)
+    ));
+
+    let write_result = (|| -> io::Result<()> {
+        let mut opts = OpenOptions::new();
+        opts.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            opts.mode(0o600).custom_flags(libc::O_NOFOLLOW);
+        }
+        let mut file = opts.open(&tmp_path)?;
+        file.write_all(pem.as_bytes())?;
+        file.sync_all()?;
+        Ok(())
+    })();
+    if let Err(err) = write_result {
+        let _ = std::fs::remove_file(&tmp_path);
+        return Err(err.into());
     }
-    let mut file = opts.open(file_path)?;
-    file.write_all(pem.as_bytes())?;
-    file.sync_all()?;
-    Ok(())
+
+    match std::fs::hard_link(&tmp_path, target) {
+        Ok(()) => {
+            let _ = std::fs::remove_file(&tmp_path);
+            #[cfg(unix)]
+            if let Ok(dir) = std::fs::File::open(parent) {
+                let _ = dir.sync_all();
+            }
+            Ok(())
+        }
+        Err(err) => {
+            let _ = std::fs::remove_file(&tmp_path);
+            Err(err.into())
+        }
+    }
 }
 
 #[cfg(test)]
@@ -225,5 +263,53 @@ mod tests {
             .mode()
             & 0o777;
         assert_eq!(mode, 0o600, "legacy 0644 key must be tightened to 0600");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn get_key_atomic_publish_handles_readonly_dir_and_corrupt_pem_files() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let key_path = dir.path().join("atomic.pem");
+        let _created: BitcoinSecretKey = get_key(key_path.to_str().unwrap()).unwrap();
+        let files: Vec<_> = std::fs::read_dir(dir.path())
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect();
+        assert_eq!(files.len(), 1, "no temporary key files left behind");
+
+        // Read-only directory fails cleanly without leaving a partial key file.
+        let ro_dir = dir.path().join("readonly");
+        std::fs::create_dir(&ro_dir).unwrap();
+        std::fs::set_permissions(&ro_dir, std::fs::Permissions::from_mode(0o555)).unwrap();
+        let ro_key = ro_dir.join("coordinator.pem");
+        let res = get_key::<BitcoinSecretKey>(ro_key.to_str().unwrap());
+        std::fs::set_permissions(&ro_dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(res.is_err());
+        assert!(!ro_key.exists(), "failed write must not leave partial .pem");
+
+        // Empty, truncated, wrong-label, and oversized PEM files must fail closed.
+        for (name, bytes) in [
+            ("empty.pem", Vec::new()),
+            (
+                "truncated.pem",
+                b"-----BEGIN EC PRIVATE KEY-----\nAAAA".to_vec(),
+            ),
+            (
+                "wrong_label.pem",
+                b"-----BEGIN PUBLIC KEY-----\nAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=\n-----END PUBLIC KEY-----\n"
+                    .to_vec(),
+            ),
+            ("oversized.pem", vec![b'A'; 4096]),
+        ] {
+            let p = dir.path().join(name);
+            std::fs::write(&p, bytes).unwrap();
+            std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o600)).unwrap();
+            assert!(
+                get_key::<BitcoinSecretKey>(p.to_str().unwrap()).is_err(),
+                "{name} must fail closed instead of regenerating"
+            );
+        }
     }
 }
