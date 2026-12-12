@@ -255,11 +255,82 @@ async fn initialize_database(
     header: BootstrapHeader,
     source: &mut impl BufRead,
 ) -> Result<Occupancy> {
-    create_database_file(database)?;
-    let pool = connect_existing(database).await?;
-    let result = import_inventory(&pool, header, source).await;
-    pool.close().await;
-    result
+    ensure!(
+        !database.exists(),
+        "Witness database already exists at {}",
+        database.display()
+    );
+    let parent = database
+        .parent()
+        .filter(|dir| !dir.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    let file_name = database
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or("witness.sqlite");
+    let staging = parent.join(format!(
+        ".{file_name}.{}.{}.tmp",
+        std::process::id(),
+        Uuid::now_v7()
+    ));
+
+    let cleanup = |path: &Path| {
+        let _ = std::fs::remove_file(path);
+        let mut wal = path.as_os_str().to_os_string();
+        wal.push("-wal");
+        let _ = std::fs::remove_file(wal);
+        let mut shm = path.as_os_str().to_os_string();
+        shm.push("-shm");
+        let _ = std::fs::remove_file(shm);
+    };
+
+    if let Err(error) = create_database_file(&staging) {
+        cleanup(&staging);
+        return Err(error);
+    }
+
+    let import_result = async {
+        let pool = connect_existing(&staging).await?;
+        let occupancy = import_inventory(&pool, header, source).await;
+        if occupancy.is_ok() {
+            // Fold WAL back into the staged file before publishing it atomically.
+            let _ = sqlx::query("PRAGMA wal_checkpoint(TRUNCATE);")
+                .execute(&pool)
+                .await;
+            let _ = sqlx::query("PRAGMA journal_mode = DELETE;")
+                .execute(&pool)
+                .await;
+        }
+        pool.close().await;
+        occupancy
+    }
+    .await;
+
+    let occupancy = match import_result {
+        Ok(occupancy) => occupancy,
+        Err(error) => {
+            cleanup(&staging);
+            return Err(error);
+        }
+    };
+
+    if let Err(error) = std::fs::File::open(&staging).and_then(|file| file.sync_all()) {
+        cleanup(&staging);
+        return Err(error.into());
+    }
+    match std::fs::hard_link(&staging, database) {
+        Ok(()) => {
+            cleanup(&staging);
+            if let Ok(dir) = std::fs::File::open(parent) {
+                let _ = dir.sync_all();
+            }
+            Ok(occupancy)
+        }
+        Err(error) => {
+            cleanup(&staging);
+            Err(error.into())
+        }
+    }
 }
 
 fn create_database_file(path: &Path) -> Result<()> {

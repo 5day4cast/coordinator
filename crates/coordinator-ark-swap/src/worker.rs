@@ -100,10 +100,19 @@ pub async fn run<S: Steps>(
         }
         // A tick always finishes, so a payment in flight records its result.
         steps.tick().await;
+        if !holding.load(Ordering::SeqCst) {
+            continue;
+        }
         steps.refund_tick().await;
+        if !holding.load(Ordering::SeqCst) {
+            continue;
+        }
         if looked_up_at.elapsed() >= cadence.lookup_every {
             steps.lookup_tick().await;
             looked_up_at = tokio::time::Instant::now();
+        }
+        if !holding.load(Ordering::SeqCst) {
+            continue;
         }
         if boarded_at.elapsed() >= cadence.board_every {
             if let Ok(one_at_a_time) = boarding.clone().try_lock_owned() {

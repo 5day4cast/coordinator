@@ -526,17 +526,23 @@ impl Swapper {
                     .await
                 {
                     Ok(txid) => {
+                        // Persist `ark_txid` and `EscrowPaid` before calling the indexer so a crash
+                        // during `already_paid` can never lose the transaction id.
                         swap.ark_txid = Some(txid.to_string());
-                        // The indexer may not list the new VTXO yet. Record the payment
-                        // regardless; `lookup_tick` finds the VTXO later.
-                        swap.escrow_vtxo = match self.already_paid(swap).await {
-                            Ok(vtxo) => vtxo,
+                        self.transition(swap, SwapState::EscrowPaid, None).await?;
+                        // The indexer may not list the new VTXO yet. If it does, record it now;
+                        // otherwise `lookup_tick` finds the VTXO later.
+                        match self.already_paid(swap).await {
+                            Ok(Some(vtxo)) => {
+                                swap.escrow_vtxo = Some(vtxo);
+                                swap.updated_at = unix_now();
+                                self.store.update(swap).await?;
+                            }
+                            Ok(None) => {}
                             Err(error) => {
                                 log::warn!("swap {}: look up its escrow VTXO: {error:#}", swap.id);
-                                None
                             }
-                        };
-                        self.transition(swap, SwapState::EscrowPaid, None).await?;
+                        }
                         self.store.clear_indexer_lookup("payment", swap.id).await?;
                         log::info!(
                             "swap {} paid escrow {} in {txid}",

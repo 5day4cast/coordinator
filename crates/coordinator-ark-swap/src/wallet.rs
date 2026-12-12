@@ -739,6 +739,8 @@ impl ArkWallet {
     /// ever pays an escrow.
     pub async fn board(&self) -> anyhow::Result<Option<Txid>> {
         let _batch = self.locks.boarding().await;
+        // Invalidate the cached coin reading even if a caller cancels or times out this future.
+        let _forget = ForgetReadingOnDrop::new(&self.reading);
         let mut rng = <rand08::rngs::StdRng as rand08::SeedableRng>::from_entropy();
         let boarded = self
             .client
@@ -757,6 +759,7 @@ impl ArkWallet {
     /// a coin near expiry may still have the pay margin of life.
     pub async fn renew(&self, coins: &[OutPoint]) -> anyhow::Result<Option<Txid>> {
         let _batch_and_payments = self.locks.renewal().await;
+        let _forget = ForgetReadingOnDrop::new(&self.reading);
         let mut rng = <rand08::rngs::StdRng as rand08::SeedableRng>::from_entropy();
         let renewed = self
             .client
@@ -769,23 +772,94 @@ impl ArkWallet {
     }
 }
 
-/// The wallet's secret key, created on first start with owner-only permissions.
+/// Drop guard that clears a `LastReading` even if an in-flight batch is cancelled or timed out.
+pub struct ForgetReadingOnDrop<'a, T: Clone>(&'a LastReading<T>);
+
+impl<'a, T: Clone> ForgetReadingOnDrop<'a, T> {
+    pub fn new(reading: &'a LastReading<T>) -> Self {
+        Self(reading)
+    }
+}
+
+impl<T: Clone> Drop for ForgetReadingOnDrop<'_, T> {
+    fn drop(&mut self) {
+        self.0.forget();
+    }
+}
+
+/// The wallet's secret key, created atomically on first start with owner-only permissions.
+///
+/// Writes to a sibling temporary file, fsyncs it, hard-links it into `path` (refusing to
+/// overwrite a key that already exists), removes the temporary name, and fsyncs the parent
+/// directory so a power loss or `ENOSPC` mid-write can never leave a zero-byte or truncated
+/// `wallet.key` at `path`.
 pub fn load_or_create_key(path: &Path) -> anyhow::Result<Keypair> {
     let secp = Secp256k1::new();
     if path.exists() {
-        let hex_key = std::fs::read_to_string(path)?;
-        let secret = SecretKey::from_slice(&hex::decode(hex_key.trim())?)?;
-        return Ok(Keypair::from_secret_key(&secp, &secret));
+        return read_key_file(path, &secp);
     }
+    let parent = path
+        .parent()
+        .filter(|dir| !dir.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    let file_name = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or("wallet.key");
+    let tmp_path = parent.join(format!(
+        ".{file_name}.{}.{}.tmp",
+        std::process::id(),
+        uuid::Uuid::now_v7()
+    ));
+
     let secret = SecretKey::new(&mut bitcoin::secp256k1::rand::thread_rng());
-    let mut file = std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .open(path)
-        .with_context(|| format!("create {}", path.display()))?;
-    writeln!(file, "{}", hex::encode(secret.secret_bytes()))?;
-    Ok(Keypair::from_secret_key(&secp, &secret))
+    let encoded = format!("{}\n", hex::encode(secret.secret_bytes()));
+
+    let write_result = (|| -> anyhow::Result<()> {
+        let mut file = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&tmp_path)
+            .with_context(|| format!("create temporary key file {}", tmp_path.display()))?;
+        file.write_all(encoded.as_bytes())
+            .with_context(|| format!("write temporary key file {}", tmp_path.display()))?;
+        file.sync_all()
+            .with_context(|| format!("sync temporary key file {}", tmp_path.display()))?;
+        Ok(())
+    })();
+    if let Err(error) = write_result {
+        let _ = std::fs::remove_file(&tmp_path);
+        return Err(error);
+    }
+
+    match std::fs::hard_link(&tmp_path, path) {
+        Ok(()) => {
+            let _ = std::fs::remove_file(&tmp_path);
+            if let Ok(dir) = std::fs::File::open(parent) {
+                let _ = dir.sync_all();
+            }
+            Ok(Keypair::from_secret_key(&secp, &secret))
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+            let _ = std::fs::remove_file(&tmp_path);
+            read_key_file(path, &secp)
+        }
+        Err(error) => {
+            let _ = std::fs::remove_file(&tmp_path);
+            Err(error).with_context(|| format!("publish key file {}", path.display()))
+        }
+    }
+}
+
+fn read_key_file(path: &Path, secp: &Secp256k1<secp256k1::All>) -> anyhow::Result<Keypair> {
+    let hex_key =
+        std::fs::read_to_string(path).with_context(|| format!("read {}", path.display()))?;
+    let bytes = hex::decode(hex_key.trim())
+        .with_context(|| format!("decode hex key in {}", path.display()))?;
+    let secret = SecretKey::from_slice(&bytes)
+        .with_context(|| format!("invalid secret key in {}", path.display()))?;
+    Ok(Keypair::from_secret_key(secp, &secret))
 }
 
 /// The VTXO among an address's `vtxos` that a payment of `amount` created: the output of

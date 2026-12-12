@@ -49,7 +49,7 @@ impl SeenState {
         }
     }
 
-    fn get(&self) -> Option<InvoiceState> {
+    pub fn get(&self) -> Option<InvoiceState> {
         *self.0.lock().unwrap_or_else(|poison| poison.into_inner())
     }
 }

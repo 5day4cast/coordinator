@@ -398,7 +398,7 @@ impl SwapSql {
         )
         .fetch_all(pool)
         .await?;
-        rows.iter().map(|row| self.swap_row(row)).collect()
+        Ok(self.decode_healthy_swaps("unfinished", &rows))
     }
 
     async fn vtxo_lookups_due(&self, pool: &SqlitePool, now: i64) -> anyhow::Result<Vec<Swap>> {
@@ -412,7 +412,27 @@ impl SwapSql {
         .bind(now)
         .fetch_all(pool)
         .await?;
-        rows.iter().map(|row| self.swap_row(row)).collect()
+        Ok(self.decode_healthy_swaps("vtxo_lookups_due", &rows))
+    }
+
+    /// Decode a batch of swap rows, isolating any single corrupted/unreadable row so healthy swaps
+    /// keep advancing instead of stalling the whole worker loop.
+    fn decode_healthy_swaps(&self, query: &str, rows: &[sqlx::sqlite::SqliteRow]) -> Vec<Swap> {
+        let mut swaps = Vec::with_capacity(rows.len());
+        for row in rows {
+            match self.swap_row(row) {
+                Ok(swap) => swaps.push(swap),
+                Err(error) => {
+                    let row_id = row
+                        .try_get::<String, _>("id")
+                        .unwrap_or_else(|_| "<unknown>".to_string());
+                    log::error!(
+                        "skipping corrupted swap row {row_id} in {query} so healthy swaps can proceed: {error:#}"
+                    );
+                }
+            }
+        }
+        swaps
     }
 
     async fn insert_refund(
@@ -501,7 +521,21 @@ impl SwapSql {
         )
         .fetch_all(pool)
         .await?;
-        rows.iter().map(|row| self.refund_row(row)).collect()
+        let mut refunds = Vec::with_capacity(rows.len());
+        for row in &rows {
+            match self.refund_row(row) {
+                Ok(refund) => refunds.push(refund),
+                Err(error) => {
+                    let row_id = row
+                        .try_get::<String, _>("id")
+                        .unwrap_or_else(|_| "<unknown>".to_string());
+                    log::error!(
+                        "skipping corrupted refund row {row_id} in unclaimed_refunds so healthy refunds can proceed: {error:#}"
+                    );
+                }
+            }
+        }
+        Ok(refunds)
     }
 
     async fn apply_sealed_batch(

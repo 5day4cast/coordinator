@@ -4,27 +4,6 @@
 //! This service holds the payment for seconds, pays the escrow from its own Ark wallet, then settles.
 //! It needs no third-party swap provider. See `swap.rs` for the steps and `api.rs` for the routes.
 
-mod api;
-mod coins;
-mod config;
-mod electrum;
-#[cfg(test)]
-mod indexer_accounting_tests;
-mod indexer_backoff;
-mod indexer_budget;
-mod invoices;
-mod lnd;
-mod onchain_wallet;
-mod preimages;
-mod read_retry;
-mod refund;
-mod request_context;
-mod store;
-mod swap;
-mod vtxo_sync;
-mod wallet;
-mod worker;
-
 use std::path::PathBuf;
 use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
@@ -33,12 +12,13 @@ use std::time::Duration;
 use anyhow::Context;
 use clap::Parser;
 
-use crate::config::Config;
-use crate::lnd::Lnd;
-use crate::preimages::PreimageKey;
-use crate::store::Store;
-use crate::swap::Swapper;
-use crate::wallet::ArkWallet;
+use coordinator_ark_swap::config::Config;
+use coordinator_ark_swap::lnd::Lnd;
+use coordinator_ark_swap::preimages::PreimageKey;
+use coordinator_ark_swap::store::Store;
+use coordinator_ark_swap::swap::Swapper;
+use coordinator_ark_swap::wallet::ArkWallet;
+use coordinator_ark_swap::{api, request_context, wallet, worker};
 
 #[derive(Parser)]
 #[command(

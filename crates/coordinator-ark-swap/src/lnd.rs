@@ -14,6 +14,9 @@ const MACAROON_HEADER: &str = "Grpc-Metadata-macaroon";
 /// How long an invoice stream may stay open. It is dropped once its swap leaves
 /// `AwaitingPayment`, well within this; the other calls keep the client's 20 second timeout.
 const STREAM_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(24 * 60 * 60);
+/// Upper bound on a single NDJSON line from LND's invoice stream so a corrupt or hostile stream
+/// without newlines cannot exhaust memory.
+pub const MAX_STREAM_LINE_BYTES: usize = 1024 * 1024;
 
 /// A hold invoice's state in LND.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
@@ -132,6 +135,11 @@ impl Lnd {
             pending.extend_from_slice(&chunk);
             while let Some(end) = pending.iter().position(|byte| *byte == b'\n') {
                 let line: Vec<u8> = pending.drain(..=end).collect();
+                if line.len() > MAX_STREAM_LINE_BYTES {
+                    return Err(anyhow!(
+                        "LND invoice stream line exceeded {MAX_STREAM_LINE_BYTES} bytes"
+                    ));
+                }
                 if line.iter().all(u8::is_ascii_whitespace) {
                     continue;
                 }
@@ -143,6 +151,21 @@ impl Lnd {
                 if let Some(invoice) = update.result {
                     seen.record(invoice.state);
                 }
+            }
+            if pending.len() > MAX_STREAM_LINE_BYTES {
+                return Err(anyhow!(
+                    "LND invoice stream line exceeded {MAX_STREAM_LINE_BYTES} bytes without newline"
+                ));
+            }
+        }
+        if !pending.iter().all(u8::is_ascii_whitespace) {
+            let update: Update =
+                serde_json::from_slice(&pending).context("read truncated invoice stream tail")?;
+            if let Some(error) = update.error {
+                return Err(anyhow!("LND invoice stream error: {error}"));
+            }
+            if let Some(invoice) = update.result {
+                seen.record(invoice.state);
             }
         }
         Ok(())
