@@ -419,7 +419,8 @@ impl RecoveryPublisher {
         let database = self.users.auth_database();
         let mut wallets = sqlx::query_as::<_, (String, String)>(
             "SELECT nostr_pubkey, encrypted_bitcoin_private_key FROM user
-             WHERE created_at >= datetime('now', '-120 seconds') OR updated_at >= datetime('now', '-120 seconds')",
+             WHERE julianday(created_at) >= julianday('now', '-120 seconds')
+                OR julianday(updated_at) >= julianday('now', '-120 seconds')",
         )
         .fetch_all(database.read())
         .await?;

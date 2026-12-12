@@ -130,9 +130,15 @@ pub(crate) fn manual_config(
     if !(1..=50).contains(&stations.len()) {
         return Err("pick between 1 and 50 stations".into());
     }
+    const MAX_CREATE_ENTRY_FEE_SATS: usize = 1_000_000;
     let entry_fee = number(&form.entry_fee, "the entry fee", base.entry_fee)?;
     if entry_fee == 0 {
         return Err("the entry fee must be at least 1 sat".into());
+    }
+    if entry_fee > MAX_CREATE_ENTRY_FEE_SATS {
+        return Err(format!(
+            "the entry fee must be at most {MAX_CREATE_ENTRY_FEE_SATS} sats"
+        ));
     }
     let entry_window = number(
         &form.entry_window_secs,

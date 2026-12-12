@@ -83,7 +83,10 @@ jobs:
       - name: Install SQLite with sqlx features
         if: steps.sqlite-cache.outputs.cache-hit != 'true'
         run: |
-          wget https://www.sqlite.org/2025/sqlite-autoconf-3500400.tar.gz
+          curl --proto '=https' --proto-redir '=https' --tlsv1.2 -fsSL \
+            -o sqlite-autoconf-3500400.tar.gz \
+            https://www.sqlite.org/2025/sqlite-autoconf-3500400.tar.gz
+          printf '%s  %s\n' "a3db587a1b92ee5ddac2f66b3edb41b26f9c867275782d46c3a088977d6a5b18" "sqlite-autoconf-3500400.tar.gz" | sha256sum -c -
           tar xzf sqlite-autoconf-3500400.tar.gz
           cd sqlite-autoconf-3500400
           ./configure --prefix=${{ env.SQLITE_DIR }} \
@@ -145,7 +148,10 @@ jobs:
       - name: Install SQLite with sqlx features
         if: steps.sqlite-cache.outputs.cache-hit != 'true'
         run: |
-          wget https://www.sqlite.org/2025/sqlite-autoconf-3500400.tar.gz
+          curl --proto '=https' --proto-redir '=https' --tlsv1.2 -fsSL \
+            -o sqlite-autoconf-3500400.tar.gz \
+            https://www.sqlite.org/2025/sqlite-autoconf-3500400.tar.gz
+          printf '%s  %s\n' "a3db587a1b92ee5ddac2f66b3edb41b26f9c867275782d46c3a088977d6a5b18" "sqlite-autoconf-3500400.tar.gz" | sha256sum -c -
           tar xzf sqlite-autoconf-3500400.tar.gz
           cd sqlite-autoconf-3500400
           ./configure --prefix=${{ env.SQLITE_DIR }} \
@@ -213,7 +219,10 @@ jobs:
       - name: Install SQLite with sqlx features
         if: steps.sqlite-cache.outputs.cache-hit != 'true'
         run: |
-          wget https://www.sqlite.org/2025/sqlite-autoconf-3500400.tar.gz
+          curl --proto '=https' --proto-redir '=https' --tlsv1.2 -fsSL \
+            -o sqlite-autoconf-3500400.tar.gz \
+            https://www.sqlite.org/2025/sqlite-autoconf-3500400.tar.gz
+          printf '%s  %s\n' "a3db587a1b92ee5ddac2f66b3edb41b26f9c867275782d46c3a088977d6a5b18" "sqlite-autoconf-3500400.tar.gz" | sha256sum -c -
           tar xzf sqlite-autoconf-3500400.tar.gz
           cd sqlite-autoconf-3500400
           ./configure --prefix=${{ env.SQLITE_DIR }} \

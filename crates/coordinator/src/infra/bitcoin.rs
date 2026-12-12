@@ -646,7 +646,14 @@ impl BitcoinClient {
         info!("  Electrum: {}", settings.electrum_url);
 
         if let Some(parent) = Path::new(&settings.seed_path).parent() {
-            fs::create_dir_all(parent)?;
+            let mut builder = fs::DirBuilder::new();
+            builder.recursive(true);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::DirBuilderExt;
+                builder.mode(0o700);
+            }
+            builder.create(parent)?;
         }
         // Creates the key on first start, as before.
         let coordinator_secret = Zeroizing::new(

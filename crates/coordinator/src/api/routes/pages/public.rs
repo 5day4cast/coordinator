@@ -1424,6 +1424,27 @@ pub async fn ticket_status_fragment(
         .await
     {
         Ok(status) => status,
+        Err(error @ (Error::NotFound(_) | Error::BadRequest(_) | Error::InvalidSignature(_))) => {
+            // Terminal ownership/lookup failure (e.g. account switch while polling): stop HTMX
+            // polling cleanly instead of retrying forever.
+            warn!("ticket {ticket_id} status stopped: {error}");
+            let mut response = fragment(
+                ticket_status(
+                    &format!("/competitions/{competition_id}/tickets/{ticket_id}/status"),
+                    TicketProgress::Failed("This payment session is no longer active."),
+                ),
+                Caching::Private,
+            );
+            if let Some(event) = TicketProgress::Failed("This payment session is no longer active.")
+                .event(&ticket_id.to_string())
+                .and_then(|event| HeaderValue::from_str(&event).ok())
+            {
+                response
+                    .headers_mut()
+                    .insert(HeaderName::from_static("hx-trigger"), event);
+            }
+            return response;
+        }
         Err(error) => {
             // Not swapped: the dialog keeps its status line and asks again.
             warn!("ticket {ticket_id} status: {error}");

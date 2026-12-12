@@ -140,21 +140,41 @@ jobs:
           save-if: ${{ needs.prepare-release.outputs.warm == 'true' }}
       - name: Install matching WASM bindings generator
         run: |
+          set -euo pipefail
+          PINNED_BINDGEN_VERSION="0.2.108"
+          PINNED_BINDGEN_SHA256="d15d7e476feec78d0ec9edc27b8f77279ec7a3e6227756e7036e5cd2066800f4"
           BINDGEN_VERSION=$(python3 -c 'import tomllib; print(next(p["version"] for p in tomllib.load(open("Cargo.lock", "rb"))["package"] if p["name"] == "wasm-bindgen"))')
-          # The project's own release build, instead of compiling it here.
-          curl -fsSL "https://github.com/wasm-bindgen/wasm-bindgen/releases/download/$BINDGEN_VERSION/wasm-bindgen-$BINDGEN_VERSION-x86_64-unknown-linux-musl.tar.gz" \
-            | tar -xz -C "$RUNNER_TEMP"
+          if [ "$BINDGEN_VERSION" != "$PINNED_BINDGEN_VERSION" ]; then
+            echo "Cargo.lock wasm-bindgen=$BINDGEN_VERSION != pinned $PINNED_BINDGEN_VERSION; update PINNED_BINDGEN_SHA256 in release.yml" >&2
+            exit 1
+          fi
+          # The project's own release build, verified by pinned SHA-256 before extraction.
+          ARCHIVE="$RUNNER_TEMP/wasm-bindgen-$BINDGEN_VERSION-x86_64-unknown-linux-musl.tar.gz"
+          curl --proto '=https' --proto-redir '=https' --tlsv1.2 -fsSL \
+            -o "$ARCHIVE" \
+            "https://github.com/wasm-bindgen/wasm-bindgen/releases/download/$BINDGEN_VERSION/wasm-bindgen-$BINDGEN_VERSION-x86_64-unknown-linux-musl.tar.gz"
+          printf '%s  %s\n' "$PINNED_BINDGEN_SHA256" "$ARCHIVE" | sha256sum -c -
+          tar -xzf "$ARCHIVE" -C "$RUNNER_TEMP"
+          rm -f "$ARCHIVE"
           echo "$RUNNER_TEMP/wasm-bindgen-$BINDGEN_VERSION-x86_64-unknown-linux-musl" >> "$GITHUB_PATH"
       - name: Install wasm-opt and brotli
         run: |
-          curl -fsSL https://github.com/WebAssembly/binaryen/releases/download/version_125/binaryen-version_125-x86_64-linux.tar.gz \
-            | tar -xz -C "$RUNNER_TEMP"
+          set -euo pipefail
+          PINNED_BINARYEN_SHA256="7c3bc16599c8274a04d34a504fe4be2047884f900e0e2da2f6fb9cd667183be4"
+          ARCHIVE="$RUNNER_TEMP/binaryen-version_125-x86_64-linux.tar.gz"
+          curl --proto '=https' --proto-redir '=https' --tlsv1.2 -fsSL \
+            -o "$ARCHIVE" \
+            "https://github.com/WebAssembly/binaryen/releases/download/version_125/binaryen-version_125-x86_64-linux.tar.gz"
+          printf '%s  %s\n' "$PINNED_BINARYEN_SHA256" "$ARCHIVE" | sha256sum -c -
+          tar -xzf "$ARCHIVE" -C "$RUNNER_TEMP"
+          rm -f "$ARCHIVE"
           echo "$RUNNER_TEMP/binaryen-version_125/bin" >> "$GITHUB_PATH"
           sudo apt-get install -y --no-install-recommends brotli
       - name: Build locked browser module
         run: |
           scripts/build-wasm.sh wasm-pkg
           scripts/build-recover-wasm.sh recover-wasm
+          node crates/coordinator-recover-wasm/tests/verify-wasm.mjs recover-wasm/coordinator_recover_wasm.wasm
           cp recover-wasm/coordinator_recover_wasm.wasm wasm-pkg/
           # Brotli and gzip copies, which the server sends to browsers that
           # accept them instead of the full module.

@@ -1658,6 +1658,10 @@ pub fn admin_app(app_state: Arc<AppState>, access: Arc<AdminAccess>, network: Ne
             get(crate::api::routes::admin_feedback_detail)
                 .post(crate::api::routes::admin_feedback_update),
         )
+        .route(
+            "/feedback/{id}/seen",
+            post(crate::api::routes::admin_feedback_mark_seen),
+        )
         .route("/visitors", get(crate::api::routes::visitors_page_handler))
         .route(
             "/visitors/results",
@@ -1676,7 +1680,7 @@ pub fn admin_app(app_state: Arc<AppState>, access: Arc<AdminAccess>, network: Ne
         )
         .route("/wallet", get(admin_wallet_fragment))
         .route("/wallet/balance", get(admin_wallet_balance_fragment))
-        .route("/wallet/address", get(admin_wallet_address_fragment))
+        .route("/wallet/address", post(admin_wallet_address_fragment))
         .route("/wallet/fees", get(admin_fee_estimates_fragment))
         .route("/wallet/outputs", get(admin_wallet_outputs_fragment))
         .route("/wallet/send", post(admin_send_bitcoin_handler))
@@ -1764,7 +1768,10 @@ pub fn admin_app(app_state: Arc<AppState>, access: Arc<AdminAccess>, network: Ne
     Router::new()
         .merge(operator_routes)
         .merge(sign_in)
-        .merge(static_files(&app_state))
+        // Serve only hashed static CSS/JS assets unauthenticated for `/admin/login` and admin
+        // pages; never mount public `/weatherstar/`, `/ui/`, or satellite routes same-origin
+        // with `/admin/*`.
+        .route("/assets/{file}", get(crate::templates::assets::serve_asset))
         .with_state(app_state)
         .layer(middleware::from_fn(operator_response_headers))
         .layer(compression())
@@ -2016,7 +2023,7 @@ mod startup_tests {
         ("GET", "/admin/competition/map"),
         ("GET", "/admin/wallet"),
         ("GET", "/admin/wallet/balance"),
-        ("GET", "/admin/wallet/address"),
+        ("POST", "/admin/wallet/address"),
         ("GET", "/admin/wallet/fees"),
         ("GET", "/admin/wallet/outputs"),
         ("POST", "/admin/wallet/send"),
@@ -2052,6 +2059,10 @@ mod startup_tests {
         ("GET", "/admin/feedback/unread"),
         ("GET", FEEDBACK_PATH),
         ("POST", FEEDBACK_PATH),
+        (
+            "POST",
+            "/admin/feedback/0190b7a4-0000-7000-8000-000000000000/seen",
+        ),
         ("GET", "/admin/visitors"),
         ("GET", "/admin/visitors/results"),
         ("GET", "/admin/visitors/friction"),
@@ -3979,10 +3990,38 @@ mod startup_tests {
             "{body}"
         );
         let detail = format!("/admin/feedback/{}", row.id);
-        let (status, _, body) = send(&admin, request("GET", &detail, &bearer, "")).await;
+        let (status, headers, body) = send(&admin, request("GET", &detail, &bearer, "")).await;
         assert_eq!(status, StatusCode::OK);
         assert!(body.contains("Hello there\nsecond"), "{body}");
         assert!(body.contains("/admin/visitors?sid=Xq3vT9mPa1Lw0Zb8Yc7Rkd"));
+        // Operator responses carry restrictive CSP and nosniff.
+        assert_eq!(headers["x-content-type-options"], "nosniff");
+        let admin_csp = headers["content-security-policy"].to_str().unwrap();
+        assert!(admin_csp.contains("default-src 'none'"), "{admin_csp}");
+        assert!(admin_csp.contains("script-src 'self'"), "{admin_csp}");
+        assert!(admin_csp.contains("frame-ancestors 'none'"), "{admin_csp}");
+        // GET /weatherstar/ must not be served on the operator listener.
+        let (ws_status, _, _) = send(&admin, request("GET", "/weatherstar/", &[], "")).await;
+        assert_eq!(ws_status, StatusCode::NOT_FOUND);
+        // GET /admin/wallet/address must not allocate addresses on GET.
+        let (addr_status, _, _) =
+            send(&admin, request("GET", "/admin/wallet/address", &bearer, "")).await;
+        assert_eq!(addr_status, StatusCode::METHOD_NOT_ALLOWED);
+        // GET /admin/feedback/{id} must not mutate status; explicit POST .../seen marks it seen.
+        assert_eq!(
+            store.get(row.id).await.unwrap().unwrap().status,
+            crate::domain::feedback::FeedbackStatus::New
+        );
+        let (seen_status, _, _) = send(
+            &admin,
+            request("POST", &format!("{detail}/seen"), &bearer, ""),
+        )
+        .await;
+        assert_eq!(seen_status, StatusCode::NO_CONTENT);
+        assert_eq!(
+            store.get(row.id).await.unwrap().unwrap().status,
+            crate::domain::feedback::FeedbackStatus::Seen
+        );
         let (status, _, body) = send(
             &admin,
             request(

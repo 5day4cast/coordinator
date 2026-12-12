@@ -116,6 +116,9 @@ mime.workspace = true
 openssl.workspace = true
 pem-rfc7468.workspace = true
 
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
 [dev-dependencies]
 coordinator-ark = { workspace = true, features = ["test-utils"] }
 coordinator-recover.workspace = true
