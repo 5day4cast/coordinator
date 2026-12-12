@@ -356,6 +356,14 @@ help:
     @echo "Run 'just --list' to see all available commands"
 
 # =============================================================================
+# Property Testing (proptest)
+# =============================================================================
+
+# Run property-based tests (override case count with `just proptest 1024`)
+proptest cases="256":
+    PROPTEST_CASES={{cases}} cargo test --workspace --test properties
+
+# =============================================================================
 # Fuzz Testing (libFuzzer / cargo-fuzz)
 # =============================================================================
 

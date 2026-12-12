@@ -143,6 +143,7 @@ lazy_static = "1.4"
 
 # Misc
 num_cpus = "1.16.0"
+proptest = "1"
 mime = "0.3.17"
 openssl = "0.10.81"
 pem-rfc7468 = { version = "0.7.0", features = ["alloc"] }
