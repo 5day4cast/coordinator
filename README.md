@@ -2,6 +2,15 @@
 
 DLC-based fantasy weather prediction market coordinator with keymeld signing.
 
+## Fund Recovery
+
+Players can recover settled payouts, refund or unroll Arkade escrows, and CPFP fee-bump stuck transactions **without the coordinator server online**:
+
+- **Recovery page (primary):** [https://5day4cast.com/recovery/](https://5day4cast.com/recovery/)
+- **Independent GitHub Pages mirror:** [https://5day4cast.github.io/coordinator/](https://5day4cast.github.io/coordinator/)
+- **Offline single-file HTML & SHA-256 checksums:** Download `5day4cast-recovery.html` and `5day4cast-recovery.html.sha256` from the [latest GitHub Release](https://github.com/5day4cast/coordinator/releases/latest) and open it directly from disk (`file://`). All three origins serve the exact same reproducibly built file.
+- **Documentation & auditing:** See [Recovery guide](docs/RECOVERY.md) and [Recovery audit & reproducible build verification](docs/RECOVERY_AUDIT.md).
+
 ## Built With
 
 - [dlctix](https://github.com/tee8z/dlctix) - Ticketed DLC transactions, MuSig2 signing and validation (crates.io `dlctix`)

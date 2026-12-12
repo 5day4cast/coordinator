@@ -389,6 +389,9 @@ fn recovery_file_link() -> Markup {
                   download="5day4cast-recovery.html" {
                     "Download 5day4cast-recovery.html"
                 }
+                a class="button is-light" href="/recover" {
+                    "Open recovery page"
+                }
                 a class="button is-light"
                   href=(crate::templates::components::RECOVERY_MIRROR_URL)
                   target="_blank" rel="noopener noreferrer" {
@@ -728,6 +731,7 @@ mod tests {
         assert!(html.contains(r#"id="recoveryBackupNotice""#));
         assert!(html.contains(r#"data-recovery-stale="contract""#));
         assert!(html.contains("contract was signed since your last download"));
+        assert!(html.contains(r#"href="/recover""#));
         assert!(html.contains("/recover/5day4cast-recovery.html"));
         assert!(html.contains(crate::templates::components::RECOVERY_MIRROR_URL));
         assert!(html.contains("Show my recovery key"));
