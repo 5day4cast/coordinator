@@ -1127,3 +1127,91 @@ async fn paid_out_never_holds_where_the_lifecycle_cleanup_or_recovery_sees_money
         }
     }
 }
+
+#[tokio::test]
+async fn retired_paid_out_and_failed_payouts_clear_plaintext_entry_secrets() {
+    let fixture = Fixture::new().await;
+    let active = fixture.competition(3, 1).await;
+    let retired = fixture.competition(3, 1).await;
+
+    let failed_payout_id = fixture
+        .store()
+        .store_payout_info_pending(
+            active.entry,
+            "11".repeat(32),
+            "22".repeat(32),
+            "lnbcrt10u1failed".into(),
+            10_000,
+        )
+        .await
+        .unwrap();
+    assert!(fixture
+        .store()
+        .mark_payout_failed(
+            failed_payout_id,
+            OffsetDateTime::now_utc(),
+            crate::domain::PayoutError::FailedToPayOut("route not found".into()),
+        )
+        .await
+        .unwrap());
+    let active_secrets: (Option<String>, Option<String>) =
+        sqlx::query_as("SELECT ephemeral_privatekey, payout_preimage FROM entries WHERE id = ?")
+            .bind(active.entry.to_string())
+            .fetch_one(fixture.db.read())
+            .await
+            .unwrap();
+    assert_eq!(
+        active_secrets,
+        (None, None),
+        "failed payout must clear plaintext entry secrets"
+    );
+
+    let succeeded_payout_id = fixture
+        .store()
+        .store_payout_info_pending(
+            retired.entry,
+            "33".repeat(32),
+            "44".repeat(32),
+            "lnbcrt10u1paid".into(),
+            10_000,
+        )
+        .await
+        .unwrap();
+    fixture
+        .sql(
+            format!(
+                "UPDATE payouts SET succeed_at = {} WHERE id = ?",
+                fixture.at(-10 * DAY)
+            ),
+            vec![succeeded_payout_id.to_string()],
+        )
+        .await;
+    fixture.completed(&retired, -10 * DAY).await;
+    fixture
+        .sql(
+            format!(
+                "UPDATE entries SET sellback_broadcasted_at = {} WHERE id = ?",
+                fixture.at(-10 * DAY)
+            ),
+            vec![retired.entry.to_string()],
+        )
+        .await;
+
+    fixture
+        .coordinator
+        .retire_signing_state_at(fixture.now)
+        .await
+        .unwrap();
+
+    let retired_secrets: (Option<String>, Option<String>) =
+        sqlx::query_as("SELECT ephemeral_privatekey, payout_preimage FROM entries WHERE id = ?")
+            .bind(retired.entry.to_string())
+            .fetch_one(fixture.db.read())
+            .await
+            .unwrap();
+    assert_eq!(
+        retired_secrets,
+        (None, None),
+        "retire_signing_state_at must clear plaintext winner payout secrets past grace"
+    );
+}

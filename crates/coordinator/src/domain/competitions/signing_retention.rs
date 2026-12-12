@@ -297,6 +297,47 @@ impl CompetitionStore {
         .collect()
     }
 
+    /// Competitions whose entries still hold a plaintext payout key or preimage.
+    pub async fn competitions_with_plaintext_payout_secrets(
+        &self,
+    ) -> Result<Vec<Uuid>, sqlx::Error> {
+        let rows: Vec<String> = sqlx::query_scalar(
+            "SELECT DISTINCT event_id FROM entries
+             WHERE ephemeral_privatekey IS NOT NULL OR payout_preimage IS NOT NULL",
+        )
+        .fetch_all(self.db_connection.read())
+        .await?;
+        rows.into_iter()
+            .map(|id| Uuid::parse_str(&id).map_err(|e| sqlx::Error::Decode(Box::new(e))))
+            .collect()
+    }
+
+    /// Clear plaintext winner payout secrets (`ephemeral_privatekey`, `payout_preimage`) on
+    /// entries of a fully paid-out competition past the retention grace period.
+    pub async fn clear_entry_payout_secrets(
+        &self,
+        competition_id: Uuid,
+    ) -> Result<u64, crate::infra::db::DatabaseWriteError> {
+        let id = competition_id.to_string();
+        self.db_connection
+            .execute_write(move |conn| {
+                Box::pin(async move {
+                    let result = sqlx::query(
+                        "UPDATE entries
+                         SET ephemeral_privatekey = NULL,
+                             payout_preimage = NULL
+                         WHERE event_id = ?
+                           AND (ephemeral_privatekey IS NOT NULL OR payout_preimage IS NOT NULL)",
+                    )
+                    .bind(&id)
+                    .execute(&mut *conn)
+                    .await?;
+                    Ok(result.rows_affected())
+                })
+            })
+            .await
+    }
+
     /// The bytes of the database's free pages: what deletions freed and writes have not
     /// reused yet. SQLite reuses them before it grows the file.
     pub async fn database_free_bytes(&self) -> Result<i64, sqlx::Error> {
@@ -367,6 +408,32 @@ impl Coordinator {
             }
             if budget == 0 {
                 break;
+            }
+        }
+        // Also clear plaintext winner payout secrets from entries of any competition that has
+        // been fully paid out past the retention grace period.
+        let secret_competitions = self
+            .competition_store
+            .competitions_with_plaintext_payout_secrets()
+            .await?;
+        if !secret_competitions.is_empty() {
+            let paid_out = self
+                .competition_store
+                .paid_out_since(&secret_competitions)
+                .await?;
+            for (competition_id, at) in paid_out {
+                if at <= cutoff {
+                    if let Err(error) = self
+                        .competition_store
+                        .clear_entry_payout_secrets(competition_id)
+                        .await
+                    {
+                        warn!(
+                            "Competition {competition_id}: could not clear retired entry payout \
+                             secrets: {error:#}"
+                        );
+                    }
+                }
             }
         }
         Ok(())
