@@ -1962,7 +1962,29 @@ async fn registrations_go_with_their_released_reservations() {
         "reservations still held keep theirs"
     );
 
-    // The first invoice is cancelled, and the invoice watcher releases the reservation.
+    // An active Arkade swap cannot be cleared behind ark-swapd's back, while a reservation
+    // without an active swap is released by `clear_ticket_reservation`.
+    let active_ark = f.store().get_ticket(unpaid[0].id).await.unwrap();
+    assert!(
+        !f.store()
+            .clear_ticket_reservation(&active_ark)
+            .await
+            .unwrap(),
+        "an active Arkade swap must not be released before ark-swapd confirms it ended unpaid"
+    );
+    let unpaid0_id = unpaid[0].id.to_string();
+    f.database
+        .execute_write(move |conn| {
+            Box::pin(async move {
+                sqlx::query("DELETE FROM ticket_ark_escrows WHERE ticket_id = ?")
+                    .bind(unpaid0_id)
+                    .execute(&mut *conn)
+                    .await?;
+                Ok(())
+            })
+        })
+        .await
+        .unwrap();
     let cancelled = f.store().get_ticket(unpaid[0].id).await.unwrap();
     assert!(f
         .store()
@@ -2002,6 +2024,32 @@ async fn a_taken_over_reservation_loses_its_registration() {
                 .bind(ticket_id)
                 .execute(&mut *conn)
                 .await?;
+                Ok(())
+            })
+        })
+        .await
+        .unwrap();
+
+    // While an Arkade swap is still active, stale reservation takeover must be refused.
+    assert!(
+        f.store()
+            .get_and_reserve_ticket(f.competition_id, "someone else")
+            .await
+            .is_err(),
+        "must not take over a ticket with an active Arkade swap"
+    );
+    assert_eq!(f.registrations().await, 1);
+
+    // Once no swap exists (e.g. player abandoned before minting a swap invoice), stale takeover
+    // rotates the hash and drops the old registration.
+    let ticket_id = ticket.id.to_string();
+    f.database
+        .execute_write(move |conn| {
+            Box::pin(async move {
+                sqlx::query("UPDATE ticket_ark_escrows SET swap_id = NULL WHERE ticket_id = ?")
+                    .bind(ticket_id)
+                    .execute(&mut *conn)
+                    .await?;
                 Ok(())
             })
         })
@@ -3232,5 +3280,269 @@ async fn a_refund_in_progress_is_written_off_only_with_force() {
         .await
         .unwrap_err();
     assert!(blank.to_string().contains("reason"), "{blank}");
+    f.database.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn keymeld_ark_pool_persists_commitment_before_forfeits_and_preserves_finalized_batches() {
+    use coordinator_ark::ContractSigner;
+    use dlctix::secp::Scalar;
+    use dlctix::{
+        ContractParameters, EventLockingConditions, MarketMaker, Outcome, Player, TicketedDLC,
+    };
+
+    let f = Fixture::new().await;
+    let session = f.keymeld_session().await;
+    let maker_sk = Scalar::from_slice(&[11u8; 32]).unwrap();
+    let player_sk = Scalar::from_slice(&[12u8; 32]).unwrap();
+    let params = ContractParameters {
+        market_maker: MarketMaker {
+            pubkey: maker_sk.base_point_mul(),
+        },
+        players: vec![Player {
+            pubkey: player_sk.base_point_mul(),
+            ticket_hash: [5u8; 32],
+            payout_hash: [6u8; 32],
+        }],
+        event: EventLockingConditions {
+            locking_points: vec![Scalar::from_slice(&[13u8; 32])
+                .unwrap()
+                .base_point_mul()
+                .into()],
+            expiry: Some(1_800_000_000),
+        },
+        outcome_payouts: std::collections::BTreeMap::from([
+            (
+                Outcome::Attestation(0),
+                std::collections::BTreeMap::from([(0, 100)]),
+            ),
+            (
+                Outcome::Expiry,
+                std::collections::BTreeMap::from([(0, 100)]),
+            ),
+        ]),
+        fee_rate: bitcoin::FeeRate::from_sat_per_vb_u32(1),
+        funding_value: Amount::from_sat(100_000),
+        relative_locktime_block_delta: 72,
+        anchor: None,
+        outcome_bound_splits: false,
+    };
+    let funding_output = params.funding_output().unwrap();
+    let commitment_tx = bitcoin::Transaction {
+        version: bitcoin::transaction::Version::non_standard(3),
+        lock_time: bitcoin::absolute::LockTime::ZERO,
+        input: vec![],
+        output: vec![
+            bitcoin::TxOut {
+                value: Amount::from_sat(1_000),
+                script_pubkey: bitcoin::ScriptBuf::new(),
+            },
+            funding_output,
+        ],
+    };
+    let funding = OutPoint::new(commitment_tx.compute_txid(), 1);
+    let dlc = TicketedDLC::new(params, funding).unwrap();
+    let commitment_psbt = bitcoin::Psbt::from_unsigned_tx(commitment_tx.clone()).unwrap();
+    let local_signer = coordinator_ark::LocalContractSigner::new(maker_sk, [player_sk]);
+    let sigs = local_signer
+        .sign_contract(&dlc, &commitment_psbt)
+        .await
+        .unwrap();
+    let signed_contract = dlc
+        .into_signed_contract(maker_sk.base_point_mul(), sigs)
+        .unwrap();
+
+    // `keep()` must durably write the pending commitment to SQLite BEFORE returning so dropping
+    // the pool after `submit_forfeits` (crash/timeout/stream drop) cannot strand funded coins.
+    {
+        let pool = KeymeldArkPool::new(
+            f.enclaves.clone(),
+            session,
+            vec![],
+            f.store().clone(),
+            f.competition_id,
+        );
+        pool.keep(&signed_contract, &commitment_psbt).await.unwrap();
+    }
+
+    let persisted = f
+        .store()
+        .ark_commitment(f.competition_id)
+        .await
+        .unwrap()
+        .expect("pending commitment must be persisted by KeymeldArkPool::keep");
+    assert_eq!(persisted.batch_id, PENDING_ARK_COMMITMENT_BATCH_ID);
+    assert_eq!(persisted.funding_vout, 1);
+    assert_eq!(
+        persisted.commitment_tx,
+        bitcoin::consensus::encode::serialize_hex(&commitment_tx)
+    );
+
+    // Pre-forfeit failure clears a pending commitment.
+    f.store()
+        .clear_pending_ark_commitment(f.competition_id)
+        .await
+        .unwrap();
+    assert!(f
+        .store()
+        .ark_commitment(f.competition_id)
+        .await
+        .unwrap()
+        .is_none());
+
+    // A finalized commitment is never cleared by `clear_pending_ark_commitment`.
+    f.store()
+        .store_ark_commitment(
+            f.competition_id,
+            ArkCommitment {
+                batch_id: "batch-finalized".into(),
+                commitment_tx: bitcoin::consensus::encode::serialize_hex(&commitment_tx),
+                funding_vout: 1,
+            },
+        )
+        .await
+        .unwrap();
+    f.store()
+        .clear_pending_ark_commitment(f.competition_id)
+        .await
+        .unwrap();
+    assert_eq!(
+        f.store()
+            .ark_commitment(f.competition_id)
+            .await
+            .unwrap()
+            .unwrap()
+            .batch_id,
+        "batch-finalized"
+    );
+    f.database.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn active_and_funded_ark_escrows_survive_takeover_release_and_overwrite_attempts() {
+    let f = Fixture::new().await;
+    let session = f.keymeld_session().await;
+    let ticket = f.registered_unpaid(&session, 27).await;
+
+    // 1. Mark the reservation stale (>10m) and invoice expired, while the Arkade swap is active.
+    let ticket_id = ticket.id.to_string();
+    f.database
+        .execute_write(move |conn| {
+            Box::pin(async move {
+                sqlx::query(
+                    "UPDATE tickets
+                     SET reserved_at = datetime('now', '-15 minutes'),
+                         payment_request = 'lntbs1expired',
+                         invoice_expires_at = datetime('now', '-5 minutes')
+                     WHERE id = ?",
+                )
+                .bind(ticket_id)
+                .execute(&mut *conn)
+                .await?;
+                Ok(())
+            })
+        })
+        .await
+        .unwrap();
+
+    // Neither stale takeover, expired queued reservation rotation, direct release, nor escrow
+    // overwrite may disturb an active swap.
+    assert!(f
+        .store()
+        .get_and_reserve_ticket(f.competition_id, "other-player")
+        .await
+        .is_err());
+    let queued = f
+        .store()
+        .reserve_queued_ticket(
+            f.competition_id,
+            ticket.id,
+            "player",
+            10,
+            10,
+            OffsetDateTime::now_utc() + time::Duration::hours(1),
+        )
+        .await
+        .unwrap();
+    match queued {
+        crate::domain::competitions::queued_store::QueuedReservation::Reserved(reserved) => {
+            assert_eq!(
+                reserved.ticket.hash, ticket.hash,
+                "reserve_queued_ticket must not rotate hash while an Arkade swap is active"
+            );
+            assert!(reserved.superseded_payment_hash.is_none());
+        }
+        _ => panic!("expected QueuedReservation::Reserved"),
+    }
+    let current = f.store().get_ticket(ticket.id).await.unwrap();
+    assert!(!f.store().clear_ticket_reservation(&current).await.unwrap());
+    assert!(f
+        .store()
+        .store_ticket_ark_escrow(
+            ticket.id,
+            "different-hash".into(),
+            "deadbeef".into(),
+            "tark1other".into(),
+        )
+        .await
+        .is_err());
+
+    // 2. Fund the escrow and verify the funded row stays protected even if paid_at were ever laggy.
+    let vtxo = outpoint(27, 0);
+    f.arkade_lists(&ticket.escrow_address, vtxo, PRICE, false);
+    f.swap_reports(&ticket, SwapState::Settled, Some(vtxo), Some(vtxo.txid));
+    f.coordinator.check_ark_swaps().await.unwrap();
+    let funded_escrow = f
+        .store()
+        .ticket_ark_escrow(ticket.id, &ticket.hash)
+        .await
+        .unwrap()
+        .expect("funded escrow must remain present");
+    assert_eq!(
+        funded_escrow.vtxo_outpoint.as_deref(),
+        Some(&vtxo.to_string()[..])
+    );
+    assert!(f
+        .store()
+        .store_ticket_ark_escrow(
+            ticket.id,
+            "attacker-hash".into(),
+            "deadbeef".into(),
+            "tark1attacker".into(),
+        )
+        .await
+        .is_err());
+    assert!(!f
+        .store()
+        .release_unpaid_ark_swap_reservation(&current, ticket.swap_id)
+        .await
+        .unwrap());
+
+    // 3. A second unpaid swap that ark-swapd confirms Expired IS cleanly released and recyclable.
+    let expired_ticket = f.registered_unpaid(&session, 29).await;
+    f.swap_reports(&expired_ticket, SwapState::Expired, None, None);
+    f.coordinator.check_ark_swaps().await.unwrap();
+    assert!(f
+        .store()
+        .ticket_ark_escrow(expired_ticket.id, &expired_ticket.hash)
+        .await
+        .unwrap()
+        .is_none());
+    let recycled = f
+        .store()
+        .get_and_reserve_ticket(f.competition_id, "next-player")
+        .await
+        .unwrap();
+    assert_eq!(recycled.ticket.id, expired_ticket.id);
+    assert_ne!(recycled.ticket.hash, expired_ticket.hash);
+    f.store()
+        .store_ticket_ark_escrow(
+            recycled.ticket.id,
+            recycled.ticket.hash.clone(),
+            "abcd".into(),
+            "tark1recycled".into(),
+        )
+        .await
+        .unwrap();
     f.database.close().await.unwrap();
 }

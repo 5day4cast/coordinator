@@ -1056,7 +1056,7 @@ async fn keymeld_signs_an_arkade_pool_kickoff() {
             amount: Amount::from_sat(20_000),
         })
         .collect();
-    let keymeld_pool = Arc::new(crate::domain::KeymeldArkPool::new(
+    let keymeld_pool = Arc::new(crate::domain::KeymeldArkPool::new_without_store(
         harness.service.clone(),
         harness.session.clone(),
         (0..count)
@@ -1282,7 +1282,7 @@ impl ArkadePool {
                 amount: Amount::from_sat(20_000),
             })
             .collect();
-        let keymeld = Arc::new(crate::domain::KeymeldArkPool::new(
+        let keymeld = Arc::new(crate::domain::KeymeldArkPool::new_without_store(
             harness.service.clone(),
             harness.session.clone(),
             (0..count)
@@ -1642,7 +1642,7 @@ async fn keymeld_kicks_off_a_pool_on_mutinynet() {
         )
         .await
         .unwrap();
-    let keymeld_pool = Arc::new(crate::domain::KeymeldArkPool::new(
+    let keymeld_pool = Arc::new(crate::domain::KeymeldArkPool::new_without_store(
         harness.service.clone(),
         harness.session.clone(),
         (0..run.players)

@@ -448,7 +448,12 @@ impl CompetitionStore {
                                  AND (tickets.invoice_expires_at IS NULL
                                       OR tickets.invoice_expires_at <= datetime('now'))) AS expired,
                                 {LIVE_TICKET} AS live,
-                                EXISTS (SELECT 1 FROM entries WHERE entries.ticket_id = tickets.id) AS used
+                                EXISTS (SELECT 1 FROM entries WHERE entries.ticket_id = tickets.id) AS used,
+                                EXISTS (
+                                    SELECT 1 FROM ticket_ark_escrows e
+                                    WHERE e.ticket_id = tickets.id
+                                      AND (e.swap_id IS NOT NULL OR e.funded_at IS NOT NULL)
+                                ) AS has_active_ark_escrow
                          FROM tickets WHERE tickets.id = ?"
                     )))
                     .bind(&ticket)
@@ -463,9 +468,12 @@ impl CompetitionStore {
                             let event_id: String = row.try_get("event_id")?;
                             let holder: Option<String> = row.try_get("reserved_by")?;
                             let used: bool = row.try_get("used")?;
+                            let has_active_ark_escrow: bool =
+                                row.try_get("has_active_ark_escrow")?;
                             if event_id != competition
                                 || used
                                 || holder.as_ref().is_some_and(|holder| holder != &player)
+                                || (holder.is_none() && has_active_ark_escrow)
                             {
                                 return Ok(WriteDecision::Rollback(QueuedReservation::Taken));
                             }
@@ -510,7 +518,7 @@ impl CompetitionStore {
                                 .execute(&mut *conn)
                                 .await?;
                             }
-                            if holder.is_some() && !paid && expired {
+                            if holder.is_some() && !paid && expired && !has_active_ark_escrow {
                                 // Its invoice can no longer be paid: a fresh preimage and hash, so
                                 // nothing issued for the old one can pay for this ticket.
                                 let old_hash: String = row.try_get("hash")?;

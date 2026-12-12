@@ -182,12 +182,20 @@ pub async fn refund(
         }
         submitted => submitted.map_err(|e| format!("arkd refused the refund: {e}"))?,
     };
+    let returned_ark_b64 = ark_refund::encode_psbt_base64(&submitted.ark_tx);
     let signed_b64: Vec<String> = submitted
         .checkpoints
         .iter()
         .map(ark_refund::encode_psbt_base64)
         .collect();
-    let final_b64 = ark_refund::sign_refund_checkpoints(key, &signed_b64)?;
+    let final_b64 = ark_refund::sign_refund_checkpoints(
+        escrow,
+        key,
+        &signed_ark_b64,
+        &returned_ark_b64,
+        &checkpoints_b64,
+        &signed_b64,
+    )?;
     let checkpoints: Vec<Psbt> = final_b64
         .iter()
         .map(|b64| ark_refund::decode_psbt_base64(b64))

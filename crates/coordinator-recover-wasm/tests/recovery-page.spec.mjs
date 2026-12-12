@@ -206,6 +206,112 @@ function xOnlyPubkeyFromSecret(secretHex) {
   return ecdh.getPublicKey('hex', 'compressed').slice(2);
 }
 
+function readCompactSize(buf, offset) {
+  const first = buf[offset];
+  if (first < 0xfd) return [first, offset + 1];
+  if (first === 0xfd) return [buf.readUInt16LE(offset + 1), offset + 3];
+  if (first === 0xfe) return [buf.readUInt32LE(offset + 1), offset + 5];
+  return [Number(buf.readBigUInt64LE(offset + 1)), offset + 9];
+}
+
+function writeCompactSize(n) {
+  if (n < 0xfd) return Buffer.from([n]);
+  if (n <= 0xffff) {
+    const b = Buffer.alloc(3);
+    b[0] = 0xfd;
+    b.writeUInt16LE(n, 1);
+    return b;
+  }
+  const b = Buffer.alloc(5);
+  b[0] = 0xfe;
+  b.writeUInt32LE(n, 1);
+  return b;
+}
+
+function sha256Buf(...parts) {
+  const h = createHash('sha256');
+  for (const part of parts) h.update(part);
+  return h.digest();
+}
+
+// Add a BIP-340 Tapscript signature (SIGHASH_DEFAULT) for `secretHex` to input 0 of a 1-input PSBT.
+function signSingleInputTapscriptPsbt(psbtB64, secretHex) {
+  const raw = Buffer.from(psbtB64, 'base64');
+  assert.equal(raw.subarray(0, 5).toString('hex'), '70736274ff', 'expected PSBT magic');
+  let off = 5;
+  let unsignedTx = null;
+  while (raw[off] !== 0x00) {
+    const [kLen, kStart] = readCompactSize(raw, off);
+    const key = raw.subarray(kStart, kStart + kLen);
+    const [vLen, vStart] = readCompactSize(raw, kStart + kLen);
+    const val = raw.subarray(vStart, vStart + vLen);
+    if (key.length === 1 && key[0] === 0x00) unsignedTx = val;
+    off = vStart + vLen;
+  }
+  off += 1; // end of global map
+  assert.ok(unsignedTx, 'PSBT missing unsigned tx');
+
+  let witnessUtxo = null;
+  let tapLeafScript = null;
+  let tapLeafVersion = 0xc0;
+  while (raw[off] !== 0x00) {
+    const [kLen, kStart] = readCompactSize(raw, off);
+    const key = raw.subarray(kStart, kStart + kLen);
+    const [vLen, vStart] = readCompactSize(raw, kStart + kLen);
+    const val = raw.subarray(vStart, vStart + vLen);
+    if (key.length === 1 && key[0] === 0x01) witnessUtxo = val;
+    if (key.length > 1 && key[0] === 0x15) {
+      tapLeafScript = val.subarray(0, val.length - 1);
+      tapLeafVersion = val[val.length - 1];
+    }
+    off = vStart + vLen;
+  }
+  const inputEnd = off;
+  assert.ok(witnessUtxo && tapLeafScript, 'PSBT input 0 missing witness_utxo or tap_leaf_script');
+
+  // Parse 1-input legacy unsigned tx: version(4) | vin_cnt(1) | prevout(36) | scriptSig | seq(4) | vout_cnt | outputs | locktime(4)
+  const version = unsignedTx.subarray(0, 4);
+  const [vinCnt, vinOff] = readCompactSize(unsignedTx, 4);
+  assert.equal(vinCnt, 1, 'expected 1-input tx');
+  const prevout = unsignedTx.subarray(vinOff, vinOff + 36);
+  const [sigLen, sigStart] = readCompactSize(unsignedTx, vinOff + 36);
+  const seqOff = sigStart + sigLen;
+  const sequence = unsignedTx.subarray(seqOff, seqOff + 4);
+  const [, voutStart] = readCompactSize(unsignedTx, seqOff + 4);
+  const locktime = unsignedTx.subarray(unsignedTx.length - 4);
+  const outputsBytes = unsignedTx.subarray(voutStart, unsignedTx.length - 4);
+
+  const amount = witnessUtxo.subarray(0, 8);
+  const spkWithLen = witnessUtxo.subarray(8);
+  const leafHash = taggedHash(
+    'TapLeaf',
+    Buffer.from([tapLeafVersion]),
+    writeCompactSize(tapLeafScript.length),
+    tapLeafScript,
+  );
+  const sigMsg = Buffer.concat([
+    Buffer.from([0x00, 0x00]), // epoch=0, hash_type=SIGHASH_DEFAULT
+    version,
+    locktime,
+    sha256Buf(prevout),
+    sha256Buf(amount),
+    sha256Buf(spkWithLen),
+    sha256Buf(sequence),
+    sha256Buf(outputsBytes),
+    Buffer.from([0x02]), // spend_type = ext_flag (1) << 1
+    Buffer.alloc(4), // input_index = 0
+    leafHash,
+    Buffer.from([0x00]), // key_version = 0
+    Buffer.from([0xff, 0xff, 0xff, 0xff]), // codesep_pos = 0xffffffff
+  ]);
+  const sighash = taggedHash('TapSighash', sigMsg);
+  const sigBytes = Buffer.from(bip340Sign(secretHex, sighash), 'hex');
+  const xOnly = Buffer.from(xOnlyPubkeyFromSecret(secretHex), 'hex');
+  const sigKey = Buffer.concat([Buffer.from([0x14]), xOnly, leafHash]);
+  const entry = Buffer.concat([writeCompactSize(sigKey.length), sigKey, writeCompactSize(sigBytes.length), sigBytes]);
+  return Buffer.concat([raw.subarray(0, inputEnd), entry, raw.subarray(inputEnd)]).toString('base64');
+}
+
 const BASE58_ALPHABET = '123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz';
 function base58CheckEncode(payload) {
   const checksum = createHash('sha256').update(createHash('sha256').update(payload).digest()).digest().subarray(0, 4);
@@ -469,6 +575,7 @@ const arkSubmits = [];
 const arkFinalizes = [];
 const feeCoin = makeSignetFeeCoin('77'.repeat(32), 100000);
 let escrowConfirmedOnChain = false;
+const TEST_ARK_SERVER_SK = '1f'.repeat(32);
 const TEST_ARK_SERVER_PK = '02505f234a81fe3af88625ebda259dbaec44c72b181e2f64735f8b8ec8d7cf7377';
 const TEST_SIGNET_SWEEP_ADDR = 'tb1pqqqqp399et2xygdj5xreqhjjvcmzhxw4aywxecjdzew6hylgvsesf3hn0c';
 const TEST_ARK_DEST =
@@ -664,8 +771,10 @@ try {
           contentType: 'application/json',
           body: JSON.stringify({
             arkTxid: 'aa'.repeat(32),
-            finalArkTx: body.signedArkTx,
-            signedCheckpointTxs: body.checkpointTxs,
+            finalArkTx: signSingleInputTapscriptPsbt(body.signedArkTx, TEST_ARK_SERVER_SK),
+            signedCheckpointTxs: body.checkpointTxs.map((cp) =>
+              signSingleInputTapscriptPsbt(cp, TEST_ARK_SERVER_SK),
+            ),
           }),
         });
       }

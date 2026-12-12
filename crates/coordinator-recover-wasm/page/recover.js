@@ -1434,11 +1434,16 @@ function renderArkRefundCardSection(card, wasm, report, escrowTarget, defaultArk
 
           const signedCheckpoints =
             submitted.signedCheckpointTxs || submitted.signed_checkpoint_txs || [];
+          const finalArkTx =
+            submitted.finalArkTx || submitted.final_ark_tx || "";
           const arkTxid = submitted.arkTxid || submitted.ark_txid || prep.ark_txid;
-          resultEl.textContent = "Countersigning checkpoint transaction locally…";
+          resultEl.textContent = "Verifying and countersigning checkpoint transaction locally…";
           const finalized = wasm.call({
             op: "ark_refund_sign_checkpoints",
             entry_id: report.entry_id,
+            expected_ark_tx: prep.signed_ark_tx,
+            final_ark_tx: finalArkTx,
+            expected_checkpoint_txs: prep.checkpoint_txs,
             signed_checkpoint_txs: signedCheckpoints,
           });
           resultEl.textContent = "Finalizing refund with Arkade…";

@@ -673,15 +673,28 @@ impl Session {
         ark_refund::prepare_refund(&escrow, &key, self.network, destination, info, vtxo, now)
     }
 
-    /// Sign the server-countersigned checkpoint PSBTs returned by `POST /v1/tx/submit`.
+    /// Verify and countersign the server-signed checkpoint PSBTs returned by `POST /v1/tx/submit`.
     pub fn sign_ark_refund_checkpoints(
         &self,
         entry_id: Uuid,
+        expected_ark_tx_b64: &str,
+        returned_ark_tx_b64: &str,
+        expected_checkpoints_b64: &[String],
         signed_checkpoints_b64: &[String],
     ) -> std::result::Result<Vec<String>, String> {
         let entry = self.entry(entry_id).map_err(|e| e.to_string())?;
         let key = self.entry_key(entry).map_err(|e| e.to_string())?;
-        ark_refund::sign_refund_checkpoints(&key, signed_checkpoints_b64)
+        let escrow = Escrow::new(entry, &key)
+            .map_err(|e| e.to_string())?
+            .ok_or_else(|| format!("entry {entry_id} has no funded escrow"))?;
+        ark_refund::sign_refund_checkpoints(
+            &escrow,
+            &key,
+            expected_ark_tx_b64,
+            returned_ark_tx_b64,
+            expected_checkpoints_b64,
+            signed_checkpoints_b64,
+        )
     }
 
     /// Start an I/O-free Arkade recovery batch for an expired/swept escrow.

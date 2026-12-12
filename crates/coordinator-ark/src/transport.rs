@@ -145,12 +145,20 @@ pub struct OffchainSubmission {
 /// a second channel to the same server, with the same TLS roots and headers, and makes those
 /// calls with hand-written messages whose field numbers match `ark.v1`'s. Every other call goes
 /// through ark-grpc.
+/// Bounded connect, unary RPC, and HTTP/2 keepalive timeouts so a stalled arkd peer cannot
+/// hang RPCs indefinitely and deadlock global worker leases.
+const CONNECT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15);
+const UNARY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
+const HTTP2_KEEPALIVE_INTERVAL: std::time::Duration = std::time::Duration::from_secs(30);
+const HTTP2_KEEPALIVE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15);
+
 #[derive(Clone)]
 pub struct ArkClient {
     grpc: ark_grpc::Client,
     channel: Channel,
     /// The server's `/v1/info` digest, which arkd may require on every call.
     digest: Arc<RwLock<String>>,
+    unary_timeout: std::time::Duration,
 }
 
 /// Install ring as rustls's process-wide crypto provider, unless the process has already chosen.
@@ -174,6 +182,10 @@ impl ArkClient {
         let tls = ClientTlsConfig::new().with_webpki_roots();
         let channel = Endpoint::from_shared(url.to_string())
             .map_err(invalid)?
+            .connect_timeout(CONNECT_TIMEOUT)
+            .http2_keep_alive_interval(HTTP2_KEEPALIVE_INTERVAL)
+            .keep_alive_timeout(HTTP2_KEEPALIVE_TIMEOUT)
+            .keep_alive_while_idle(true)
             .tls_config(tls)
             .map_err(invalid)?
             .connect_lazy();
@@ -181,7 +193,25 @@ impl ArkClient {
             grpc,
             channel,
             digest: Arc::new(RwLock::new(digest)),
+            unary_timeout: UNARY_TIMEOUT,
         })
+    }
+
+    #[cfg(test)]
+    fn with_unary_timeout(mut self, timeout: std::time::Duration) -> Self {
+        self.unary_timeout = timeout;
+        self
+    }
+
+    async fn timed<T, E, F>(&self, label: &'static str, fut: F) -> Result<T, Error>
+    where
+        F: std::future::Future<Output = Result<T, E>>,
+        Error: From<E>,
+    {
+        match tokio::time::timeout(self.unary_timeout, fut).await {
+            Ok(result) => Ok(result?),
+            Err(_) => Err(Error::Timeout(label)),
+        }
     }
 
     /// The ark-grpc client, for the calls [`ArkTransport`] does not make.
@@ -239,13 +269,28 @@ impl ArkClient {
         Req: prost::Message + Send + Sync + 'static,
         Resp: prost::Message + Default + Send + Sync + 'static,
     {
-        let request = self.request(message);
-        let mut grpc = self.ready().await?;
-        let codec = tonic_prost::ProstCodec::<Req, Resp>::default();
-        let response = grpc
-            .unary(request, PathAndQuery::from_static(path), codec)
-            .await?;
-        Ok(response.into_inner())
+        let mut request = self.request(message);
+        request.set_timeout(self.unary_timeout);
+        let timeout = self.unary_timeout;
+        match tokio::time::timeout(timeout, async {
+            let mut grpc = self.ready().await?;
+            let codec = tonic_prost::ProstCodec::<Req, Resp>::default();
+            let response = grpc
+                .unary(request, PathAndQuery::from_static(path), codec)
+                .await?;
+            Ok(response.into_inner())
+        })
+        .await
+        {
+            Ok(Ok(response)) => Ok(response),
+            Ok(Err(status)) if is_client_timeout(&status) => Err(tonic::Status::deadline_exceeded(
+                format!("arkd RPC {path} timed out"),
+            )),
+            Ok(Err(status)) => Err(status),
+            Err(_) => Err(tonic::Status::deadline_exceeded(format!(
+                "arkd RPC {path} timed out"
+            ))),
+        }
     }
 
     /// Make a hand-written unary call at `path`.
@@ -265,7 +310,9 @@ impl ArkClient {
     }
 
     async fn refresh_digest(&self) -> Result<(), Error> {
-        let info = self.grpc.get_info().await?;
+        let info = self
+            .timed("reading arkd info", self.grpc.get_info())
+            .await?;
         self.set_digest(info.digest);
         Ok(())
     }
@@ -275,18 +322,32 @@ impl ArkClient {
         message: GetSubscriptionRequest,
     ) -> Result<tonic::Streaming<GetSubscriptionResponse>, tonic::Status> {
         let request = self.request(message);
-        let mut grpc = self.ready().await?;
-        let codec =
-            tonic_prost::ProstCodec::<GetSubscriptionRequest, GetSubscriptionResponse>::default();
-        let response = grpc
-            .server_streaming(
-                request,
-                PathAndQuery::from_static("/ark.v1.IndexerService/GetSubscription"),
-                codec,
-            )
-            .await?;
-        Ok(response.into_inner())
+        let timeout = self.unary_timeout;
+        tokio::time::timeout(timeout, async {
+            let mut grpc = self.ready().await?;
+            let codec =
+                tonic_prost::ProstCodec::<GetSubscriptionRequest, GetSubscriptionResponse>::default(
+                );
+            let response = grpc
+                .server_streaming(
+                    request,
+                    PathAndQuery::from_static("/ark.v1.IndexerService/GetSubscription"),
+                    codec,
+                )
+                .await?;
+            Ok(response.into_inner())
+        })
+        .await
+        .map_err(|_| tonic::Status::deadline_exceeded("opening arkd subscription timed out"))?
     }
+}
+
+/// Whether tonic converted a client-side request timeout into `Code::Cancelled("Timeout expired")`.
+fn is_client_timeout(status: &tonic::Status) -> bool {
+    status.code() == tonic::Code::Cancelled
+        && (status.message().eq_ignore_ascii_case("Timeout expired")
+            || std::error::Error::source(status)
+                .is_some_and(|src| format!("{src:?}").contains("TimeoutExpired")))
 }
 
 /// Whether arkd refused a call for a stale `/v1/info` digest.
@@ -472,7 +533,8 @@ impl TryFrom<IndexerVtxo> for VirtualTxOutPoint {
 #[async_trait]
 impl ArkTransport for ArkClient {
     async fn register_intent(&self, intent: Intent) -> Result<String, Error> {
-        Ok(self.grpc.register_intent(intent).await?)
+        self.timed("registering arkd intent", self.grpc.register_intent(intent))
+            .await
     }
 
     async fn delete_intent(&self, proof: Intent) -> Result<(), Error> {
@@ -489,16 +551,29 @@ impl ArkTransport for ArkClient {
     }
 
     async fn confirm_registration(&self, intent_id: String) -> Result<(), Error> {
-        Ok(self.grpc.confirm_registration(intent_id).await?)
+        self.timed(
+            "confirming arkd registration",
+            self.grpc.confirm_registration(intent_id),
+        )
+        .await
     }
 
     async fn event_stream(&self, topics: Vec<String>) -> Result<EventStream<'_>, Error> {
-        let stream = self.grpc.get_event_stream(topics).await?;
+        let stream = self
+            .timed(
+                "opening arkd event stream",
+                self.grpc.get_event_stream(topics),
+            )
+            .await?;
         Ok(stream.map(|event| event.map_err(Error::from)).boxed())
     }
 
     async fn submit_forfeits(&self, forfeits: Vec<Psbt>) -> Result<(), Error> {
-        Ok(self.grpc.submit_signed_forfeit_txs(forfeits, None).await?)
+        self.timed(
+            "submitting arkd forfeits",
+            self.grpc.submit_signed_forfeit_txs(forfeits, None),
+        )
+        .await
     }
 
     async fn submit_tree_nonces(
@@ -507,10 +582,11 @@ impl ArkTransport for ArkClient {
         cosigner: PublicKey,
         nonces: NoncePks,
     ) -> Result<(), Error> {
-        Ok(self
-            .grpc
-            .submit_tree_nonces(batch_id, cosigner, nonces)
-            .await?)
+        self.timed(
+            "submitting arkd tree nonces",
+            self.grpc.submit_tree_nonces(batch_id, cosigner, nonces),
+        )
+        .await
     }
 
     async fn submit_tree_signatures(
@@ -519,10 +595,12 @@ impl ArkTransport for ArkClient {
         cosigner: PublicKey,
         signatures: PartialSigTree,
     ) -> Result<(), Error> {
-        Ok(self
-            .grpc
-            .submit_tree_signatures(batch_id, cosigner, signatures)
-            .await?)
+        self.timed(
+            "submitting arkd tree signatures",
+            self.grpc
+                .submit_tree_signatures(batch_id, cosigner, signatures),
+        )
+        .await
     }
 
     async fn submit_offchain(
@@ -531,8 +609,11 @@ impl ArkTransport for ArkClient {
         checkpoints: Vec<Psbt>,
     ) -> Result<OffchainSubmission, Error> {
         let response = self
-            .grpc
-            .submit_offchain_transaction_request(ark_tx, checkpoints)
+            .timed(
+                "submitting arkd offchain transaction",
+                self.grpc
+                    .submit_offchain_transaction_request(ark_tx, checkpoints),
+            )
             .await?;
         Ok(OffchainSubmission {
             ark_tx: response.signed_ark_tx,
@@ -541,9 +622,12 @@ impl ArkTransport for ArkClient {
     }
 
     async fn finalize_offchain(&self, ark_txid: Txid, checkpoints: Vec<Psbt>) -> Result<(), Error> {
-        self.grpc
-            .finalize_offchain_transaction(ark_txid, checkpoints)
-            .await?;
+        self.timed(
+            "finalizing arkd offchain transaction",
+            self.grpc
+                .finalize_offchain_transaction(ark_txid, checkpoints),
+        )
+        .await?;
         Ok(())
     }
 
@@ -554,8 +638,11 @@ impl ArkTransport for ArkClient {
             .collect::<Result<Vec<_>, _>>()
             .map_err(|error| Error::ServerInfo(format!("invalid Ark address: {error}")))?;
         Ok(self
-            .grpc
-            .list_vtxos(GetVtxosRequest::new_for_addresses(addresses.into_iter()))
+            .timed(
+                "listing arkd VTXOs",
+                self.grpc
+                    .list_vtxos(GetVtxosRequest::new_for_addresses(addresses.into_iter())),
+            )
             .await?
             .vtxos)
     }
@@ -757,5 +844,41 @@ mod tests {
         assert_eq!(vtxo.script, ScriptBuf::from_hex(&script).unwrap());
         assert!(vtxo.is_preconfirmed && vtxo.is_spent && !vtxo.is_swept);
         assert_eq!(vtxo.ark_txid, Some(txid.parse().unwrap()));
+    }
+
+    #[tokio::test]
+    async fn unary_rpc_times_out_against_stalled_peer() {
+        use tokio::io::AsyncReadExt;
+        use tokio::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            if let Ok((mut sock, _)) = listener.accept().await {
+                let mut buf = [0u8; 1024];
+                while matches!(sock.read(&mut buf).await, Ok(n) if n > 0) {}
+            }
+        });
+
+        let url = format!("http://{addr}");
+        let client = ArkClient::new(ark_grpc::Client::new(url.clone()), &url, "d".into())
+            .unwrap()
+            .with_unary_timeout(std::time::Duration::from_millis(200));
+
+        let err = tokio::time::timeout(
+            std::time::Duration::from_secs(3),
+            client.unary::<DeleteIntentRequest, DeleteIntentResponse>(
+                DeleteIntentRequest { intent: None },
+                "/ark.v1.ArkService/DeleteIntent",
+            ),
+        )
+        .await
+        .expect("ArkClient unary timeout must fire before outer test deadline")
+        .expect_err("stalled peer must fail with deadline exceeded");
+        server.abort();
+        assert!(
+            matches!(err, Error::Status(ref s) if s.code() == tonic::Code::DeadlineExceeded),
+            "expected DeadlineExceeded, got {err:?}"
+        );
     }
 }

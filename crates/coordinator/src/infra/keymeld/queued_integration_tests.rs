@@ -590,7 +590,7 @@ async fn queued_pool_signs(format: CheckpointFormat) {
 
     // The contract is signed at the outpoint the batch's commitment transaction pays, as the
     // Arkade kickoff hook signs it, and every signature verifies.
-    let pool = crate::domain::KeymeldArkPool::new(
+    let pool = crate::domain::KeymeldArkPool::new_without_store(
         service.clone(),
         session.clone(),
         members
