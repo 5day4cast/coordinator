@@ -175,3 +175,91 @@ test("the wallet loads when someone asks to log in, not when the page opens the 
   onClick({ target: { closest: () => opener }, preventDefault() {} });
   assert.equal(loads, 2, "a Log in click does");
 });
+
+test("cancelling forgot password or failing login frees and replaces session.nostrClient", async () => {
+  let freed = 0;
+  let constructed = 0;
+  class FakeNostrClient {
+    constructor() {
+      constructed += 1;
+      this.signerLoaded = false;
+    }
+    unlockWithLogin() {
+      this.signerLoaded = true;
+    }
+    initialize() {
+      this.signerLoaded = true;
+    }
+    free() {
+      freed += 1;
+      this.signerLoaded = false;
+    }
+    isSignerReady() {
+      return this.signerLoaded;
+    }
+  }
+  const initialClient = new FakeNostrClient();
+  initialClient.initialize();
+  const session = {
+    dlcWallet: null,
+    nostrClient: initialClient,
+    wasm: {
+      NostrClientWrapper: FakeNostrClient,
+      DlcWallet: {
+        load: async () => {
+          throw new Error("corrupt backup");
+        },
+      },
+    },
+  };
+  const { AuthManager, resetForgotPasswordModal } = loadBundle(
+    ["shared/authorized_client.js", "components/modals/modals.js"],
+    {
+      window: {},
+      session,
+      console,
+      document: {
+        querySelector: () => null,
+        getElementById: (id) =>
+          id === "loginUsername"
+            ? { value: "alice" }
+            : id === "loginPassword"
+              ? { value: "secret" }
+              : null,
+      },
+      deriveLoginCredentials: async () => ({
+        authKey: "k",
+        free: () => {},
+      }),
+      fetch: async () => ({
+        ok: true,
+        status: 200,
+        json: async () => ({
+          encrypted_nsec: "enc",
+          encrypted_bitcoin_private_key: "btc",
+          network: "signet",
+        }),
+      }),
+    },
+    ["AuthManager", "resetForgotPasswordModal"],
+  );
+
+  const manager = new AuthManager("https://coordinator.example", "signet");
+  manager.walletReady = async () => true;
+  manager.forgotChallenge = "c";
+  manager.forgotUsername = "alice";
+  manager.forgotSignedChallenge = "sig";
+
+  resetForgotPasswordModal();
+  assert.equal(freed, 1, "abandoning forgot password must free loaded signer");
+  assert.equal(session.nostrClient.isSignerReady(), false);
+  assert.equal(manager.forgotChallenge, null);
+  assert.equal(manager.forgotUsername, null);
+  assert.equal(manager.forgotSignedChallenge, null);
+
+  await manager.handleUsernameLogin();
+  assert.equal(freed, 2, "failed login after unlockWithLogin must free loaded signer");
+  assert.equal(session.nostrClient.isSignerReady(), false);
+  assert.equal(manager.authorizedClient, null);
+  assert.equal(constructed, 3);
+});

@@ -164,6 +164,34 @@ pub async fn run(args: SyncSatelliteArgs) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// Strict allowlist for versioned satellite loop object paths: `v/<slug>/<hex>.mp4`.
+/// Rejects leading slashes, traversal segments, `manifest.json`, and arbitrary prefixes/keys.
+pub fn is_valid_versioned_loop_path(path: &str) -> bool {
+    let mut parts = path.split('/');
+    let (Some("v"), Some(slug), Some(file), None) =
+        (parts.next(), parts.next(), parts.next(), parts.next())
+    else {
+        return false;
+    };
+    if slug.is_empty()
+        || slug.len() > 64
+        || slug.starts_with('-')
+        || slug.ends_with('-')
+        || !slug
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+    {
+        return false;
+    }
+    let Some(hex_stem) = file.strip_suffix(".mp4") else {
+        return false;
+    };
+    (16..=64).contains(&hex_stem.len())
+        && hex_stem
+            .bytes()
+            .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
 pub async fn sync_sources(
     s3: &S3Client,
     noaa_http: &reqwest::Client,
@@ -188,6 +216,31 @@ pub async fn sync_sources(
         },
         None => SatelliteManifestData::default(),
     };
+    let mut manifest_sanitized = false;
+    manifest.loops.retain(|key, entry| {
+        if is_valid_versioned_loop_path(&entry.path) {
+            true
+        } else {
+            warn!(
+                "dropping invalid loop path {:?} for key {:?} from manifest.json",
+                entry.path, key
+            );
+            manifest_sanitized = true;
+            false
+        }
+    });
+    manifest.retired.retain(|item| {
+        if is_valid_versioned_loop_path(&item.path) {
+            true
+        } else {
+            warn!(
+                "dropping invalid retired path {:?} from manifest.json without deleting",
+                item.path
+            );
+            manifest_sanitized = true;
+            false
+        }
+    });
 
     let now_rfc3339 = now.format(&Rfc3339)?;
 
@@ -239,6 +292,7 @@ pub async fn sync_sources(
                 report.updated += 1;
                 if let Some(old_path) = replaced {
                     if old_path != path
+                        && is_valid_versioned_loop_path(&old_path)
                         && !manifest.retired.iter().any(|item| item.path == old_path)
                     {
                         manifest.retired.push(RetiredObject {
@@ -263,7 +317,20 @@ pub async fn sync_sources(
         }
     }
 
+    ensure!(
+        !manifest.loops.is_empty(),
+        "satellite sync produced no usable loops ({} failed)",
+        report.failed
+    );
+    ensure!(
+        report.total == 0 || report.failed < report.total,
+        "all {} NOAA satellite fetches failed",
+        report.total
+    );
+
     // Prune retired objects past their retention window that are no longer referenced.
+    // Runs only after fetch-success guards pass, restricts deletions to validated
+    // `v/<slug>/<hex>.mp4` paths, and fails closed on unparseable `retired_at` timestamps.
     let live_paths: HashSet<String> = manifest
         .loops
         .values()
@@ -271,15 +338,30 @@ pub async fn sync_sources(
         .collect();
     let mut remaining_retired = Vec::with_capacity(manifest.retired.len());
     for item in manifest.retired.drain(..) {
+        if !is_valid_versioned_loop_path(&item.path) {
+            warn!(
+                "refusing to delete invalid retired satellite path {:?}",
+                item.path
+            );
+            manifest_sanitized = true;
+            continue;
+        }
         if live_paths.contains(&item.path) {
             continue;
         }
-        let expired = OffsetDateTime::parse(&item.retired_at, &Rfc3339)
-            .map(|retired_at| {
+        let expired = match OffsetDateTime::parse(&item.retired_at, &Rfc3339) {
+            Ok(retired_at) => {
                 let age = now - retired_at;
                 age >= time::Duration::try_from(retain).unwrap_or(time::Duration::MAX)
-            })
-            .unwrap_or(true);
+            }
+            Err(err) => {
+                warn!(
+                    "skipping deletion of retired satellite object {:?}: unparseable retired_at {:?} ({err})",
+                    item.path, item.retired_at
+                );
+                false
+            }
+        };
         if expired {
             match s3.delete_object(&item.path).await {
                 Ok(()) => report.pruned += 1,
@@ -297,19 +379,11 @@ pub async fn sync_sources(
     }
     manifest.retired = remaining_retired;
 
-    ensure!(
-        !manifest.loops.is_empty(),
-        "satellite sync produced no usable loops ({} failed)",
-        report.failed
-    );
-    ensure!(
-        report.total == 0 || report.failed < report.total,
-        "all {} NOAA satellite fetches failed",
-        report.total
-    );
-
-    let needs_manifest =
-        !manifest_existed || report.updated > 0 || etag_changed || report.pruned > 0;
+    let needs_manifest = !manifest_existed
+        || manifest_sanitized
+        || report.updated > 0
+        || etag_changed
+        || report.pruned > 0;
     if needs_manifest {
         manifest.updated_at = Some(now_rfc3339);
         let payload = serde_json::to_vec(&manifest).context("serializing manifest.json")?;
@@ -700,5 +774,26 @@ mod tests {
         assert_eq!(r4.pruned, 1);
         assert!(r4.manifest_written);
         assert_eq!(s3.get_object(&conus_v1_path).await.unwrap(), None);
+    }
+
+    #[test]
+    fn versioned_loop_path_rejects_traversal_and_non_loop_keys() {
+        assert!(is_valid_versioned_loop_path("v/conus/2f74b3b9325c29d5.mp4"));
+        assert!(is_valid_versioned_loop_path(
+            "v/ne-geocolor/0123456789abcdef0123456789abcdef.mp4"
+        ));
+        for bad in [
+            "",
+            "manifest.json",
+            "/v/conus/2f74b3b9325c29d5.mp4",
+            "v/conus/../2f74b3b9325c29d5.mp4",
+            "../other/secret",
+            "v/conus/short.mp4",
+            "v/CONUS/2f74b3b9325c29d5.mp4",
+            "v/conus/2f74b3b9325c29d5.json",
+            "v/conus/2f74b3b9325c29d5.mp4/extra",
+        ] {
+            assert!(!is_valid_versioned_loop_path(bad), "should reject {bad:?}");
+        }
     }
 }

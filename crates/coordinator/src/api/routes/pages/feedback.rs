@@ -108,8 +108,9 @@ pub async fn feedback_challenge(State(state): State<Arc<AppState>>) -> Response 
         return StatusCode::NOT_FOUND.into_response();
     }
     let pow = &feedback.pow;
-    let mut response =
-        Json(pow.issue(pow.difficulty(0), unix(OffsetDateTime::now_utc()))).into_response();
+    let now = unix(OffsetDateTime::now_utc());
+    let difficulty = pow.difficulty(feedback.limits.recent_site_count(now));
+    let mut response = Json(pow.issue(difficulty, now)).into_response();
     response
         .headers_mut()
         .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
@@ -187,6 +188,7 @@ async fn accept(state: &AppState, headers: &HeaderMap, form: &FeedbackForm) -> R
     let message = clean_text(&full, MAX_MESSAGE_CHARS, true).ok_or(Refusal::Empty)?;
     let contact = clean_text(&form.contact, MAX_CONTACT_CHARS, false);
 
+    let now_unix = unix(now);
     let with_work = !form.pow_challenge.is_empty() || !form.pow_nonce.is_empty();
     if with_work {
         let proof = PowProof {
@@ -194,7 +196,8 @@ async fn accept(state: &AppState, headers: &HeaderMap, form: &FeedbackForm) -> R
             pow_nonce: Some(form.pow_nonce.clone()),
         };
         let pow = &feedback.pow;
-        pow.verify(&proof, pow.difficulty(0), unix(now))
+        let required = pow.difficulty(feedback.limits.recent_site_count(now_unix));
+        pow.verify(&proof, required, now_unix)
             .map_err(|rejection| {
                 info!("Feedback proof of work refused: {}", rejection.label());
                 Refusal::StaleProof
@@ -202,7 +205,7 @@ async fn accept(state: &AppState, headers: &HeaderMap, form: &FeedbackForm) -> R
     }
     feedback
         .limits
-        .admit(sid.as_deref(), ip, with_work, unix(now))
+        .check_client(sid.as_deref(), ip, with_work, now_unix)
         .map_err(|limited| {
             info!("Feedback refused by the {limited} limit");
             Refusal::Busy
@@ -216,6 +219,10 @@ async fn accept(state: &AppState, headers: &HeaderMap, form: &FeedbackForm) -> R
         .await
     {
         Ok(true) => {
+            // Count against this client's own session/IP quota, never the global site budget.
+            let _ = feedback
+                .limits
+                .admit_client_only(sid.as_deref(), ip, with_work, now_unix);
             info!("Feedback dropped: a repeat of a recent message");
             return Ok(());
         }
@@ -225,6 +232,13 @@ async fn accept(state: &AppState, headers: &HeaderMap, form: &FeedbackForm) -> R
             return Err(Refusal::Unavailable);
         }
     }
+    feedback
+        .limits
+        .admit(sid.as_deref(), ip, with_work, now_unix)
+        .map_err(|limited| {
+            info!("Feedback refused by the {limited} limit");
+            Refusal::Busy
+        })?;
 
     let page = headers
         .get("HX-Current-URL")

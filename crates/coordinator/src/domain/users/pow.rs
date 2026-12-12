@@ -143,6 +143,25 @@ impl SignupPow {
         Self::fixed_with_secret(bits, secret)
     }
 
+    /// An enabled instance whose difficulty starts at `base_bits` and increases by one bit for
+    /// every `step` recent submissions up to `max_bits`, outside the sign-up metrics.
+    pub fn adaptive(base_bits: u8, max_bits: u8, step: u64) -> Self {
+        let mut secret = [0u8; 32];
+        rand::rng().fill(&mut secret);
+        Self {
+            settings: PowSettings {
+                enabled: true,
+                base_bits,
+                max_bits: max_bits.max(base_bits),
+                step_signups: step.max(1),
+            },
+            secret,
+            spent: Mutex::new(Spent::default()),
+            signups: Mutex::new(None),
+            signup_metrics: false,
+        }
+    }
+
     fn fixed_with_secret(bits: u8, secret: [u8; 32]) -> Self {
         Self {
             settings: PowSettings {
