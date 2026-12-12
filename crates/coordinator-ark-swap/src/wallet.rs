@@ -541,17 +541,25 @@ impl ArkWallet {
             .map_err(|error| anyhow::anyhow!("sign the claim: {error}"))?;
         let ark_txid = ark_tx.unsigned_tx.compute_txid();
 
+        let expected_ark = ark_tx.clone();
+        let expected_checkpoint = checkpoint_txs
+            .first()
+            .context("the claim produced no checkpoint transaction")?
+            .clone();
+
         let _one_at_a_time = self.locks.payment().await;
         let submitted = self
             .server
             .client()
             .submit_offchain(ark_tx, checkpoint_txs)
             .await?;
-        let mut checkpoint = submitted
-            .checkpoints
-            .first()
-            .context("the server returned no checkpoint for the claim")?
-            .clone();
+        let mut checkpoint = verify_submitted_claim_checkpoint(
+            self.server.rules().signer,
+            &expected_ark,
+            &expected_checkpoint,
+            &submitted.ark_tx,
+            &submitted.checkpoints,
+        )?;
         sign_checkpoint_transaction(sign, &mut checkpoint)
             .map_err(|error| anyhow::anyhow!("sign the claim's checkpoint: {error}"))?;
         self.server
@@ -809,6 +817,105 @@ fn boarding_sat(outputs: &[ExplorerUtxo]) -> u64 {
         .filter(|output| output.confirmations > 0 && !output.is_spent)
         .map(|output| output.amount.to_sat())
         .sum()
+}
+
+/// Verify that a server-returned PSBT matches `expected` on transaction structure, witness UTXO,
+/// and tapscript leaf, and carries a valid BIP-340 Schnorr signature from `server_pk`. Returns
+/// the verified `(leaf_hash, signature)` pair so callers can copy only the server signature onto
+/// their locally constructed PSBT before countersigning.
+fn verify_server_tapscript_signature(
+    server_pk: bitcoin::XOnlyPublicKey,
+    expected: &bitcoin::Psbt,
+    returned: &bitcoin::Psbt,
+    label: &str,
+) -> anyhow::Result<(bitcoin::taproot::TapLeafHash, bitcoin::taproot::Signature)> {
+    use bitcoin::hashes::Hash;
+    use bitcoin::sighash::{Prevouts, SighashCache, TapSighashType};
+
+    anyhow::ensure!(
+        returned.unsigned_tx == expected.unsigned_tx,
+        "arkd returned a modified {label} transaction"
+    );
+    anyhow::ensure!(
+        returned.inputs.len() == 1 && expected.inputs.len() == 1,
+        "unexpected input count in {label} PSBT"
+    );
+    let exp_in = &expected.inputs[0];
+    let ret_in = &returned.inputs[0];
+    anyhow::ensure!(
+        ret_in.witness_utxo == exp_in.witness_utxo,
+        "arkd modified witness_utxo in {label} PSBT"
+    );
+    anyhow::ensure!(
+        ret_in.tap_scripts == exp_in.tap_scripts,
+        "arkd modified tap_scripts in {label} PSBT"
+    );
+    let prevout = exp_in
+        .witness_utxo
+        .as_ref()
+        .with_context(|| format!("expected {label} PSBT missing witness_utxo"))?;
+    let mut leaves = exp_in.tap_scripts.values();
+    let (Some((leaf_script, leaf_version)), None) = (leaves.next(), leaves.next()) else {
+        anyhow::bail!("expected {label} PSBT must carry exactly one tapscript leaf");
+    };
+    let leaf_hash = bitcoin::taproot::TapLeafHash::from_script(leaf_script, *leaf_version);
+    let sig = ret_in
+        .tap_script_sigs
+        .get(&(server_pk, leaf_hash))
+        .copied()
+        .with_context(|| format!("arkd did not sign the {label} transaction"))?;
+    anyhow::ensure!(
+        sig.sighash_type == TapSighashType::Default,
+        "arkd signed {label} with unexpected sighash type {:?}",
+        sig.sighash_type
+    );
+    let mut cache = SighashCache::new(&expected.unsigned_tx);
+    let sighash = cache
+        .taproot_script_spend_signature_hash(
+            0,
+            &Prevouts::All(std::slice::from_ref(prevout)),
+            leaf_hash,
+            TapSighashType::Default,
+        )
+        .map_err(|error| anyhow::anyhow!("compute {label} sighash: {error}"))?;
+    Secp256k1::verification_only()
+        .verify_schnorr(
+            &sig.signature,
+            &secp256k1::Message::from_digest(*sighash.as_byte_array()),
+            &server_pk,
+        )
+        .map_err(|error| anyhow::anyhow!("invalid arkd signature on {label}: {error}"))?;
+    Ok((leaf_hash, sig))
+}
+
+/// Validate the server's `SubmitTx` response for a single-input refund swap claim before signing
+/// the checkpoint with the hot wallet key.
+fn verify_submitted_claim_checkpoint(
+    server_pk: bitcoin::XOnlyPublicKey,
+    expected_ark: &bitcoin::Psbt,
+    expected_checkpoint: &bitcoin::Psbt,
+    returned_ark: &bitcoin::Psbt,
+    returned_checkpoints: &[bitcoin::Psbt],
+) -> anyhow::Result<bitcoin::Psbt> {
+    anyhow::ensure!(
+        returned_checkpoints.len() == 1,
+        "arkd returned {} checkpoints for a 1-input claim",
+        returned_checkpoints.len()
+    );
+    let _ = verify_server_tapscript_signature(server_pk, expected_ark, returned_ark, "claim ark")?;
+    let (leaf_hash, server_sig) = verify_server_tapscript_signature(
+        server_pk,
+        expected_checkpoint,
+        &returned_checkpoints[0],
+        "claim checkpoint",
+    )?;
+    // Copy only the verified server signature onto our locally constructed checkpoint PSBT so no
+    // unverified server-supplied PSBT fields can reach the hot wallet signer.
+    let mut verified_checkpoint = expected_checkpoint.clone();
+    verified_checkpoint.inputs[0]
+        .tap_script_sigs
+        .insert((server_pk, leaf_hash), server_sig);
+    Ok(verified_checkpoint)
 }
 
 #[cfg(test)]
@@ -1148,5 +1255,188 @@ mod tests {
             Some(listed[2].outpoint)
         );
         assert_eq!(payment_among(&listed[..2], amount, 900, None), None);
+    }
+
+    #[test]
+    fn claim_checkpoint_verification_requires_matching_server_signed_psbts() {
+        use bitcoin::hashes::Hash;
+        use bitcoin::sighash::{Prevouts, SighashCache, TapSighashType};
+        use coordinator_ark_escrow::{RelativeTimelock, SwapTerms};
+
+        let secp = Secp256k1::new();
+        let kp = |b: u8| Keypair::from_seckey_slice(&secp, &[b; 32]).unwrap();
+        let player_kp = kp(1);
+        let swapper_kp = kp(2);
+        let server_kp = kp(3);
+        let server_pk = server_kp.x_only_public_key().0;
+
+        let deadline = bitcoin::absolute::LockTime::from_time(1_800_000_000).unwrap();
+        let exit_delay = RelativeTimelock::Seconds(512 * 10);
+        let preimage = [9u8; 32];
+        let payment_hash = bitcoin::hashes::sha256::Hash::hash(&preimage).to_byte_array();
+        let swap = RefundSwap::new(SwapTerms {
+            player: player_kp.x_only_public_key().0,
+            swapper: swapper_kp.x_only_public_key().0,
+            server: server_pk,
+            payment_hash,
+            deadline,
+            exit_delay,
+            unilateral_reclaim_delay: SwapTerms::unilateral_reclaim_delay_for(
+                deadline,
+                exit_delay,
+                1_799_000_000,
+            )
+            .unwrap(),
+        })
+        .unwrap();
+
+        let dest = ArkAddress::new(
+            bitcoin::Network::Signet,
+            server_pk,
+            bitcoin::key::TweakedPublicKey::dangerous_assume_tweaked(
+                swapper_kp.x_only_public_key().0,
+            ),
+        );
+        let info = ark_core::server::Info {
+            version: "test".into(),
+            signer_pk: server_kp.public_key(),
+            forfeit_pk: server_kp.public_key(),
+            forfeit_address: bitcoin::Address::p2tr(
+                &secp,
+                server_pk,
+                None,
+                bitcoin::Network::Signet,
+            ),
+            checkpoint_tapscript: bitcoin::ScriptBuf::from_bytes(vec![0x51]),
+            network: bitcoin::Network::Signet,
+            session_duration: 30,
+            unilateral_exit_delay: bitcoin::Sequence::from_seconds_ceil(512 * 10).unwrap(),
+            boarding_exit_delay: bitcoin::Sequence::from_seconds_ceil(512 * 10).unwrap(),
+            utxo_min_amount: Some(Amount::from_sat(330)),
+            utxo_max_amount: None,
+            vtxo_min_amount: Some(Amount::from_sat(330)),
+            vtxo_max_amount: None,
+            dust: Amount::from_sat(330),
+            fees: None,
+            scheduled_session: None,
+            deprecated_signers: Vec::new(),
+            service_status: std::collections::HashMap::new(),
+            digest: "d".into(),
+            max_tx_weight: 400_000,
+            max_op_return_outputs: 1,
+        };
+        let leaf = swap.script(SwapPath::Claim).clone();
+        let input = VtxoInput::new(
+            leaf.clone(),
+            None,
+            swap.vtxo_script().control_block(&leaf).unwrap(),
+            swap.vtxo_script().scripts().to_vec(),
+            swap.script_pubkey(),
+            Amount::from_sat(50_000),
+            OutPoint::new(Txid::from_byte_array([0x44; 32]), 0),
+            Vec::new(),
+        );
+        let OffchainTransactions {
+            ark_tx: expected_ark,
+            checkpoint_txs,
+        } = build_offchain_transactions(
+            &[SendReceiver::bitcoin(dest, Amount::from_sat(50_000))],
+            &dest,
+            std::slice::from_ref(&input),
+            &info,
+        )
+        .unwrap();
+        let expected_cp = checkpoint_txs[0].clone();
+
+        let sign_with_server = |psbt: &mut bitcoin::Psbt| {
+            let prevout = psbt.inputs[0].witness_utxo.clone().unwrap();
+            let (leaf_script, leaf_ver) =
+                psbt.inputs[0].tap_scripts.values().next().unwrap().clone();
+            let leaf_hash = bitcoin::taproot::TapLeafHash::from_script(&leaf_script, leaf_ver);
+            let sighash = SighashCache::new(&psbt.unsigned_tx)
+                .taproot_script_spend_signature_hash(
+                    0,
+                    &Prevouts::All(&[prevout]),
+                    leaf_hash,
+                    TapSighashType::Default,
+                )
+                .unwrap();
+            let sig = secp.sign_schnorr_no_aux_rand(
+                &secp256k1::Message::from_digest(*sighash.as_byte_array()),
+                &server_kp,
+            );
+            psbt.inputs[0].tap_script_sigs.insert(
+                (server_pk, leaf_hash),
+                bitcoin::taproot::Signature {
+                    signature: sig,
+                    sighash_type: TapSighashType::Default,
+                },
+            );
+        };
+
+        // 1. Valid server-signed ark_tx + checkpoint succeeds, and injected unknown fields are stripped.
+        let mut returned_ark = expected_ark.clone();
+        sign_with_server(&mut returned_ark);
+        let mut returned_cp = expected_cp.clone();
+        sign_with_server(&mut returned_cp);
+        returned_cp.inputs[0].unknown.insert(
+            psbt::raw::Key {
+                type_value: 250,
+                key: b"untrusted".to_vec(),
+            },
+            vec![1, 2, 3],
+        );
+        let verified = verify_submitted_claim_checkpoint(
+            server_pk,
+            &expected_ark,
+            &expected_cp,
+            &returned_ark,
+            std::slice::from_ref(&returned_cp),
+        )
+        .unwrap();
+        assert_eq!(verified.unsigned_tx, expected_cp.unsigned_tx);
+        assert!(verified.inputs[0].tap_script_sigs.len() == 1);
+        assert!(
+            !verified.inputs[0].unknown.contains_key(&psbt::raw::Key {
+                type_value: 250,
+                key: b"untrusted".to_vec(),
+            }),
+            "server-supplied unknown PSBT fields must not reach the hot wallet signer"
+        );
+
+        // 2. Unsigned ark_tx is rejected even when checkpoint is server-signed.
+        assert!(verify_submitted_claim_checkpoint(
+            server_pk,
+            &expected_ark,
+            &expected_cp,
+            &expected_ark,
+            std::slice::from_ref(&returned_cp),
+        )
+        .is_err());
+
+        // 3. Unsigned checkpoint is rejected.
+        assert!(verify_submitted_claim_checkpoint(
+            server_pk,
+            &expected_ark,
+            &expected_cp,
+            &returned_ark,
+            std::slice::from_ref(&expected_cp),
+        )
+        .is_err());
+
+        // 4. Substituted checkpoint spending a different outpoint / paying an attacker is rejected.
+        let mut attacker_cp = expected_cp.clone();
+        attacker_cp.unsigned_tx.input[0].previous_output =
+            OutPoint::new(Txid::from_byte_array([0x99; 32]), 1);
+        attacker_cp.unsigned_tx.output[0].value = Amount::from_sat(49_000);
+        sign_with_server(&mut attacker_cp);
+        assert!(verify_submitted_claim_checkpoint(
+            server_pk,
+            &expected_ark,
+            &expected_cp,
+            &returned_ark,
+            std::slice::from_ref(&attacker_cp),
+        )
+        .is_err());
     }
 }

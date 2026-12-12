@@ -4,11 +4,16 @@
 //! Its swap, not the Lightning HTLC, decides when the ticket is paid: the escrow must hold the
 //! buy-in first.
 
-use super::CompetitionStore;
+use super::{CompetitionStore, Ticket};
 use crate::infra::db::DatabaseWriteError;
+use dlctix::hashlock;
 use sqlx::Row;
 use time::OffsetDateTime;
 use uuid::Uuid;
+
+/// Placeholder `batch_id` persisted in `ark_funded_competitions` before signed forfeits leave
+/// the coordinator, and replaced with the finalized batch id on `BatchFinalized`.
+pub const PENDING_ARK_COMMITMENT_BATCH_ID: &str = "pending-forfeit";
 
 /// A ticket's escrow and the swap that funds it.
 #[derive(Debug, Clone)]
@@ -250,7 +255,8 @@ impl CompetitionStore {
         .await
     }
 
-    /// Fix a ticket's escrow for its current hash. A recycled ticket's old escrow is replaced.
+    /// Fix a ticket's escrow for its current hash. An unfunded recycled ticket's old escrow is
+    /// replaced only when it has no active swap or funded VTXO.
     #[sole_writer::write(db = self.db_connection, conn)]
     pub async fn store_ticket_ark_escrow(
         &self,
@@ -259,11 +265,31 @@ impl CompetitionStore {
         escrow_tap_tree: String,
         escrow_address: String,
     ) -> Result<(), DatabaseWriteError> {
-        sqlx::query("DELETE FROM ticket_ark_escrows WHERE ticket_id = ? AND ticket_hash != ?")
-            .bind(ticket_id.to_string())
-            .bind(&ticket_hash)
-            .execute(&mut *conn)
-            .await?;
+        sqlx::query(
+            "DELETE FROM ticket_ark_escrows
+             WHERE ticket_id = ? AND ticket_hash != ?
+               AND swap_id IS NULL AND funded_at IS NULL",
+        )
+        .bind(ticket_id.to_string())
+        .bind(&ticket_hash)
+        .execute(&mut *conn)
+        .await?;
+        let conflict: bool = sqlx::query_scalar(
+            "SELECT EXISTS(
+                 SELECT 1 FROM ticket_ark_escrows
+                 WHERE ticket_id = ? AND ticket_hash != ?
+             )",
+        )
+        .bind(ticket_id.to_string())
+        .bind(&ticket_hash)
+        .fetch_one(&mut *conn)
+        .await?;
+        if conflict {
+            return Err(sqlx::Error::Protocol(format!(
+                "ticket {ticket_id} already has an active or funded Arkade escrow for another hash"
+            ))
+            .into());
+        }
         sqlx::query(
             "INSERT OR IGNORE INTO ticket_ark_escrows(ticket_id, ticket_hash, escrow_tap_tree, escrow_address) VALUES (?, ?, ?, ?)",
         )
@@ -274,6 +300,87 @@ impl CompetitionStore {
         .execute(&mut *conn)
         .await?;
         Ok(())
+    }
+
+    /// Release a ticket reservation after `ark-swapd` confirmed its swap ended unpaid.
+    ///
+    /// Unlike [`Self::clear_ticket_reservation`], which refuses to rotate a ticket while an
+    /// Arkade swap is active or funded, this is called only after `ark-swapd` reports a terminal
+    /// unpaid state (`Expired`, `Cancelled`, `Failed`, or `Unsettled`). It atomically verifies
+    /// the escrow is still unfunded for `swap_id`, rotates the ticket's hash, removes the ended
+    /// unfunded escrow row, and drops its Keymeld registration.
+    pub async fn release_unpaid_ark_swap_reservation(
+        &self,
+        ticket: &Ticket,
+        swap_id: Uuid,
+    ) -> Result<bool, DatabaseWriteError> {
+        let ticket_id_str = ticket.id.to_string();
+        let expected_hash = ticket.hash.clone();
+        let expected_invoice = ticket.payment_request.clone();
+        let swap_id_str = swap_id.to_string();
+        let preimage = hashlock::preimage_random(&mut rand::rng());
+        let new_preimage = hex::encode(preimage);
+        let new_hash = hex::encode(hashlock::sha256(&preimage));
+        let new_ciphertext = self
+            .seal_preimage(ticket.id, &new_hash, &preimage)
+            .map_err(|e| sqlx::Error::Encode(Box::new(e)))?;
+
+        self.db_connection
+            .execute_write(move |conn| {
+                Box::pin(async move {
+                    let result = sqlx::query(
+                        "UPDATE tickets
+                         SET encrypted_preimage = ?,
+                             preimage_ciphertext = ?,
+                             hash = ?,
+                             ephemeral_pubkey = NULL,
+                             reserved_at = NULL,
+                             reserved_by = NULL,
+                             escrow_transaction = NULL,
+                             payment_request = NULL,
+                             invoice_expires_at = NULL
+                         WHERE id = ? AND hash = ? AND payment_request IS ?
+                           AND paid_at IS NULL
+                           AND settled_at IS NULL
+                           AND EXISTS (
+                               SELECT 1 FROM ticket_ark_escrows e
+                               WHERE e.ticket_id = tickets.id
+                                 AND e.ticket_hash = ?
+                                 AND e.swap_id = ?
+                                 AND e.funded_at IS NULL
+                           )",
+                    )
+                    .bind(new_preimage)
+                    .bind(new_ciphertext)
+                    .bind(new_hash)
+                    .bind(&ticket_id_str)
+                    .bind(&expected_hash)
+                    .bind(expected_invoice)
+                    .bind(&expected_hash)
+                    .bind(&swap_id_str)
+                    .execute(&mut *conn)
+                    .await?;
+                    let released = result.rows_affected() > 0;
+                    if released {
+                        sqlx::query(
+                            "DELETE FROM ticket_ark_escrows
+                             WHERE ticket_id = ? AND ticket_hash = ?
+                               AND swap_id = ? AND funded_at IS NULL",
+                        )
+                        .bind(&ticket_id_str)
+                        .bind(&expected_hash)
+                        .bind(&swap_id_str)
+                        .execute(&mut *conn)
+                        .await?;
+                        sqlx::query("DELETE FROM ticket_keymeld_registrations WHERE ticket_id = ?")
+                            .bind(&ticket_id_str)
+                            .execute(&mut *conn)
+                            .await?;
+                    }
+                    Ok(released)
+                })
+            })
+            .await
     }
 
     pub async fn ticket_ark_escrow(
@@ -847,12 +954,36 @@ impl CompetitionStore {
         commitment: ArkCommitment,
     ) -> Result<(), DatabaseWriteError> {
         sqlx::query(
-            "UPDATE ark_funded_competitions SET batch_id = ?, commitment_tx = ?, funding_vout = ? WHERE event_id = ?",
+            "INSERT INTO ark_funded_competitions (event_id, batch_id, commitment_tx, funding_vout)
+             VALUES (?, ?, ?, ?)
+             ON CONFLICT(event_id) DO UPDATE SET
+                 batch_id = excluded.batch_id,
+                 commitment_tx = excluded.commitment_tx,
+                 funding_vout = excluded.funding_vout",
         )
+        .bind(event_id.to_string())
         .bind(commitment.batch_id)
         .bind(commitment.commitment_tx)
         .bind(commitment.funding_vout as i64)
+        .execute(&mut *conn)
+        .await?;
+        Ok(())
+    }
+
+    /// Clear a pre-forfeit pending commitment when kickoff failed before any forfeit left this
+    /// process. Never clears a finalized batch commitment.
+    #[sole_writer::write(db = self.db_connection, conn)]
+    pub async fn clear_pending_ark_commitment(
+        &self,
+        event_id: Uuid,
+    ) -> Result<(), DatabaseWriteError> {
+        sqlx::query(
+            "UPDATE ark_funded_competitions
+             SET batch_id = NULL, commitment_tx = NULL, funding_vout = NULL
+             WHERE event_id = ? AND batch_id = ?",
+        )
         .bind(event_id.to_string())
+        .bind(PENDING_ARK_COMMITMENT_BATCH_ID)
         .execute(&mut *conn)
         .await?;
         Ok(())

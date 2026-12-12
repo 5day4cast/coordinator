@@ -143,9 +143,12 @@ enum Request {
         vtxo: Value,
         now: u64,
     },
-    /// Sign server-countersigned checkpoint PSBTs returned by `POST /v1/tx/submit`.
+    /// Verify and countersign server-signed checkpoint PSBTs returned by `POST /v1/tx/submit`.
     ArkRefundSignCheckpoints {
         entry_id: String,
+        expected_ark_tx: String,
+        final_ark_tx: String,
+        expected_checkpoint_txs: Vec<String>,
         signed_checkpoint_txs: Vec<String>,
     },
     /// Start an Arkade recovery batch for an expired/swept escrow.
@@ -699,12 +702,19 @@ impl Core {
             }
             Request::ArkRefundSignCheckpoints {
                 entry_id,
+                expected_ark_tx,
+                final_ark_tx,
+                expected_checkpoint_txs,
                 signed_checkpoint_txs,
             } => {
                 let entry_id = Uuid::parse_str(&entry_id).map_err(|e| e.to_string())?;
-                let final_checkpoint_txs = self
-                    .session()?
-                    .sign_ark_refund_checkpoints(entry_id, &signed_checkpoint_txs)?;
+                let final_checkpoint_txs = self.session()?.sign_ark_refund_checkpoints(
+                    entry_id,
+                    &expected_ark_tx,
+                    &final_ark_tx,
+                    &expected_checkpoint_txs,
+                    &signed_checkpoint_txs,
+                )?;
                 Ok(json!({ "final_checkpoint_txs": final_checkpoint_txs }))
             }
             Request::ArkBatchStart {
@@ -1546,24 +1556,79 @@ mod tests {
         )
         .unwrap();
         assert_eq!(prep["mode"], "live");
-        let signed_ark_b64 = prep["signed_ark_tx"].as_str().unwrap();
+        let signed_ark_b64 = prep["signed_ark_tx"].as_str().unwrap().to_owned();
         let signed_ark =
-            coordinator_recover::ark_refund::decode_psbt_base64(signed_ark_b64).unwrap();
+            coordinator_recover::ark_refund::decode_psbt_base64(&signed_ark_b64).unwrap();
         assert_eq!(signed_ark.inputs[0].tap_script_sigs.len(), 1);
         let cp_b64 = prep["checkpoint_txs"][0].as_str().unwrap().to_owned();
+        let cp = coordinator_recover::ark_refund::decode_psbt_base64(&cp_b64).unwrap();
+
+        let server_kp = bitcoin::key::Keypair::from_secret_key(&secp, &server_sk);
+        let sign_server = |psbt: &bitcoin::Psbt| -> String {
+            use bitcoin::hashes::Hash as _;
+            use bitcoin::sighash::{Prevouts, SighashCache, TapSighashType};
+            let mut signed = psbt.clone();
+            let prevout = signed.inputs[0].witness_utxo.clone().unwrap();
+            let (leaf_script, leaf_ver) = signed.inputs[0]
+                .tap_scripts
+                .values()
+                .next()
+                .unwrap()
+                .clone();
+            let leaf_hash = bitcoin::taproot::TapLeafHash::from_script(&leaf_script, leaf_ver);
+            let sighash = SighashCache::new(&signed.unsigned_tx)
+                .taproot_script_spend_signature_hash(
+                    0,
+                    &Prevouts::All(&[prevout]),
+                    leaf_hash,
+                    TapSighashType::Default,
+                )
+                .unwrap();
+            let sig = secp.sign_schnorr_no_aux_rand(
+                &bitcoin::secp256k1::Message::from_digest(sighash.to_byte_array()),
+                &server_kp,
+            );
+            signed.inputs[0].tap_script_sigs.insert(
+                (server_kp.x_only_public_key().0, leaf_hash),
+                bitcoin::taproot::Signature {
+                    signature: sig,
+                    sighash_type: TapSighashType::Default,
+                },
+            );
+            coordinator_recover::ark_refund::encode_psbt_base64(&signed)
+        };
+        let final_ark_b64 = sign_server(&signed_ark);
+        let signed_cp_b64 = sign_server(&cp);
+
+        // Unsigned or tampered server PSBTs must be refused before signing checkpoints.
+        assert!(call(
+            &mut core,
+            json!({
+                "op": "ark_refund_sign_checkpoints",
+                "entry_id": bundle.escrowed_entry_id,
+                "expected_ark_tx": signed_ark_b64,
+                "final_ark_tx": signed_ark_b64,
+                "expected_checkpoint_txs": [cp_b64],
+                "signed_checkpoint_txs": [signed_cp_b64],
+            }),
+        )
+        .is_err());
 
         let finalized = call(
             &mut core,
             json!({
                 "op": "ark_refund_sign_checkpoints",
                 "entry_id": bundle.escrowed_entry_id,
-                "signed_checkpoint_txs": [cp_b64],
+                "expected_ark_tx": signed_ark_b64,
+                "final_ark_tx": final_ark_b64,
+                "expected_checkpoint_txs": [cp_b64],
+                "signed_checkpoint_txs": [signed_cp_b64],
             }),
         )
         .unwrap();
         let final_cp_b64 = finalized["final_checkpoint_txs"][0].as_str().unwrap();
         let final_cp = coordinator_recover::ark_refund::decode_psbt_base64(final_cp_b64).unwrap();
-        assert_eq!(final_cp.inputs[0].tap_script_sigs.len(), 1);
+        assert_eq!(final_cp.inputs[0].tap_script_sigs.len(), 2);
 
         // Swept VTXO triggers mode="swept" and starts a recovery batch intent.
         let swept_vtxo = json!({

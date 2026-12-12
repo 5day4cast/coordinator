@@ -296,7 +296,7 @@ impl Coordinator {
                 }
                 let ticket = self.competition_store.get_ticket(pending.ticket_id).await?;
                 self.competition_store
-                    .clear_ticket_reservation(&ticket)
+                    .release_unpaid_ark_swap_reservation(&ticket, pending.swap_id)
                     .await?;
                 self.escrow_watch.forget(&pending.escrow_address);
                 info!(
@@ -556,7 +556,13 @@ impl Coordinator {
                 ))
             })
             .collect::<Result<Vec<_>, anyhow::Error>>()?;
-        let keymeld_pool = Arc::new(KeymeldArkPool::new(self.keymeld.clone(), session, players));
+        let keymeld_pool = Arc::new(KeymeldArkPool::new(
+            self.keymeld.clone(),
+            session,
+            players,
+            self.competition_store.as_ref().clone(),
+            competition.id,
+        ));
         if let Some(done) = self
             .competition_store
             .ark_commitment(competition.id)
@@ -689,7 +695,36 @@ impl Coordinator {
         )
         .await;
         self.arkade_health.record(&kickoff);
-        let kickoff = kickoff?;
+        let kickoff = match kickoff {
+            Ok(kickoff) => kickoff,
+            Err(err) => {
+                // Only clear the pre-forfeit pending commitment when kickoff failed before
+                // `transport.submit_forfeits` was called. Any later failure (transport error,
+                // timeout, stream drop, or BatchFailed) may still allow arkd to broadcast the
+                // commitment transaction with our signed forfeits, so keep it persisted so
+                // `resume_ark_kickoff` can recover the funded pool.
+                if matches!(
+                    &err,
+                    coordinator_ark::Error::Hook(_)
+                        | coordinator_ark::Error::Signer(_)
+                        | coordinator_ark::Error::BadSignature { .. }
+                        | coordinator_ark::Error::Ark(_)
+                        | coordinator_ark::Error::Escrow(_)
+                ) {
+                    if let Err(clear_err) = self
+                        .competition_store
+                        .clear_pending_ark_commitment(competition.id)
+                        .await
+                    {
+                        warn!(
+                            "Failed to clear pre-forfeit pending Arkade commitment for competition {}: {clear_err}",
+                            competition.id
+                        );
+                    }
+                }
+                return Err(err.into());
+            }
+        };
         let signed = hooks
             .signed_contract()
             .ok_or_else(|| anyhow!("The batch finished without a signed contract"))?;

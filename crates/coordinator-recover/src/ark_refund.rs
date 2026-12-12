@@ -409,24 +409,144 @@ pub fn prepare_refund(
     }
 }
 
-/// Sign the server-countersigned checkpoint PSBTs returned by `POST /v1/tx/submit` for
+/// Verify that a server-returned PSBT matches `expected` on transaction structure, witness UTXO,
+/// and tapscript leaf, and carries a valid BIP-340 Schnorr signature from `server_pk`. Returns
+/// the verified `(leaf_hash, signature)` pair so only the verified server signature is copied onto
+/// the locally constructed PSBT before countersigning with the player's `EntryKey`.
+fn verify_server_signed_psbt(
+    server_pk: XOnlyPublicKey,
+    expected: &Psbt,
+    returned: &Psbt,
+    label: &str,
+) -> Result<(bitcoin::taproot::TapLeafHash, bitcoin::taproot::Signature), String> {
+    if returned.unsigned_tx != expected.unsigned_tx {
+        return Err(format!(
+            "arkd returned a modified {label} transaction; refusing to sign"
+        ));
+    }
+    if expected.inputs.len() != 1 || returned.inputs.len() != 1 {
+        return Err(format!("unexpected input count in {label} PSBT"));
+    }
+    let exp_in = &expected.inputs[0];
+    let ret_in = &returned.inputs[0];
+    if ret_in.witness_utxo != exp_in.witness_utxo {
+        return Err(format!(
+            "arkd modified witness_utxo in {label} PSBT; refusing to sign"
+        ));
+    }
+    if ret_in.tap_scripts != exp_in.tap_scripts {
+        return Err(format!(
+            "arkd modified tap_scripts in {label} PSBT; refusing to sign"
+        ));
+    }
+    let prevout = exp_in
+        .witness_utxo
+        .as_ref()
+        .ok_or_else(|| format!("expected {label} PSBT missing witness_utxo"))?;
+    let mut leaves = exp_in.tap_scripts.values();
+    let (Some((leaf_script, leaf_version)), None) = (leaves.next(), leaves.next()) else {
+        return Err(format!(
+            "expected {label} PSBT must contain exactly one tapscript leaf"
+        ));
+    };
+    let leaf_hash = bitcoin::taproot::TapLeafHash::from_script(leaf_script, *leaf_version);
+    let sig = ret_in
+        .tap_script_sigs
+        .get(&(server_pk, leaf_hash))
+        .copied()
+        .ok_or_else(|| format!("arkd did not countersign the {label} transaction"))?;
+    if sig.sighash_type != TapSighashType::Default {
+        return Err(format!(
+            "arkd signed {label} with unexpected sighash type {:?}",
+            sig.sighash_type
+        ));
+    }
+    let mut cache = SighashCache::new(&expected.unsigned_tx);
+    let sighash = cache
+        .taproot_script_spend_signature_hash(
+            0,
+            &Prevouts::All(std::slice::from_ref(prevout)),
+            leaf_hash,
+            TapSighashType::Default,
+        )
+        .map_err(|e| format!("compute {label} sighash: {e}"))?;
+    Secp256k1::verification_only()
+        .verify_schnorr(
+            &sig.signature,
+            &Message::from_digest(*sighash.as_byte_array()),
+            &server_pk,
+        )
+        .map_err(|e| format!("invalid arkd signature on {label}: {e}"))?;
+    Ok((leaf_hash, sig))
+}
+
+/// Verify and countersign the server-signed checkpoint PSBTs returned by `POST /v1/tx/submit` for
 /// `POST /v1/tx/finalize`.
+///
+/// Refuses to sign unless:
+/// 1. `returned_ark_tx_b64` matches `expected_ark_tx_b64` and carries a valid signature from the
+///    escrow's Arkade server key.
+/// 2. Each returned checkpoint PSBT matches the locally constructed `expected_checkpoints_b64`
+///    PSBT, spends `escrow.outpoint` via `EscrowPath::Refund`, and carries a valid server
+///    signature.
+///
+/// Only the verified server signature is copied onto the local checkpoint PSBT before signing
+/// with `key`.
 pub fn sign_refund_checkpoints(
+    escrow: &Escrow,
     key: &EntryKey,
+    expected_ark_tx_b64: &str,
+    returned_ark_tx_b64: &str,
+    expected_checkpoints_b64: &[String],
     signed_checkpoints_b64: &[String],
 ) -> Result<Vec<String>, String> {
-    if signed_checkpoints_b64.is_empty() {
-        return Err("arkd returned no checkpoint transactions to finalize".into());
+    if expected_checkpoints_b64.len() != 1 || signed_checkpoints_b64.len() != 1 {
+        return Err(format!(
+            "expected 1 refund checkpoint transaction, got {} expected / {} returned",
+            expected_checkpoints_b64.len(),
+            signed_checkpoints_b64.len()
+        ));
     }
-    let keypair = key.keypair();
-    signed_checkpoints_b64
-        .iter()
-        .map(|b64| {
-            let mut psbt = decode_psbt_base64(b64)?;
-            sign_psbt_script_input(&mut psbt, 0, keypair)?;
-            Ok(encode_psbt_base64(&psbt))
-        })
-        .collect()
+    let server_pk = escrow.script.terms().server;
+    let expected_ark = decode_psbt_base64(expected_ark_tx_b64)?;
+    let returned_ark = decode_psbt_base64(returned_ark_tx_b64)?;
+    let _ = verify_server_signed_psbt(server_pk, &expected_ark, &returned_ark, "refund ark")?;
+
+    let expected_cp = decode_psbt_base64(&expected_checkpoints_b64[0])?;
+    let returned_cp = decode_psbt_base64(&signed_checkpoints_b64[0])?;
+    if expected_cp.unsigned_tx.input.len() != 1
+        || expected_cp.unsigned_tx.input[0].previous_output != escrow.outpoint
+    {
+        return Err("expected refund checkpoint does not spend the escrow outpoint".into());
+    }
+    let refund_script = escrow.script.script(EscrowPath::Refund);
+    let expected_spk = escrow.script.script_pubkey();
+    let cp_prevout = expected_cp.inputs[0]
+        .witness_utxo
+        .as_ref()
+        .ok_or("expected refund checkpoint missing witness_utxo")?;
+    if cp_prevout.script_pubkey != expected_spk {
+        return Err("expected refund checkpoint witness_utxo does not match escrow script".into());
+    }
+    let mut leaves = expected_cp.inputs[0].tap_scripts.values();
+    let (Some((leaf_script, _)), None) = (leaves.next(), leaves.next()) else {
+        return Err("expected refund checkpoint must specify a single tapscript leaf".into());
+    };
+    if leaf_script != refund_script {
+        return Err(
+            "expected refund checkpoint must spend via the collaborative Refund leaf".into(),
+        );
+    }
+
+    let (leaf_hash, server_sig) =
+        verify_server_signed_psbt(server_pk, &expected_cp, &returned_cp, "refund checkpoint")?;
+
+    let mut verified_cp = expected_cp;
+    verified_cp.inputs[0]
+        .tap_script_sigs
+        .insert((server_pk, leaf_hash), server_sig);
+    sign_psbt_script_input(&mut verified_cp, 0, key.keypair())?;
+    Ok(vec![encode_psbt_base64(&verified_cp)])
 }
 
 /// Build the unsigned Ark and checkpoint PSBTs matching `ark_core::send::build_offchain_transactions`.
@@ -1900,5 +2020,87 @@ mod tests {
             )
             .unwrap();
         assert!(matches!(act, BatchAction::Finalized { .. }));
+    }
+
+    #[test]
+    fn sign_refund_checkpoints_verifies_server_signatures_and_rejects_substitution() {
+        let (escrow, key) = sample_escrow();
+        let server_kp = test_keypair(3);
+        let dest = ArkAddress::decode(
+            "tark1qqellv77udfmr20tun8dvju5vgudpf9vxe8jwhthrkn26fz96pawqfdy8nk05rsmrf8h94j26905e7n6sng8y059z8ykn2j5xcuw4xt846qj6x",
+        )
+        .unwrap();
+        let info = ArkServerInfo {
+            signer_pubkey: server_kp.public_key().to_string(),
+            forfeit_pubkey: server_kp.public_key().to_string(),
+            checkpoint_tapscript: "51".into(),
+            dust: 330,
+            vtxo_min_amount: Some(330),
+            digest: "d".into(),
+        };
+        let (mut expected_ark, expected_cp) =
+            build_live_refund_psbts(&escrow, escrow.amount, dest, &info).unwrap();
+        sign_psbt_script_input(&mut expected_ark, 0, key.keypair()).unwrap();
+        let expected_ark_b64 = encode_psbt_base64(&expected_ark);
+        let expected_cp_b64 = encode_psbt_base64(&expected_cp);
+
+        let mut server_signed_ark = expected_ark.clone();
+        sign_psbt_script_input(&mut server_signed_ark, 0, server_kp).unwrap();
+        let server_signed_ark_b64 = encode_psbt_base64(&server_signed_ark);
+
+        let mut server_signed_cp = expected_cp.clone();
+        sign_psbt_script_input(&mut server_signed_cp, 0, server_kp).unwrap();
+        let server_signed_cp_b64 = encode_psbt_base64(&server_signed_cp);
+
+        // 1. Valid server-signed ark_tx + checkpoint succeeds and produces both signatures.
+        let finalized = sign_refund_checkpoints(
+            &escrow,
+            &key,
+            &expected_ark_b64,
+            &server_signed_ark_b64,
+            std::slice::from_ref(&expected_cp_b64),
+            std::slice::from_ref(&server_signed_cp_b64),
+        )
+        .unwrap();
+        let final_cp = decode_psbt_base64(&finalized[0]).unwrap();
+        assert_eq!(final_cp.unsigned_tx, expected_cp.unsigned_tx);
+        assert_eq!(final_cp.inputs[0].tap_script_sigs.len(), 2);
+
+        // 2. Unsigned returned ark_tx is rejected.
+        assert!(sign_refund_checkpoints(
+            &escrow,
+            &key,
+            &expected_ark_b64,
+            &expected_ark_b64,
+            std::slice::from_ref(&expected_cp_b64),
+            std::slice::from_ref(&server_signed_cp_b64),
+        )
+        .is_err());
+
+        // 3. Unsigned returned checkpoint is rejected.
+        assert!(sign_refund_checkpoints(
+            &escrow,
+            &key,
+            &expected_ark_b64,
+            &server_signed_ark_b64,
+            std::slice::from_ref(&expected_cp_b64),
+            std::slice::from_ref(&expected_cp_b64),
+        )
+        .is_err());
+
+        // 4. Malicious server substituting an arbitrary checkpoint PSBT is rejected.
+        let mut substituted_cp = expected_cp.clone();
+        substituted_cp.unsigned_tx.output[0].value = Amount::from_sat(10_000);
+        sign_psbt_script_input(&mut substituted_cp, 0, server_kp).unwrap();
+        let substituted_cp_b64 = encode_psbt_base64(&substituted_cp);
+        assert!(sign_refund_checkpoints(
+            &escrow,
+            &key,
+            &expected_ark_b64,
+            &server_signed_ark_b64,
+            std::slice::from_ref(&expected_cp_b64),
+            std::slice::from_ref(&substituted_cp_b64),
+        )
+        .is_err());
     }
 }

@@ -1932,13 +1932,21 @@ impl CompetitionStore {
                         }));
                     }
 
-                    // No existing ticket, find an available one
+                    // No existing ticket, find an available one. Never take over a ticket whose
+                    // Arkade swap is still active or funded: `ark-swapd` is authoritative for
+                    // ending unpaid swaps, and rotating the ticket's hash would orphan settled
+                    // escrow funds and delete refund metadata.
                     let ticket_id: Option<String> = sqlx::query_scalar(
                         r#"SELECT tickets.id
                            FROM tickets
                            LEFT JOIN entries ON tickets.id = entries.ticket_id
                            WHERE tickets.event_id = ?
                              AND entries.id IS NULL
+                             AND NOT EXISTS (
+                                 SELECT 1 FROM ticket_ark_escrows e
+                                 WHERE e.ticket_id = tickets.id
+                                   AND (e.swap_id IS NOT NULL OR e.funded_at IS NOT NULL)
+                             )
                              AND (
                                  reserved_at IS NULL
                                  OR (
@@ -2673,7 +2681,12 @@ impl CompetitionStore {
                             invoice_expires_at = NULL
                         WHERE id = ? AND hash = ? AND payment_request IS ?
                         AND paid_at IS NULL
-                        AND settled_at IS NULL",
+                        AND settled_at IS NULL
+                        AND NOT EXISTS (
+                            SELECT 1 FROM ticket_ark_escrows e
+                            WHERE e.ticket_id = tickets.id
+                              AND (e.swap_id IS NOT NULL OR e.funded_at IS NOT NULL)
+                        )",
                     )
                     .bind(new_preimage)
                     .bind(new_ciphertext)
@@ -2685,7 +2698,15 @@ impl CompetitionStore {
                     .await?;
                     let released = result.rows_affected() > 0;
                     if released {
-                        // The released reservation's Keymeld registration goes with it.
+                        // Drop any unfunded escrow row without a swap, and the released
+                        // reservation's Keymeld registration.
+                        sqlx::query(
+                            "DELETE FROM ticket_ark_escrows
+                             WHERE ticket_id = ? AND swap_id IS NULL AND funded_at IS NULL",
+                        )
+                        .bind(&ticket_id_str)
+                        .execute(&mut *conn)
+                        .await?;
                         sqlx::query("DELETE FROM ticket_keymeld_registrations WHERE ticket_id = ?")
                             .bind(&ticket_id_str)
                             .execute(&mut *conn)

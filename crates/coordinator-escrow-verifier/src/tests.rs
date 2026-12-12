@@ -291,7 +291,7 @@ fn sign_contract(contract: &ContractCommitment) -> ContractSignatures {
     )
     .unwrap();
     let data = dlc.signing_data().unwrap();
-    let secrets: BTreeMap<Point, Scalar> = [14, 18]
+    let secrets: BTreeMap<Point, Scalar> = [14, 18, 24]
         .into_iter()
         .map(|n| {
             let sk = Scalar::from_slice(&[n; 32]).unwrap();
@@ -2565,6 +2565,166 @@ fn signing_derivations_are_shared_only_for_the_exact_funded_contract() {
         cache.get(&contract).is_err(),
         "a failed derivation is never cached as success"
     );
+}
+
+#[cfg(feature = "lnurl")]
+#[tokio::test]
+async fn automatic_expiry_downgrade_is_rejected_when_attested_outcome_pays_more() {
+    let mut f = fixture(true);
+    let user = f.policy.policy.context.user_id.clone();
+    let user2 = UserId::new_v7();
+    let maker = f.manifest.manifest.coordinator_user_id.clone();
+    // Rebuild manifest including both players so `bind()` validates all participant keys/policies.
+    let mut manifest_body = f.manifest.manifest.clone();
+    manifest_body
+        .participant_verifiers
+        .insert(user2.clone(), public(23));
+    f.manifest = SignedSessionManifest::sign(manifest_body, &[11; 32]).unwrap();
+
+    // Two-player contract: player 0 wins 100% on Attestation(0), but only 50% on Expiry.
+    let player_two = Player {
+        pubkey: Scalar::from_slice(&[24; 32]).unwrap().base_point_mul(),
+        ticket_hash: payout::sha256(&[55; 32]),
+        payout_hash: payout::sha256(&[66; 32]),
+    };
+    let params = &mut f.contract.contract_parameters;
+    params.players.push(player_two);
+    params.outcome_payouts = BTreeMap::from([
+        (Outcome::Attestation(0), BTreeMap::from([(0, 100)])),
+        (Outcome::Expiry, BTreeMap::from([(0, 50), (1, 50)])),
+    ]);
+    // Put expiry in the past so Outcome::Expiry is eligible.
+    params.event.expiry = Some(1_600_000_000);
+    let competition_id = Uuid::now_v7();
+    let make_reg = |uid: &UserId, idx: usize, secret: u8, preimage_byte: u8| {
+        let terms = ContractAuthorization {
+            competition_id,
+            entry_id: Uuid::now_v7(),
+            network: Network::Regtest,
+            player_index: idx,
+            player_count: 2,
+            ticket_hash: params.players[idx].ticket_hash,
+            payout_hash: params.players[idx].payout_hash,
+            market_maker: params.market_maker.clone(),
+            event: params.event.clone(),
+            outcome_payouts: params.outcome_payouts.clone(),
+            funding_value: params.funding_value,
+            relative_locktime_block_delta: 72,
+            max_fee_rate: params.fee_rate,
+        };
+        let context = EscrowContext {
+            keygen_session_id: f.manifest.manifest.keygen_session_id.clone(),
+            user_id: uid.clone(),
+            escrow_id: terms.entry_id,
+            manifest_digest: f.manifest.digest().unwrap().try_into().unwrap(),
+            application: ApplicationContext::commit("placeholder".into(), 1, &[]).unwrap(),
+        };
+        registration(
+            context,
+            &[secret; 32],
+            PayoutPolicy {
+                queued_entry: None,
+                automatic_lightning_address: Some("alice+prize@wallet.example".into()),
+                allow_invoice_fallback: true,
+                release_entry_key_after_payment: true,
+                contract_terms: serde_json::to_string(&terms).unwrap(),
+                ark_escrow: None,
+            },
+            &[preimage_byte; 32],
+            Recipient {
+                encryption_public_key: PublicKeyBytes::new(&public(18)).unwrap(),
+            },
+        )
+        .unwrap()
+        .policy
+        .clone()
+    };
+    let policy0 = make_reg(&user, 0, 14, 6);
+    let policy1 = make_reg(&user2, 1, 24, 66);
+    f.policy = policy0.clone();
+    f.policies = BTreeMap::from([(user.clone(), policy0), (user2.clone(), policy1)]);
+    f.keys = BTreeMap::from([
+        (user, PublicKeyBytes::new(&public(14)).unwrap()),
+        (user2, PublicKeyBytes::new(&public(24)).unwrap()),
+        (maker, PublicKeyBytes::new(&public(18)).unwrap()),
+    ]);
+
+    let expiry_owed = payout::owed_sats(
+        &f.contract.contract_parameters,
+        &Outcome::Expiry,
+        &public(14),
+    )
+    .unwrap();
+    let expiry_invoice = invoice_for(expiry_owed, [9; 32]);
+
+    let (client, server) =
+        crate::lnurl_transport::fixtures::automatic_payout_tls_fixture(expiry_invoice.clone())
+            .await;
+    let verifier = CoordinatorVerifier::with_lnurl(client).with_test_ledger();
+    let bound = f.bind(&verifier);
+    let attempt = ActionAttempt {
+        attempt_id: Uuid::now_v7(),
+        signing_session_id: None,
+    };
+    let sigs_json = serde_json::to_string(&sign_contract(&f.contract)).unwrap();
+
+    // 1. PayoutMethod::Automatic on Outcome::Expiry MUST be rejected when an attested outcome pays more.
+    let auto_payload = Payload::encode(&ActionParameters::PrepareSettlement {
+        ark_funding: None,
+        claim_id: attempt.attempt_id,
+        contract_signatures: sigs_json.clone(),
+        attestation: None,
+        method: PayoutMethod::Automatic,
+    })
+    .unwrap();
+    let err = verifier
+        .prepare(
+            f.prepare_view(&bound, &attempt, RELEASE_PREIMAGE, &BTreeMap::new()),
+            &auto_payload,
+        )
+        .await
+        .unwrap_err();
+    assert!(
+        err.to_string().contains("Automatic expiry settlement"),
+        "unexpected error: {err}"
+    );
+    server.abort();
+
+    // 2. Player-authorized PayoutMethod::Invoice on Outcome::Expiry remains permitted.
+    let (_, consent) = policy(&f.policy).unwrap();
+    let authorization = SignedInvoiceAuthorization::sign(
+        &[14; 32],
+        InvoiceAuthorizationContext {
+            keygen_session_id: f.manifest.manifest.keygen_session_id.clone(),
+            user_id: f.policy.policy.context.user_id.clone(),
+            claim_id: attempt.attempt_id,
+            competition_id: consent.competition_id(),
+            entry_id: consent.entry_id(),
+            contract_digest: payout::contract_digest(&f.contract).unwrap(),
+            invoice_digest: payout::invoice_digest(&expiry_invoice),
+            amount_msat: expiry_owed * 1_000,
+            expires_at: now().unwrap() + 600,
+        },
+    )
+    .unwrap();
+    let invoice_payload = Payload::encode(&ActionParameters::PrepareSettlement {
+        ark_funding: None,
+        claim_id: attempt.attempt_id,
+        contract_signatures: sigs_json,
+        attestation: None,
+        method: PayoutMethod::Invoice {
+            invoice: expiry_invoice,
+            authorization,
+        },
+    })
+    .unwrap();
+    verifier
+        .prepare(
+            f.prepare_view(&bound, &attempt, RELEASE_PREIMAGE, &BTreeMap::new()),
+            &invoice_payload,
+        )
+        .await
+        .unwrap();
 }
 
 /// Measures the public derivation work for one enclave's seven participants,

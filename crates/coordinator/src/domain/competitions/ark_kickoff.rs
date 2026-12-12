@@ -23,7 +23,9 @@ use coordinator_ark::{BoxError, ContractSigner, EscrowSigner, SigningPurpose, Si
 use coordinator_escrow::ark::{psbt_hex, ArkEscrowSpend, ArkFunding};
 use dlctix::{ContractSignatures, SignedContract, TicketedDLC};
 use keymeld_sdk::prelude::UserId;
+use uuid::Uuid;
 
+use super::{ArkCommitment, CompetitionStore, PENDING_ARK_COMMITMENT_BATCH_ID};
 use crate::infra::keymeld::{DlcKeygenSession, Keymeld};
 
 /// The Arkade server and swap service that fund Arkade competitions.
@@ -46,6 +48,10 @@ pub struct Arkade {
 pub struct KeymeldArkPool {
     keymeld: Arc<dyn Keymeld>,
     session: DlcKeygenSession,
+    /// Durable persistence handle so the commitment transaction is recorded in SQLite BEFORE
+    /// `before_forfeits` returns and any signed forfeit leaves the coordinator.
+    /// `None` is constructible only in `#[cfg(test)]` standalone Keymeld harnesses.
+    store: Option<(CompetitionStore, Uuid)>,
     /// The players' Keymeld identities, in contract order.
     players: Vec<UserId>,
     /// Each player's entry key, which is also their escrow's player key.
@@ -62,10 +68,30 @@ impl KeymeldArkPool {
         keymeld: Arc<dyn Keymeld>,
         session: DlcKeygenSession,
         players: Vec<(XOnlyPublicKey, UserId)>,
+        store: CompetitionStore,
+        competition_id: Uuid,
     ) -> Self {
         Self {
             keymeld,
             session,
+            store: Some((store, competition_id)),
+            entry_keys: players.iter().cloned().collect(),
+            players: players.into_iter().map(|(_, user)| user).collect(),
+            contract: Mutex::new(None),
+            commitment: Mutex::new(None),
+        }
+    }
+
+    #[cfg(test)]
+    pub fn new_without_store(
+        keymeld: Arc<dyn Keymeld>,
+        session: DlcKeygenSession,
+        players: Vec<(XOnlyPublicKey, UserId)>,
+    ) -> Self {
+        Self {
+            keymeld,
+            session,
+            store: None,
             entry_keys: players.iter().cloned().collect(),
             players: players.into_iter().map(|(_, user)| user).collect(),
             contract: Mutex::new(None),
@@ -145,11 +171,27 @@ impl ContractSigner for KeymeldArkPool {
     }
 
     async fn keep(&self, contract: &SignedContract, commitment_tx: &Psbt) -> Result<(), BoxError> {
+        let tx = commitment_tx.unsigned_tx.clone();
+        let funding_vout = contract.dlc().funding_outpoint().vout;
+        // Durably persist the commitment transaction before `before_forfeits` returns so a
+        // crash, timeout, stream drop, or BatchFailed after `submit_forfeits` can never strand
+        // a funded on-chain pool.
+        if let Some((store, competition_id)) = &self.store {
+            store
+                .store_ark_commitment(
+                    *competition_id,
+                    ArkCommitment {
+                        batch_id: PENDING_ARK_COMMITMENT_BATCH_ID.into(),
+                        commitment_tx: serialize_hex(&tx),
+                        funding_vout,
+                    },
+                )
+                .await?;
+        }
         *self
             .commitment
             .lock()
-            .expect("the commitment lock is never poisoned") =
-            Some(commitment_tx.unsigned_tx.clone());
+            .expect("the commitment lock is never poisoned") = Some(tx);
         *self
             .contract
             .lock()
