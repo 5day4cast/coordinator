@@ -1095,6 +1095,8 @@
 
             # Build tools
             pkgs.just
+            pkgs.cargo-mutants
+            pkgs.cargo-nextest
             pkgs.jq
             pkgs.curl
 
