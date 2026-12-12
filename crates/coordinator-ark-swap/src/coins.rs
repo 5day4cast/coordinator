@@ -454,4 +454,26 @@ pub(crate) mod tests {
         assert_eq!(grouped(1_000_000), "1,000,000");
         assert_eq!(grouped(12_345_678), "12,345,678");
     }
+
+    #[test]
+    fn boundary_conditions_for_margins_recoverable_and_renewal() {
+        // Margins::from_days scales both renew_days and pay_days by DAY_SECS.
+        let margins = Margins::from_days(3, 2);
+        assert_eq!(margins.renew_secs, 3 * DAY_SECS);
+        assert_eq!(margins.pay_secs, 2 * DAY_SECS);
+
+        // Exact dust amount and exact expiry timestamp are still spendable (not recoverable).
+        let exact_dust = vtxo(1, DUST.to_sat(), DAY_SECS);
+        assert!(!recoverable_at(&exact_dust, DUST, NOW));
+        let exact_expiry = vtxo(2, 10_000, 0);
+        assert!(!recoverable_at(&exact_expiry, DUST, NOW));
+        assert!(recoverable_at(&exact_expiry, DUST, NOW + 1));
+
+        // A settled (non-preconfirmed) coin whose total lifetime equals renew_secs exactly
+        // is left alone rather than renewed on every batch.
+        let mut equal_lifetime = vtxo(3, 10_000, MARGINS.renew_secs - DAY_SECS);
+        equal_lifetime.is_preconfirmed = false;
+        let c = coins(&[equal_lifetime]);
+        assert_eq!(c.renewal(NOW, MARGINS.renew_secs, DUST.to_sat()), None);
+    }
 }
