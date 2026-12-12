@@ -122,6 +122,8 @@ pub fn base(config: &PageConfig, content: Markup) -> Markup {
                 footer class="site-footer" {
                     p {
                         a href="/help" hx-get="/help" hx-target="#main-content" hx-push-url="true" { "How to play" }
+                        " · "
+                        a href="/recover" { "Recover funds" }
                         " · Contact "
                         a href=(format!("mailto:{CONTACT_EMAIL}")) { (CONTACT_EMAIL) }
                         @if config.feedback {
@@ -267,6 +269,14 @@ mod tests {
         let html = page();
         let footer = html.find(r#"<footer class="site-footer">"#).unwrap();
         assert!(html[footer..].contains(r#"href="mailto:5day4cast@protonmail.com""#));
+    }
+
+    #[test]
+    fn every_page_links_to_recover_funds_in_its_footer_without_htmx() {
+        let html = page();
+        let footer = &html[html.find(r#"<footer class="site-footer">"#).unwrap()..];
+        assert!(footer.contains(r#"<a href="/recover">Recover funds</a>"#));
+        assert!(!footer.contains(r#"hx-get="/recover""#));
     }
 
     #[test]

@@ -225,6 +225,18 @@ pub fn help_page_with_terms(
                         "time; cancellation does not return the payment immediately. "
                         "Refunds return the escrow amount minus the refund swap fee."
                     }
+                    li {
+                        strong { "Self-custody recovery: " }
+                        "If the site is ever unavailable or a contract doesn't settle cooperatively, you can "
+                        "recover your funds directly from the "
+                        a href="/recover" { "Recover funds" }
+                        " page (also mirrored independently at "
+                        a href=(crate::templates::components::RECOVERY_MIRROR_URL)
+                          target="_blank" rel="noopener noreferrer" {
+                            "5day4cast.github.io/coordinator"
+                        }
+                        ")."
+                    }
                 }
             }
 
@@ -262,7 +274,14 @@ pub fn help_page_with_terms(
                         }
                         li {
                             "If the result is never settled cooperatively, entrants can reclaim their funds "
-                            "on-chain after a timelock. Follow the entry page's “How your entry is held and paid” "
+                            "on-chain after a timelock using the "
+                            a href="/recover" { "Recover funds page" }
+                            " or the "
+                            a href=(crate::templates::components::RECOVERY_MIRROR_URL)
+                              target="_blank" rel="noopener noreferrer" {
+                                "independent GitHub Pages mirror"
+                            }
+                            ". Follow the entry page's “How your entry is held and paid” "
                             "link to see that competition's timelock and fee cap."
                         }
                     }
@@ -571,5 +590,7 @@ mod tests {
         }
         assert!(html.contains("highest sustained wind speed"));
         assert!(html.contains("An incorrect pick scores 0"));
+        assert!(html.contains(r#"<a href="/recover">Recover funds page</a>"#));
+        assert!(html.contains(crate::templates::components::RECOVERY_MIRROR_URL));
     }
 }
