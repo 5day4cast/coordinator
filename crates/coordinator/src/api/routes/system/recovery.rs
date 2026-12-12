@@ -204,6 +204,8 @@ pub async fn get_recovery_destinations(
     if state.recovery.is_none() {
         return Err(ApiError::Status(StatusCode::NOT_FOUND));
     }
+    let npub = pubkey.to_bech32().unwrap_or_else(|never| match never {});
+    state.users_info.login(npub).await?;
     let user_pubkey = pubkey.to_hex();
     let relays = state
         .coordinator
@@ -228,6 +230,8 @@ pub async fn put_recovery_destinations(
     if state.recovery.is_none() {
         return Err(ApiError::Status(StatusCode::NOT_FOUND));
     }
+    let npub = pubkey.to_bech32().unwrap_or_else(|never| match never {});
+    state.users_info.login(npub).await?;
     let hosts = own_hosts(&state);
     let mut normalized = Vec::new();
     for raw in &body.relays {
@@ -295,6 +299,8 @@ pub async fn test_recovery_destination(
     let Some(recovery) = &state.recovery else {
         return Err(ApiError::Status(StatusCode::NOT_FOUND));
     };
+    let npub = pubkey.to_bech32().unwrap_or_else(|never| match never {});
+    state.users_info.login(npub).await?;
     let hosts = own_hosts(&state);
     let normalized =
         validate_player_relay_url(&body.url, &hosts).map_err(domain::Error::BadRequest)?;

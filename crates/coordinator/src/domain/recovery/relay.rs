@@ -10,7 +10,7 @@ use rustls::{pki_types::ServerName, ClientConfig, RootCertStore};
 use std::{
     collections::HashMap,
     net::{IpAddr, SocketAddr},
-    sync::{Arc, LazyLock},
+    sync::{Arc, LazyLock, Weak},
     time::Duration,
 };
 use tokio::{
@@ -31,16 +31,36 @@ const MAX_CONNS_PER_PLAYER_RELAY: usize = 2;
 static PLAYER_RELAY_GLOBAL_SEM: LazyLock<Arc<tokio::sync::Semaphore>> =
     LazyLock::new(|| Arc::new(tokio::sync::Semaphore::new(MAX_TOTAL_PLAYER_RELAY_CONNS)));
 static PLAYER_RELAY_PER_HOST_SEMS: LazyLock<
-    std::sync::Mutex<HashMap<String, Arc<tokio::sync::Semaphore>>>,
+    std::sync::Mutex<HashMap<String, Weak<tokio::sync::Semaphore>>>,
 > = LazyLock::new(|| std::sync::Mutex::new(HashMap::new()));
 
+/// Canonical host:port key for per-relay connection limiting so distinct paths or query strings
+/// on the same relay share one concurrency budget instead of leaking unbounded map entries.
+fn relay_host_key(relay_url: &str) -> String {
+    if let Ok(url) = Url::parse(relay_url) {
+        if let Some(host) = url.host_str() {
+            let host = host.trim_end_matches('.').to_ascii_lowercase();
+            let port = url.port_or_known_default().unwrap_or(443);
+            return format!("{host}:{port}");
+        }
+    }
+    relay_url.to_ascii_lowercase()
+}
+
 fn per_relay_semaphore(relay_url: &str) -> Arc<tokio::sync::Semaphore> {
+    let key = relay_host_key(relay_url);
     let mut map = PLAYER_RELAY_PER_HOST_SEMS
         .lock()
         .unwrap_or_else(|e| e.into_inner());
-    map.entry(relay_url.to_string())
-        .or_insert_with(|| Arc::new(tokio::sync::Semaphore::new(MAX_CONNS_PER_PLAYER_RELAY)))
-        .clone()
+    if map.len() >= 128 {
+        map.retain(|_, weak| weak.strong_count() > 0);
+    }
+    if let Some(existing) = map.get(&key).and_then(Weak::upgrade) {
+        return existing;
+    }
+    let sem = Arc::new(tokio::sync::Semaphore::new(MAX_CONNS_PER_PLAYER_RELAY));
+    map.insert(key, Arc::downgrade(&sem));
+    sem
 }
 
 /// Validate and normalize a player-chosen recovery relay URL.
@@ -213,15 +233,17 @@ pub async fn publish_to_player_relay(
     let normalized = validate_player_relay_url(url, own_hosts).map_err(anyhow::Error::msg)?;
     let relay_sem = per_relay_semaphore(&normalized);
     tokio::time::timeout(wait, async {
+        // Acquire the per-relay permit BEFORE the global permit so queued requests to a single
+        // slow relay cannot hold and starve global capacity for other relays.
+        let _relay_permit = relay_sem
+            .acquire_owned()
+            .await
+            .map_err(|_| anyhow!("per-relay connection limiter closed"))?;
         let _global_permit = PLAYER_RELAY_GLOBAL_SEM
             .clone()
             .acquire_owned()
             .await
             .map_err(|_| anyhow!("player relay connection limiter closed"))?;
-        let _relay_permit = relay_sem
-            .acquire_owned()
-            .await
-            .map_err(|_| anyhow!("per-relay connection limiter closed"))?;
         let mut connection = Connection::open_checked(&normalized, own_hosts, wait).await?;
         for (_, event) in events {
             connection
@@ -256,15 +278,17 @@ pub async fn publish_and_read_back(
     let normalized = validate_player_relay_url(url, own_hosts)?;
     let relay_sem = per_relay_semaphore(&normalized);
     tokio::time::timeout(wait, async {
+        // Acquire the per-relay permit BEFORE the global permit so queued requests to a single
+        // slow relay cannot hold and starve global capacity for other relays.
+        let _relay_permit = relay_sem
+            .acquire_owned()
+            .await
+            .map_err(|_| "per-relay connection limiter closed".to_string())?;
         let _global_permit = PLAYER_RELAY_GLOBAL_SEM
             .clone()
             .acquire_owned()
             .await
             .map_err(|_| "player relay connection limiter closed".to_string())?;
-        let _relay_permit = relay_sem
-            .acquire_owned()
-            .await
-            .map_err(|_| "per-relay connection limiter closed".to_string())?;
         let connection = Connection::open_checked(&normalized, own_hosts, wait)
             .await
             .map_err(|e| e.to_string())?;
@@ -917,5 +941,23 @@ mod tests {
             .await
             .unwrap_err();
         assert!(err.to_string().contains("not a public"));
+    }
+
+    #[test]
+    fn per_relay_semaphore_canonicalizes_by_host_port_and_uses_weak_entries() {
+        let s1 = per_relay_semaphore("wss://relay.example.com/path1?token=a");
+        let s2 = per_relay_semaphore("wss://RELAY.EXAMPLE.COM:443/path2?token=b");
+        assert!(
+            Arc::ptr_eq(&s1, &s2),
+            "different paths/queries on the same relay host:port must share one semaphore"
+        );
+        let s3 = per_relay_semaphore("wss://relay.example.com:8443/");
+        assert!(!Arc::ptr_eq(&s1, &s3));
+        let weak = Arc::downgrade(&s3);
+        drop(s3);
+        assert!(
+            weak.upgrade().is_none(),
+            "per-host map must not retain strong references after active tasks complete"
+        );
     }
 }

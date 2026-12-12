@@ -98,7 +98,9 @@ use tokio::{
 };
 use tokio_util::{sync::CancellationToken, task::TaskTracker};
 use tower_governor::{
-    governor::GovernorConfigBuilder, key_extractor::PeerIpKeyExtractor, GovernorLayer,
+    governor::GovernorConfigBuilder,
+    key_extractor::{KeyExtractor, PeerIpKeyExtractor},
+    GovernorError, GovernorLayer,
 };
 use tower_http::{
     compression::{
@@ -1184,7 +1186,12 @@ pub async fn build_app(
         network: config.bitcoin_settings.network.to_string(),
         coordinator,
         operator_inventory: Arc::new(crate::infra::refresh_cache::RefreshCache::new()),
-        satellite: Arc::new(crate::infra::refresh_cache::RefreshCache::new()),
+        satellite: Arc::new(crate::infra::refresh_cache::RefreshCache::with_limits(
+            crate::api::satellite::MAX_CACHE_KEYS,
+            crate::api::satellite::MAX_CACHE_BYTES,
+            crate::api::satellite::CACHE_IDLE_TTL,
+            crate::api::satellite::Loop::byte_len,
+        )),
         hourly: Arc::new(crate::infra::refresh_cache::RefreshCache::new()),
         users_info,
         leaderboards,
@@ -1468,8 +1475,8 @@ pub fn app(app_state: Arc<AppState>, api: &APISettings) -> Result<Router, anyhow
         )
         .layer(DefaultBodyLimit::max(crate::api::telemetry::MAX_BODY_BYTES));
 
-    // The feedback form has its own limits (domain::feedback), so it never uses up a
-    // client's request limit either.
+    // The feedback and mainnet-signup forms have domain-level PoW + quota controls AND sit behind
+    // the per-client rate limiter so unauthenticated floods cannot bypass request throttling.
     let feedback = Router::new()
         .route(
             "/mainnet-signup",
@@ -1496,6 +1503,29 @@ pub fn app(app_state: Arc<AppState>, api: &APISettings) -> Result<Router, anyhow
         .layer(DefaultBodyLimit::max(
             crate::api::routes::FEEDBACK_MAX_BODY_BYTES,
         ));
+    let feedback = limited(
+        feedback,
+        &api.rate_limit,
+        api.rate_limit.per_second,
+        api.rate_limit.burst,
+    )?;
+
+    // Satellite loops proxy NOAA on cache miss; keep them behind the per-client rate limiter.
+    let satellite_routes = Router::new()
+        .route(
+            crate::api::satellite::SATELLITE_PATH,
+            get(crate::api::satellite::serve_satellite),
+        )
+        .route(
+            crate::api::satellite::SECTOR_LOOP_PATH,
+            get(crate::api::satellite::serve_sector_loop),
+        );
+    let satellite_routes = limited(
+        satellite_routes,
+        &api.rate_limit,
+        api.rate_limit.per_second,
+        api.rate_limit.burst,
+    )?;
 
     // The wallet also fetches the assigned enclave's attestation from Keymeld. Pages look up
     // the player's Satchel address and post the Satchel sign-in form, when it is configured.
@@ -1543,6 +1573,7 @@ pub fn app(app_state: Arc<AppState>, api: &APISettings) -> Result<Router, anyhow
         .merge(api_routes)
         .merge(telemetry)
         .merge(feedback)
+        .merge(satellite_routes)
         .merge(static_files(&app_state))
         .layer(compression())
         .layer(Extension(replay))
@@ -1557,6 +1588,29 @@ pub fn app(app_state: Arc<AppState>, api: &APISettings) -> Result<Router, anyhow
         ))
         .with_state(app_state)
         .layer(cors))
+}
+
+/// Key rate-limit buckets by the client IP resolved by `request_context_middleware` (which honors
+/// `http_context.client_ip_header` ONLY when the TCP peer is in `http_context.trusted_proxies`),
+/// falling back to the raw TCP peer IP when no `RequestContext` extension is present.
+#[derive(Clone, Debug)]
+struct RequestContextIpKeyExtractor;
+
+impl KeyExtractor for RequestContextIpKeyExtractor {
+    type Key = std::net::IpAddr;
+
+    fn extract<T>(&self, req: &axum::http::Request<T>) -> Result<Self::Key, GovernorError> {
+        if let Some(ctx) = req
+            .extensions()
+            .get::<crate::api::request_context::RequestContext>()
+        {
+            return Ok(ctx.ip);
+        }
+        if let Some(ctx) = crate::api::request_context::current() {
+            return Ok(ctx.ip);
+        }
+        PeerIpKeyExtractor.extract(req)
+    }
 }
 
 /// Per-client limit on every route of `router`, unless limiting is off.
@@ -1576,7 +1630,7 @@ fn limited<S: Clone + Send + Sync + 'static>(
                 1_000_000_000_u64.div_ceil(u64::from(per_second.max(1))),
             ))
             .burst_size(burst.max(1))
-            .key_extractor(PeerIpKeyExtractor)
+            .key_extractor(RequestContextIpKeyExtractor)
             .finish()
             .ok_or_else(|| anyhow!("Invalid request rate limit configuration"))?,
     );
@@ -1810,14 +1864,6 @@ fn static_files(state: &AppState) -> Router<Arc<AppState>> {
         .route(
             "/weatherstar/{*path}",
             get(crate::api::weatherstar::serve_weatherstar),
-        )
-        .route(
-            crate::api::satellite::SATELLITE_PATH,
-            get(crate::api::satellite::serve_satellite),
-        )
-        .route(
-            crate::api::satellite::SECTOR_LOOP_PATH,
-            get(crate::api::satellite::serve_sector_loop),
         )
 }
 
@@ -4536,6 +4582,41 @@ mod startup_tests {
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
             .as_secs()
+    }
+
+    #[tokio::test]
+    async fn rate_limiter_keys_by_trusted_proxy_client_ip_instead_of_shared_peer() {
+        let test = TestState::start_with(|settings| {
+            settings.pow_settings.enabled = true;
+            settings.api_settings.rate_limit.enabled = true;
+            settings.api_settings.rate_limit.auth_per_second = 1;
+            settings.api_settings.rate_limit.auth_burst = 1;
+            settings.http_context.trusted_proxies = vec!["127.0.0.1/32".into()];
+        })
+        .await;
+        let public = test.public();
+        let peer: SocketAddr = "127.0.0.1:43210".parse().unwrap();
+
+        let make_req = |client_ip: &str| {
+            let mut req = request("POST", "/api/v1/users/pow", &[("x-real-ip", client_ip)], "");
+            req.extensions_mut().insert(ConnectInfo(peer));
+            req
+        };
+
+        // First client consumes its burst of 1 and gets 429 on its second immediate call.
+        let (status, _, _) = send(&public, make_req("198.51.100.10")).await;
+        assert_eq!(status, StatusCode::OK);
+        let (status, _, _) = send(&public, make_req("198.51.100.10")).await;
+        assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
+
+        // A second distinct client arriving via the SAME trusted proxy peer gets its own bucket.
+        let (status, _, _) = send(&public, make_req("198.51.100.11")).await;
+        assert_eq!(
+            status,
+            StatusCode::OK,
+            "second client behind trusted proxy must not be locked out by first client"
+        );
+        test.stop().await;
     }
 }
 

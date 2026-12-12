@@ -131,7 +131,7 @@ echo "S3 sync propagation window complete"
 step "Cleaning standby PVC (${DEPLOY_PREFIX}-${STANDBY})"
 CLEANUP_POD="pvc-cleanup-${STANDBY}-$(date +%s)"
 CLEANUP_CMD="echo Cleaning PVC files...; find $MOUNT_PATH -type f -name '*.db' -exec rm -fv {} +; find $MOUNT_PATH -type f -name '*.db-shm' -exec rm -fv {} +; find $MOUNT_PATH -type f -name '*.db-wal' -exec rm -fv {} +; find $MOUNT_PATH -type f -name '*.sqlite' -exec rm -fv {} +; find $MOUNT_PATH -type f -name '*.sqlite-shm' -exec rm -fv {} +; find $MOUNT_PATH -type f -name '*.sqlite-wal' -exec rm -fv {} +; find $MOUNT_PATH -type d -name '*-litestream' -exec rm -rfv {} + 2>/dev/null; echo PVC cleaned"
-printf '{"apiVersion":"v1","kind":"Pod","metadata":{"name":"%s"},"spec":{"restartPolicy":"Never","containers":[{"name":"cleanup","image":"alpine:latest","command":["sh","-c","%s"],"volumeMounts":[{"name":"data","mountPath":"%s"}]}],"volumes":[{"name":"data","persistentVolumeClaim":{"claimName":"%s"}}]}}' \
+printf '{"apiVersion":"v1","kind":"Pod","metadata":{"name":"%s"},"spec":{"restartPolicy":"Never","containers":[{"name":"cleanup","image":"alpine:3.21","command":["sh","-c","%s"],"volumeMounts":[{"name":"data","mountPath":"%s"}]}],"volumes":[{"name":"data","persistentVolumeClaim":{"claimName":"%s"}}]}}' \
   "$CLEANUP_POD" "$CLEANUP_CMD" "$MOUNT_PATH" "${DEPLOY_PREFIX}-${STANDBY}" \
   | kubectl -n "$NAMESPACE" apply -f - 2>/dev/null || echo "WARNING: Failed to create cleanup pod"
 echo "Waiting for cleanup pod to complete..."
@@ -151,7 +151,7 @@ kubectl -n "$NAMESPACE" delete pod "$CLEANUP_POD" --ignore-not-found 2>/dev/null
 # and the standby starts with old/corrupt data.
 step "Verifying standby PVC is clean"
 VERIFY_POD="pvc-verify-${STANDBY}-$(date +%s)"
-printf '{"apiVersion":"v1","kind":"Pod","metadata":{"name":"%s"},"spec":{"restartPolicy":"Never","containers":[{"name":"verify","image":"alpine:latest","command":["sh","-c","find %s -name '"'"'*.db'"'"' -o -name '"'"'*.sqlite'"'"' -o -name '"'"'*-litestream'"'"' 2>/dev/null | wc -l"],"volumeMounts":[{"name":"data","mountPath":"%s"}]}],"volumes":[{"name":"data","persistentVolumeClaim":{"claimName":"%s"}}]}}' \
+printf '{"apiVersion":"v1","kind":"Pod","metadata":{"name":"%s"},"spec":{"restartPolicy":"Never","containers":[{"name":"verify","image":"alpine:3.21","command":["sh","-c","find %s -name '"'"'*.db'"'"' -o -name '"'"'*.sqlite'"'"' -o -name '"'"'*-litestream'"'"' 2>/dev/null | wc -l"],"volumeMounts":[{"name":"data","mountPath":"%s"}]}],"volumes":[{"name":"data","persistentVolumeClaim":{"claimName":"%s"}}]}}' \
   "$VERIFY_POD" "$MOUNT_PATH" "$MOUNT_PATH" "${DEPLOY_PREFIX}-${STANDBY}" \
   | kubectl -n "$NAMESPACE" apply -f - 2>/dev/null || echo "WARNING: Failed to create verify pod"
 for i in $(seq 1 30); do
@@ -191,7 +191,7 @@ STANDBY_NODE=$(kubectl -n "$NAMESPACE" get pod \
   -o jsonpath='{.items[0].spec.nodeName}' 2>/dev/null)
 INTEGRITY_POD="db-integrity-${STANDBY}-$(date +%s)"
 INTEGRITY_CMD="apk add --no-cache sqlite >/dev/null 2>&1 && find $MOUNT_PATH -name '*.db' -o -name '*.sqlite' | while read db; do result=\$(sqlite3 \"\$db\" 'PRAGMA quick_check;' 2>&1); if [ \"\$result\" != 'ok' ]; then echo \"FAILED:\$db:\$result\"; fi; done; echo DONE"
-printf '{"apiVersion":"v1","kind":"Pod","metadata":{"name":"%s"},"spec":{"nodeName":"%s","restartPolicy":"Never","containers":[{"name":"check","image":"alpine:latest","command":["sh","-c","%s"],"volumeMounts":[{"name":"data","mountPath":"%s"}]}],"volumes":[{"name":"data","persistentVolumeClaim":{"claimName":"%s"}}]}}' \
+printf '{"apiVersion":"v1","kind":"Pod","metadata":{"name":"%s"},"spec":{"nodeName":"%s","restartPolicy":"Never","containers":[{"name":"check","image":"alpine:3.21","command":["sh","-c","%s"],"volumeMounts":[{"name":"data","mountPath":"%s"}]}],"volumes":[{"name":"data","persistentVolumeClaim":{"claimName":"%s"}}]}}' \
   "$INTEGRITY_POD" "$STANDBY_NODE" "$INTEGRITY_CMD" "$MOUNT_PATH" "${DEPLOY_PREFIX}-${STANDBY}" \
   | kubectl -n "$NAMESPACE" apply -f - 2>/dev/null || echo "WARNING: Failed to create integrity check pod"
 for i in $(seq 1 60); do
@@ -213,7 +213,7 @@ if echo "$DB_INTEGRITY" | grep -q "FAILED:"; then
 
   REPAIR_POD="db-repair-${STANDBY}-$(date +%s)"
   REPAIR_CMD="apk add --no-cache sqlite >/dev/null 2>&1 && find $MOUNT_PATH -name '*.db' -o -name '*.sqlite' | while read db; do sqlite3 \"\$db\" 'REINDEX; VACUUM;' 2>&1; result=\$(sqlite3 \"\$db\" 'PRAGMA integrity_check;' 2>&1); if [ \"\$result\" != 'ok' ]; then echo \"FAILED:\$db:\$result\"; fi; done; echo DONE"
-  printf '{"apiVersion":"v1","kind":"Pod","metadata":{"name":"%s"},"spec":{"nodeName":"%s","restartPolicy":"Never","containers":[{"name":"repair","image":"alpine:latest","command":["sh","-c","%s"],"volumeMounts":[{"name":"data","mountPath":"%s"}]}],"volumes":[{"name":"data","persistentVolumeClaim":{"claimName":"%s"}}]}}' \
+  printf '{"apiVersion":"v1","kind":"Pod","metadata":{"name":"%s"},"spec":{"nodeName":"%s","restartPolicy":"Never","containers":[{"name":"repair","image":"alpine:3.21","command":["sh","-c","%s"],"volumeMounts":[{"name":"data","mountPath":"%s"}]}],"volumes":[{"name":"data","persistentVolumeClaim":{"claimName":"%s"}}]}}' \
     "$REPAIR_POD" "$STANDBY_NODE" "$REPAIR_CMD" "$MOUNT_PATH" "${DEPLOY_PREFIX}-${STANDBY}" \
     | kubectl -n "$NAMESPACE" apply -f - 2>/dev/null || true
   for i in $(seq 1 60); do
@@ -251,7 +251,7 @@ if [[ "$WEATHER_RESTORE_ENABLED" == "true" ]]; then
 
   step "Checking weather data on standby PVC"
   WEATHER_CHECK_POD="weather-check-${STANDBY}-$(date +%s)"
-  printf '{"apiVersion":"v1","kind":"Pod","metadata":{"name":"%s"},"spec":{"nodeName":"%s","restartPolicy":"Never","containers":[{"name":"check","image":"alpine:latest","command":["sh","-c","find %s -name '"'"'*.parquet'"'"' 2>/dev/null | wc -l"],"volumeMounts":[{"name":"data","mountPath":"%s"}]}],"volumes":[{"name":"data","persistentVolumeClaim":{"claimName":"%s"}}]}}' \
+  printf '{"apiVersion":"v1","kind":"Pod","metadata":{"name":"%s"},"spec":{"nodeName":"%s","restartPolicy":"Never","containers":[{"name":"check","image":"alpine:3.21","command":["sh","-c","find %s -name '"'"'*.parquet'"'"' 2>/dev/null | wc -l"],"volumeMounts":[{"name":"data","mountPath":"%s"}]}],"volumes":[{"name":"data","persistentVolumeClaim":{"claimName":"%s"}}]}}' \
     "$WEATHER_CHECK_POD" "$STANDBY_NODE" "$WEATHER_DATA_DIR" "$MOUNT_PATH" "${DEPLOY_PREFIX}-${STANDBY}" \
     | kubectl -n "$NAMESPACE" apply -f - 2>/dev/null || echo "WARNING: Failed to create weather check pod"
   for i in $(seq 1 30); do
@@ -275,7 +275,7 @@ if [[ "$WEATHER_RESTORE_ENABLED" == "true" ]]; then
 
     RESTORE_POD="weather-restore-${STANDBY}-$(date +%s)"
     RESTORE_CMD="mkdir -p ${WEATHER_DATA_DIR} && aws s3 sync s3://${WEATHER_S3_BUCKET}/weather_data/ ${WEATHER_DATA_DIR}/ --region ${WEATHER_S3_REGION} --only-show-errors && TOTAL=\$(find ${WEATHER_DATA_DIR} -name '*.parquet' 2>/dev/null | wc -l) && echo \"Restored \$TOTAL parquet files\""
-    printf '{"apiVersion":"v1","kind":"Pod","metadata":{"name":"%s"},"spec":{"nodeName":"%s","restartPolicy":"Never","containers":[{"name":"restore","image":"amazon/aws-cli:latest","command":["sh","-c","%s"],"volumeMounts":[{"name":"data","mountPath":"%s"}]}],"volumes":[{"name":"data","persistentVolumeClaim":{"claimName":"%s"}}]}}' \
+    printf '{"apiVersion":"v1","kind":"Pod","metadata":{"name":"%s"},"spec":{"nodeName":"%s","restartPolicy":"Never","containers":[{"name":"restore","image":"amazon/aws-cli:2.22.35","command":["sh","-c","%s"],"volumeMounts":[{"name":"data","mountPath":"%s"}]}],"volumes":[{"name":"data","persistentVolumeClaim":{"claimName":"%s"}}]}}' \
       "$RESTORE_POD" "$STANDBY_NODE" "$RESTORE_CMD" "$MOUNT_PATH" "${DEPLOY_PREFIX}-${STANDBY}" \
       | kubectl -n "$NAMESPACE" apply -f - 2>/dev/null || echo "WARNING: Failed to create weather restore pod"
 

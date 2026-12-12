@@ -87,12 +87,20 @@ impl<V> Slot<V> {
 
 pub struct RefreshCache<K, V> {
     slots: Mutex<HashMap<K, Slot<V>>>,
+    max_keys: usize,
+    max_bytes: Option<usize>,
+    idle_ttl: Option<Duration>,
+    size_of: Option<fn(&V) -> usize>,
 }
 
 impl<K, V> Default for RefreshCache<K, V> {
     fn default() -> Self {
         Self {
             slots: Mutex::new(HashMap::new()),
+            max_keys: MAX_KEYS,
+            max_bytes: None,
+            idle_ttl: None,
+            size_of: None,
         }
     }
 }
@@ -104,6 +112,81 @@ where
 {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Create a cache with explicit key count, aggregate byte budget, and idle eviction TTL.
+    /// When `max_bytes` is exceeded or entries sit unread longer than `idle_ttl`, the least
+    /// recently read non-refreshing slots are evicted.
+    pub fn with_limits(
+        max_keys: usize,
+        max_bytes: usize,
+        idle_ttl: Duration,
+        size_of: fn(&V) -> usize,
+    ) -> Self {
+        Self {
+            slots: Mutex::new(HashMap::new()),
+            max_keys: max_keys.max(1),
+            max_bytes: Some(max_bytes),
+            idle_ttl: Some(idle_ttl),
+            size_of: Some(size_of),
+        }
+    }
+
+    fn evict_locked(&self, slots: &mut HashMap<K, Slot<V>>, protect: Option<&K>) {
+        if let Some(idle_ttl) = self.idle_ttl {
+            slots.retain(|k, slot| {
+                protect == Some(k)
+                    || slot.state.borrow().refreshing
+                    || slot.read_at.elapsed() < idle_ttl
+            });
+        }
+        while slots.len() > self.max_keys {
+            let oldest = slots
+                .iter()
+                .filter(|(k, slot)| protect != Some(*k) && !slot.state.borrow().refreshing)
+                .min_by_key(|(_, slot)| slot.read_at)
+                .map(|(k, _)| k.clone());
+            let Some(oldest) = oldest else {
+                break;
+            };
+            slots.remove(&oldest);
+        }
+        if let (Some(max_bytes), Some(size_of)) = (self.max_bytes, self.size_of) {
+            let mut total_bytes: usize = slots
+                .values()
+                .map(|slot| {
+                    slot.state
+                        .borrow()
+                        .latest
+                        .as_ref()
+                        .map(|fetched| size_of(&fetched.value))
+                        .unwrap_or(0)
+                })
+                .sum();
+            while total_bytes > max_bytes {
+                let oldest = slots
+                    .iter()
+                    .filter_map(|(k, slot)| {
+                        if protect == Some(k) || slot.state.borrow().refreshing {
+                            return None;
+                        }
+                        let bytes = slot
+                            .state
+                            .borrow()
+                            .latest
+                            .as_ref()
+                            .map(|fetched| size_of(&fetched.value))
+                            .unwrap_or(0);
+                        (bytes > 0).then(|| (k.clone(), slot.read_at, bytes))
+                    })
+                    .min_by_key(|(_, read_at, _)| *read_at);
+                let Some((oldest_key, _, bytes)) = oldest else {
+                    break;
+                };
+                slots.remove(&oldest_key);
+                total_bytes = total_bytes.saturating_sub(bytes);
+            }
+        }
     }
 
     /// The value for `key`. Older than `ttl`, or missing, it is refreshed with `fetch` in the
@@ -211,7 +294,8 @@ where
         Fut: Future<Output = anyhow::Result<V>> + Send + 'static,
     {
         let mut slots = self.slots.lock().unwrap_or_else(PoisonError::into_inner);
-        if slots.len() >= MAX_KEYS && !slots.contains_key(key) {
+        self.evict_locked(&mut slots, Some(key));
+        if slots.len() >= self.max_keys && !slots.contains_key(key) {
             let oldest = slots
                 .iter()
                 .filter(|(_, slot)| !slot.state.borrow().refreshing)
@@ -255,7 +339,8 @@ where
 /// cancelled still ends the refresh, as a failure, instead of leaving it running forever.
 struct Refresh<K, V>
 where
-    K: Eq + Hash + std::fmt::Debug,
+    K: Eq + Hash + Clone + std::fmt::Debug + Send + Sync + 'static,
+    V: Send + Sync + 'static,
 {
     cache: Arc<RefreshCache<K, V>>,
     key: K,
@@ -264,7 +349,8 @@ where
 
 impl<K, V> Refresh<K, V>
 where
-    K: Eq + Hash + std::fmt::Debug,
+    K: Eq + Hash + Clone + std::fmt::Debug + Send + Sync + 'static,
+    V: Send + Sync + 'static,
 {
     fn finish(mut self, result: anyhow::Result<V>) {
         self.result = Some(result);
@@ -274,7 +360,8 @@ where
 
 impl<K, V> Drop for Refresh<K, V>
 where
-    K: Eq + Hash + std::fmt::Debug,
+    K: Eq + Hash + Clone + std::fmt::Debug + Send + Sync + 'static,
+    V: Send + Sync + 'static,
 {
     fn drop(&mut self) {
         let result = self.result.take();
@@ -294,6 +381,7 @@ where
                     state.latest = Some(Arc::new(Fetched::new(value)));
                     state.refreshing = false;
                 });
+                self.cache.evict_locked(&mut slots, Some(&self.key));
             }
             Some(Err(e)) => {
                 slot.failed_at = Some(Instant::now());
@@ -549,5 +637,39 @@ mod tests {
         let good = counting(&calls, Duration::ZERO, Ok(5));
         let read = cache.get(1, HOUR, Duration::from_secs(5), good).await;
         assert_eq!(read.value(), Some(&5));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn byte_budget_and_idle_ttl_evict_oldest_entries() {
+        let cache = Arc::new(RefreshCache::<u8, Vec<u8>>::with_limits(
+            16,
+            100,
+            Duration::from_secs(60),
+            Vec::len,
+        ));
+        let _ = cache
+            .get_fresh(1, HOUR, Duration::from_secs(1), || async {
+                Ok(vec![1; 60])
+            })
+            .await;
+        tokio::time::sleep(Duration::from_secs(5)).await;
+        let _ = cache
+            .get_fresh(2, HOUR, Duration::from_secs(1), || async {
+                Ok(vec![2; 60])
+            })
+            .await;
+        // 60 + 60 > 100 byte budget: key 1 (older) is evicted, key 2 stays.
+        assert!(cache.peek(&1).is_none());
+        assert!(cache.peek(&2).is_some());
+
+        // Advance past idle TTL; reading another key evicts idle key 2.
+        tokio::time::sleep(Duration::from_secs(61)).await;
+        let _ = cache
+            .get_fresh(3, HOUR, Duration::from_secs(1), || async {
+                Ok(vec![3; 20])
+            })
+            .await;
+        assert!(cache.peek(&2).is_none());
+        assert!(cache.peek(&3).is_some());
     }
 }

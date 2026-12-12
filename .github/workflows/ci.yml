@@ -25,8 +25,8 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: "20"
       # These tests load template JavaScript directly and mock browser/WASM APIs.
@@ -40,8 +40,8 @@ jobs:
     name: Release Metadata and Packaging
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
         with:
           python-version: "3.12"
       - run: python3 -m unittest discover -s scripts -p 'test_release.py' -v
@@ -55,8 +55,8 @@ jobs:
     name: Format
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with:
           components: rustfmt
       - run: cargo fmt --all -- --check
@@ -66,7 +66,7 @@ jobs:
     name: Clippy
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       - name: Free build space in the background
         run: |
@@ -75,7 +75,7 @@ jobs:
 
       - name: Cache SQLite installation
         id: sqlite-cache
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           key: sqlite-3500400-v2-ubuntu-24.04-${{ runner.arch }}
           path: ${{ env.SQLITE_DIR }}
@@ -116,11 +116,11 @@ jobs:
           echo "SQLITE3_LIB_DIR=${{ env.SQLITE_DIR }}/lib" >> $GITHUB_ENV
           echo "SQLITE3_INCLUDE_DIR=${{ env.SQLITE_DIR }}/include" >> $GITHUB_ENV
 
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with:
           components: clippy
 
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           key: ubuntu-24.04-${{ runner.arch }}
 
@@ -131,7 +131,7 @@ jobs:
     name: Test
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       - name: Free build space in the background
         run: |
@@ -140,7 +140,7 @@ jobs:
 
       - name: Cache SQLite installation
         id: sqlite-cache
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           key: sqlite-3500400-v2-ubuntu-24.04-${{ runner.arch }}
           path: ${{ env.SQLITE_DIR }}
@@ -181,13 +181,13 @@ jobs:
           echo "SQLITE3_LIB_DIR=${{ env.SQLITE_DIR }}/lib" >> $GITHUB_ENV
           echo "SQLITE3_INCLUDE_DIR=${{ env.SQLITE_DIR }}/include" >> $GITHUB_ENV
 
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
 
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           key: ubuntu-24.04-${{ runner.arch }}
 
-      - uses: taiki-e/install-action@v2
+      - uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2
         with:
           tool: cargo-nextest
 
@@ -202,7 +202,7 @@ jobs:
     name: Build
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       - name: Free build space in the background
         run: |
@@ -211,7 +211,7 @@ jobs:
 
       - name: Cache SQLite installation
         id: sqlite-cache
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           key: sqlite-3500400-v2-ubuntu-24.04-${{ runner.arch }}
           path: ${{ env.SQLITE_DIR }}
@@ -252,9 +252,9 @@ jobs:
           echo "SQLITE3_LIB_DIR=${{ env.SQLITE_DIR }}/lib" >> $GITHUB_ENV
           echo "SQLITE3_INCLUDE_DIR=${{ env.SQLITE_DIR }}/include" >> $GITHUB_ENV
 
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
 
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           key: ubuntu-24.04-${{ runner.arch }}
 
@@ -264,7 +264,7 @@ jobs:
         run: cargo build -p coordinator --features e2e-testing --locked --profile ci
 
       - name: Upload coordinator binary
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: coordinator-binary
           path: target/ci/coordinator
@@ -277,16 +277,16 @@ jobs:
     name: Build WASM
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with:
           targets: wasm32-unknown-unknown
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           key: ubuntu-24.04-${{ runner.arch }}
 
       - name: Install wasm-pack
-        uses: taiki-e/install-action@v2
+        uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2
         with:
           tool: wasm-pack
 
@@ -320,7 +320,7 @@ jobs:
           CFLAGS_wasm32_unknown_unknown: "-Wno-error=implicit-function-declaration"
 
       - name: Upload UI assets
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: ui-assets
           path: crates/public_ui/
@@ -335,16 +335,16 @@ jobs:
     needs: [build, build-wasm, ui-unit]
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       - name: Download coordinator binary
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: coordinator-binary
           path: ./target/release
 
       - name: Download UI assets
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: ui-assets
           path: ./crates/public_ui
@@ -358,7 +358,7 @@ jobs:
           openssl ecparam -name secp256k1 -genkey -noout -out creds/coordinator_private_key.pem
 
       - name: Setup Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: "20"
           cache: "npm"
@@ -375,7 +375,7 @@ jobs:
 
       - name: Cache Playwright browsers
         id: playwright-cache
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: ~/.cache/ms-playwright
           key: playwright-ubuntu-24.04-${{ runner.arch }}-${{ steps.playwright-version.outputs.version }}
@@ -403,7 +403,7 @@ jobs:
           CI: true
 
       - name: Upload Playwright report
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: always()
         with:
           name: playwright-report

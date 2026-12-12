@@ -98,7 +98,8 @@ pub struct PasskeyKeyRecord {
     #[serde(rename = "type")]
     pub record_type: String,
     pub network: String,
-    pub user_pubkey: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub user_pubkey: Option<String>,
     pub copies: Vec<crate::domain::users::StoredPasskeyCopy>,
 }
 
@@ -344,20 +345,33 @@ impl Recovery {
 
     pub fn key_record(
         &self,
-        user: &PublicKey,
+        _user: &PublicKey,
         copies: Vec<crate::domain::users::StoredPasskeyCopy>,
     ) -> PasskeyKeyRecord {
+        // Strip plaintext identity metadata (`user_pubkey`, `npub`, `label`) before publishing
+        // `<blind>:key` to public Nostr relays; passkey recovery already gets `user` from WebAuthn.
+        let stripped = copies
+            .into_iter()
+            .map(|mut copy| {
+                copy.npub.clear();
+                copy.label = None;
+                copy
+            })
+            .collect();
         PasskeyKeyRecord {
             v: 1,
             record_type: "key".into(),
             network: self.network(),
-            user_pubkey: user.to_hex(),
-            copies,
+            user_pubkey: None,
+            copies: stripped,
         }
     }
 
     /// Sign `<blind>:key` with plain JSON content (not NIP-44) so a passkey on `/recover` can
     /// read it before unsealing `nsec`.
+    ///
+    /// Omit the `["b", "<blind>"]` tag so public relay observers cannot link `<blind>:key` to the
+    /// player's NIP-44 wallet/entry events via `#b` queries; recovery fetches by `#d` alone.
     pub fn key_event(
         &self,
         user: &PublicKey,
@@ -365,13 +379,9 @@ impl Recovery {
         created_at: i64,
     ) -> Result<Event, anyhow::Error> {
         let content = serde_json::to_string(record)?;
-        let blind = self.blind(user);
         self.sign(
             content,
-            vec![
-                Tag::identifier(self.key_d_tag(user)),
-                Tag::parse(["b", blind.as_str()])?,
-            ],
+            vec![Tag::identifier(self.key_d_tag(user))],
             created_at,
         )
     }

@@ -34,6 +34,7 @@ const HKDF_SALT_DOMAIN: &[u8] = b"5day4cast-passkey-seal-v1";
 pub struct PasskeySealedCopy {
     pub v: u8,
     pub credential_id: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub npub: String,
     pub cipher: String,
     pub nonce: String,
@@ -44,13 +45,18 @@ pub struct PasskeySealedCopy {
 
 /// Plain-JSON recovery record published at `<blind>:key` (kind 30078) and embedded in v2 recovery
 /// files so a passkey on `5day4cast.com/recover` can unseal `nsec` before reading NIP-44 records.
+///
+/// Privacy-preserving v1 records omit `user_pubkey`, `copies[*].npub`, and `copies[*].label` so
+/// public relays cannot correlate `<blind>:key` back to a player's Nostr identity; the recovery
+/// client supplies `user` from WebAuthn `userHandle` and binds it via `<blind>:key` + AEAD AAD.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PasskeyKeyRecord {
     pub v: u8,
     #[serde(rename = "type")]
     pub record_type: String,
     pub network: String,
-    pub user_pubkey: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub user_pubkey: Option<String>,
     pub copies: Vec<PasskeySealedCopy>,
 }
 
@@ -116,8 +122,10 @@ pub fn unseal_from_events(
         let Ok(record) = serde_json::from_str::<PasskeyKeyRecord>(&ev.content) else {
             continue;
         };
-        if record.user_pubkey != user.to_hex() {
-            continue;
+        if let Some(ref record_pubkey) = record.user_pubkey {
+            if record_pubkey != &user.to_hex() {
+                continue;
+            }
         }
         let ts = ev.created_at;
         if newest.as_ref().is_none_or(|(best, _)| ts >= *best) {
@@ -129,7 +137,8 @@ pub fn unseal_from_events(
         "No verified passkey backup record (<blind>:key) was found on the relays or in the recovery file."
             .to_string()
     })?;
-    let nsec = unseal_from_key_record(&record, credential_id, &prf)?;
+    let expected_npub = encode_npub(user);
+    let nsec = unseal_from_key_record_for_npub(&record, Some(&expected_npub), credential_id, &prf)?;
     let sk = SecretKey::parse(&nsec).map_err(|_| "Unsealed key is invalid.".to_string())?;
     if sk.public_key() != *user {
         return Err("Unsealed recovery key does not match the passkey's public key.".into());
@@ -211,6 +220,16 @@ pub fn unseal_nsec_with_prf(
     copy: &PasskeySealedCopy,
     prf_output: &[u8; 32],
 ) -> Result<Zeroizing<String>, String> {
+    unseal_nsec_with_prf_for_npub(copy, None, prf_output)
+}
+
+/// Like [`unseal_nsec_with_prf`], falling back to `fallback_npub` when the relay-published copy
+/// omits plaintext `npub` for privacy.
+pub fn unseal_nsec_with_prf_for_npub(
+    copy: &PasskeySealedCopy,
+    fallback_npub: Option<&str>,
+    prf_output: &[u8; 32],
+) -> Result<Zeroizing<String>, String> {
     if copy.v != PASSKEY_SEAL_VERSION {
         return Err(format!("Unsupported passkey backup version v{}.", copy.v));
     }
@@ -220,6 +239,14 @@ pub fn unseal_nsec_with_prf(
     if copy.credential_id.trim().is_empty() {
         return Err("Passkey backup is missing credential_id.".into());
     }
+    let npub = if !copy.npub.trim().is_empty() {
+        copy.npub.trim()
+    } else {
+        fallback_npub
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| "Passkey backup is missing account npub.".to_string())?
+    };
     let nonce_bytes = BASE64
         .decode(copy.nonce.trim())
         .map_err(|_| "Passkey backup nonce is invalid base64.".to_string())?;
@@ -229,9 +256,9 @@ pub fn unseal_nsec_with_prf(
     let ciphertext = BASE64
         .decode(copy.ciphertext.trim())
         .map_err(|_| "Passkey backup ciphertext is invalid base64.".to_string())?;
-    let key = derive_aead_key(prf_output, copy.credential_id.trim(), copy.npub.trim())?;
+    let key = derive_aead_key(prf_output, copy.credential_id.trim(), npub)?;
     let cipher = XChaCha20Poly1305::new((&*key).into());
-    let aad = aad_bytes(copy.v, copy.credential_id.trim(), copy.npub.trim());
+    let aad = aad_bytes(copy.v, copy.credential_id.trim(), npub);
     let plaintext = Zeroizing::new(
         cipher
             .decrypt(
@@ -253,7 +280,7 @@ pub fn unseal_nsec_with_prf(
     let sk = SecretKey::parse(&sk_hex)
         .map_err(|_| "Unsealed bytes are not a valid Nostr secret key.".to_string())?;
     let derived_npub = encode_npub(&sk.public_key());
-    if derived_npub != copy.npub.trim() {
+    if derived_npub != npub {
         return Err("Unsealed recovery key does not match passkey account npub.".into());
     }
     Ok(encode_nsec(&sk))
@@ -262,6 +289,16 @@ pub fn unseal_nsec_with_prf(
 /// Unseal `nsec` from a `<blind>:key` `PasskeyKeyRecord`, matching `credential_id` when given.
 pub fn unseal_from_key_record(
     record: &PasskeyKeyRecord,
+    credential_id: &str,
+    prf_output: &[u8; 32],
+) -> Result<Zeroizing<String>, String> {
+    unseal_from_key_record_for_npub(record, None, credential_id, prf_output)
+}
+
+/// Like [`unseal_from_key_record`], supplying `fallback_npub` when copies omit plaintext `npub`.
+pub fn unseal_from_key_record_for_npub(
+    record: &PasskeyKeyRecord,
+    fallback_npub: Option<&str>,
     credential_id: &str,
     prf_output: &[u8; 32],
 ) -> Result<Zeroizing<String>, String> {
@@ -274,12 +311,12 @@ pub fn unseal_from_key_record(
     let cred = credential_id.trim();
     if !cred.is_empty() {
         if let Some(copy) = record.copies.iter().find(|c| c.credential_id == cred) {
-            return unseal_nsec_with_prf(copy, prf_output);
+            return unseal_nsec_with_prf_for_npub(copy, fallback_npub, prf_output);
         }
         return Err("No passkey backup copy matches this passkey credential.".into());
     }
     for copy in &record.copies {
-        if let Ok(nsec) = unseal_nsec_with_prf(copy, prf_output) {
+        if let Ok(nsec) = unseal_nsec_with_prf_for_npub(copy, fallback_npub, prf_output) {
             return Ok(nsec);
         }
     }
@@ -329,14 +366,16 @@ mod tests {
         tampered.credential_id = "cred-other".into();
         assert!(unseal_nsec_with_prf(&tampered, &prf1).is_err());
 
-        // Key record holds both copies and unseals by credential_id.
+        // Key record holds both copies and unseals by credential_id, both with legacy
+        // plaintext user_pubkey/npub and with privacy-stripped public relay copies.
         let sk = SecretKey::parse(&nsec).unwrap();
+        let npub = encode_npub(&sk.public_key());
         let record = PasskeyKeyRecord {
             v: 1,
             record_type: "key".into(),
             network: "signet".into(),
-            user_pubkey: sk.public_key().to_hex(),
-            copies: vec![copy1, copy2],
+            user_pubkey: Some(sk.public_key().to_hex()),
+            copies: vec![copy1.clone(), copy2.clone()],
         };
         assert_eq!(
             unseal_from_key_record(&record, "cred-phone", &prf2)
@@ -345,6 +384,28 @@ mod tests {
             nsec
         );
         assert!(unseal_from_key_record(&record, "cred-missing", &prf2).is_err());
+
+        let stripped_copy = PasskeySealedCopy {
+            npub: String::new(),
+            label: None,
+            ..copy2
+        };
+        let stripped_record = PasskeyKeyRecord {
+            v: 1,
+            record_type: "key".into(),
+            network: "signet".into(),
+            user_pubkey: None,
+            copies: vec![stripped_copy],
+        };
+        let json = serde_json::to_string(&stripped_record).unwrap();
+        assert!(!json.contains("user_pubkey"));
+        assert!(!json.contains(&npub));
+        assert_eq!(
+            unseal_from_key_record_for_npub(&stripped_record, Some(&npub), "cred-phone", &prf2)
+                .unwrap()
+                .as_str(),
+            nsec
+        );
     }
 
     #[test]

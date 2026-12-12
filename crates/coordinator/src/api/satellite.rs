@@ -3,13 +3,17 @@
 //! (`entry_form`). The server fetches each at most every [`REFRESH_AFTER`] and serves its own
 //! copy, so visitors share one download and never contact NOAA.
 
-use std::{ops::Range, sync::Arc, time::Duration};
+use std::{
+    ops::Range,
+    sync::{Arc, LazyLock},
+    time::Duration,
+};
 
 use axum::{
     body::Bytes,
     extract::{Path, State},
     http::{
-        header::{CACHE_CONTROL, CONTENT_TYPE, ETAG, IF_NONE_MATCH, IF_RANGE, RANGE},
+        header::{CACHE_CONTROL, CONTENT_TYPE, ETAG, IF_NONE_MATCH, IF_RANGE, LOCATION, RANGE},
         HeaderMap, HeaderValue, StatusCode,
     },
     response::{IntoResponse, Response},
@@ -20,6 +24,17 @@ use crate::{startup::AppState, templates::assets::serve_bytes};
 
 pub const SATELLITE_PATH: &str = "/satellite.mp4";
 pub const SECTOR_LOOP_PATH: &str = "/satellite/{sector}/{view}";
+/// Maximum distinct NOAA satellite loops kept in coordinator RAM at once.
+pub const MAX_CACHE_KEYS: usize = 32;
+/// Maximum aggregate MP4 payload bytes retained across all cached satellite loops.
+pub const MAX_CACHE_BYTES: usize = 128 * 1024 * 1024;
+/// Evict unread satellite loops from RAM after this idle period.
+pub const CACHE_IDLE_TTL: Duration = Duration::from_secs(15 * 60);
+/// Cap simultaneous outbound NOAA fetches across distinct satellite keys.
+const MAX_CONCURRENT_NOAA_FETCHES: usize = 4;
+
+static NOAA_FETCH_SEM: LazyLock<Arc<tokio::sync::Semaphore>> =
+    LazyLock::new(|| Arc::new(tokio::sync::Semaphore::new(MAX_CONCURRENT_NOAA_FETCHES)));
 pub const NOAA_BASE_URL: &str = "https://cdn.star.nesdis.noaa.gov";
 pub const USER_AGENT: &str = concat!(
     "coordinator/",
@@ -429,6 +444,10 @@ impl Loop {
         })
     }
 
+    pub fn byte_len(&self) -> usize {
+        self.video.len()
+    }
+
     #[cfg(test)]
     pub(crate) fn from_test_bytes(video: Bytes) -> anyhow::Result<Self> {
         Self::new(video, None)
@@ -474,22 +493,57 @@ fn sector_source(sector: &str, view: &str) -> Option<String> {
     ))
 }
 
-/// The cached loop, or 503 until a first download succeeds.
+fn cdn_redirect(url: &str) -> Option<Response> {
+    let location = HeaderValue::from_str(url).ok()?;
+    Some(
+        (
+            StatusCode::TEMPORARY_REDIRECT,
+            [
+                (LOCATION, location),
+                (
+                    CACHE_CONTROL,
+                    HeaderValue::from_static("public, max-age=300"),
+                ),
+            ],
+        )
+            .into_response(),
+    )
+}
+
+/// The cached loop, or 503 until a first download succeeds. When a mirrored CDN manifest
+/// holds this loop, redirects the client directly to the CDN instead of proxying into RAM.
 pub async fn serve_satellite(State(state): State<Arc<AppState>>, request: HeaderMap) -> Response {
+    if let Some(redirect) = state
+        .satellite_manifest
+        .as_ref()
+        .and_then(|manifest| manifest.conus_url())
+        .and_then(|url| cdn_redirect(&url))
+    {
+        return redirect;
+    }
     serve_cached(&state, SOURCE.to_owned(), request).await
 }
 
 /// A view of a region, fetched on its first request, or 404 for one not in [`SECTORS`] and
-/// [`VIEWS`].
+/// [`VIEWS`]. Redirects directly to the mirrored CDN when configured and present.
 pub async fn serve_sector_loop(
     State(state): State<Arc<AppState>>,
     Path((sector, view)): Path<(String, String)>,
     request: HeaderMap,
 ) -> Response {
-    match sector_source(&sector, &view) {
-        Some(source) => serve_cached(&state, source, request).await,
-        None => StatusCode::NOT_FOUND.into_response(),
+    let Some(source) = sector_source(&sector, &view) else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    let view_name = view.strip_suffix(".mp4").unwrap_or(&view);
+    if let Some(redirect) = state
+        .satellite_manifest
+        .as_ref()
+        .and_then(|manifest| manifest.sector_view_url(&sector, view_name))
+        .and_then(|url| cdn_redirect(&url))
+    {
+        return redirect;
     }
+    serve_cached(&state, source, request).await
 }
 
 async fn serve_cached(state: &AppState, source: String, request: HeaderMap) -> Response {
@@ -542,6 +596,11 @@ fn respond(mut request: HeaderMap, video: &Loop) -> Response {
 }
 
 async fn fetch(source: String, previous: Option<Loop>) -> anyhow::Result<Loop> {
+    let _permit = NOAA_FETCH_SEM
+        .clone()
+        .acquire_owned()
+        .await
+        .map_err(|_| anyhow::anyhow!("NOAA satellite fetch semaphore closed"))?;
     let client = reqwest::Client::builder()
         .timeout(Duration::from_secs(60))
         .user_agent(USER_AGENT)
