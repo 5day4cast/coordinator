@@ -1324,6 +1324,19 @@
         devShells = {
           default = devShell;
           e2e = e2eDevShell;
+          # Nightly toolchain + cargo-fuzz for libFuzzer targets under fuzz/.
+          fuzz = pkgs.mkShell {
+            buildInputs = commonBuildInputs ++ [
+              (pkgs.rust-bin.selectLatestNightlyWith (toolchain:
+                toolchain.minimal.override { extensions = [ "llvm-tools-preview" ]; }
+              ))
+              pkgs.cargo-fuzz
+              pkgs.just
+            ];
+            nativeBuildInputs = commonNativeBuildInputs;
+            inherit (commonEnvs) SQLX_OFFLINE RUST_LOG OPENSSL_NO_VENDOR;
+            CARGO_INCREMENTAL = "0";
+          };
         };
 
         # For CI: expose checks
