@@ -13,6 +13,8 @@
 //! that failed after arkd accepted it, therefore never pays twice or refunds a funded escrow.
 
 use std::collections::HashSet;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use anyhow::Context;
@@ -23,7 +25,7 @@ use uuid::Uuid;
 
 use crate::coins::{grouped, DAY_SECS};
 use crate::invoices::InvoiceWatches;
-use crate::lnd::{InvoiceState, Lnd};
+use crate::lnd::{InvoiceState, Lnd, MIN_HTLC_CLTV_MARGIN_BLOCKS};
 use crate::store::{Store, Swap, SwapState};
 use crate::wallet::ArkWallet;
 
@@ -102,6 +104,9 @@ pub struct Swapper {
     pub claim_lookups: crate::refund::ClaimLookups,
     /// The coins the last renewal tried to settle, so the same ones wait out a batch session.
     pub renewed: LastRenewal,
+    /// This process's worker lease holder identity and cached lease flag.
+    pub holder: String,
+    pub holding: Arc<AtomicBool>,
 }
 
 /// The coins the last renewal tried to settle, and when it ended.
@@ -489,22 +494,35 @@ impl Swapper {
                 Ok(())
             }
             PaymentStep::Pay => {
-                // Pay only against a payer's HTLC that is still held. LND cancels it as its CLTV
-                // deadline nears, and an escrow paid after that cannot be settled for: on
-                // 2026-10-21 a payment delayed past it cost the wallet 5,382 sats.
-                let held = self
-                    .lnd
-                    .invoice_state(&bytes32(&swap.payment_hash)?)
-                    .await?;
-                if !may_pay_against(held) {
+                // Pay only against a payer's HTLC that is still held with sufficient CLTV
+                // margin. LND cancels it as its CLTV deadline nears, and an escrow paid after
+                // that cannot be settled for.
+                let payment_hash = bytes32(&swap.payment_hash)?;
+                let held = self.lnd.invoice_status(&payment_hash).await?;
+                let tip = self.lnd.block_height().await?;
+                if !may_pay_against(held.state)
+                    || !held.has_safe_cltv_margin(tip, MIN_HTLC_CLTV_MARGIN_BLOCKS)
+                {
                     let error = format!(
-                        "the payer's HTLC is no longer held ({held:?}), so the escrow was not paid"
+                        "the payer's HTLC is no longer safely held (state={:?}, expiry={:?}, tip={tip}), so the escrow was not paid",
+                        held.state, held.min_htlc_expiry_height
                     );
+                    if held.state == InvoiceState::Accepted {
+                        let _ = self.lnd.cancel(&payment_hash).await;
+                    }
                     self.transition(swap, SwapState::Failed, Some(error.clone()))
                         .await?;
                     self.store.clear_indexer_lookup("payment", swap.id).await?;
                     log::warn!("swap {}: {error}", swap.id);
                     return Ok(());
+                }
+                if !self.holding.load(Ordering::SeqCst)
+                    || !self.store.holds_lease(&self.holder).await?
+                {
+                    anyhow::bail!(
+                        "worker lease lost before paying swap {}; deferring to active holder",
+                        swap.id
+                    );
                 }
                 if let Some(attempted) = swap.pay_attempted_at {
                     log::warn!(
@@ -520,9 +538,36 @@ impl Swapper {
                 swap.updated_at = now;
                 self.store.update(swap).await?;
                 let address = self.wallet.escrow_address(&swap.escrow_address)?;
+                let swap_id = swap.id;
                 match self
                     .wallet
-                    .pay(address, Amount::from_sat(swap.amount_sat))
+                    .pay_if(address, Amount::from_sat(swap.amount_sat), || async {
+                        // Re-verify lease, swap row, and HTLC CLTV margin AFTER acquiring
+                        // the wallet payment lock and listing coins (eliminates lock-wait TOCTOU).
+                        if !self.holding.load(Ordering::SeqCst)
+                            || !self.store.holds_lease(&self.holder).await?
+                        {
+                            anyhow::bail!("worker lease lost while waiting for wallet payment lock");
+                        }
+                        if let Some(current) = self.store.get(swap_id).await? {
+                            if current.state.is_final() || current.ark_txid.is_some() {
+                                anyhow::bail!(
+                                    "swap {swap_id} already progressed to {:?}; aborting duplicate send",
+                                    current.state
+                                );
+                            }
+                        }
+                        let recheck = self.lnd.invoice_status(&payment_hash).await?;
+                        let recheck_tip = self.lnd.block_height().await?;
+                        if !recheck.has_safe_cltv_margin(recheck_tip, MIN_HTLC_CLTV_MARGIN_BLOCKS) {
+                            anyhow::bail!(
+                                "payer HTLC lost safe CLTV margin while waiting for payment lock (state={:?}, expiry={:?}, tip={recheck_tip})",
+                                recheck.state,
+                                recheck.min_htlc_expiry_height
+                            );
+                        }
+                        Ok(())
+                    })
                     .await
                 {
                     Ok(txid) => {

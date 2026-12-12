@@ -247,6 +247,7 @@ impl EntryContract {
         let win = self
             .win_condition(outcome)
             .ok_or_else(|| self.fail("this player is not paid in that outcome"))?;
+        crate::fees::check_fee_rate(fee_rate).map_err(|e| self.fail(&e))?;
         if key.point() != self.signed.params().players[self.player_index].pubkey {
             return Err(Error::ForeignEntry(self.entry_id));
         }

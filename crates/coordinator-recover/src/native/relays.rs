@@ -1,5 +1,6 @@
 //! Reading events from Nostr relays: one `REQ` per relay, every stored event up to `EOSE`.
 
+use std::collections::HashSet;
 use std::time::Duration;
 
 use crate::nostr_min::Event;
@@ -19,6 +20,8 @@ pub const DEFAULT_RELAYS: [&str; 4] = [
 ];
 
 const RELAY_TIMEOUT: Duration = Duration::from_secs(20);
+const MAX_EVENTS_PER_RELAY: usize = 256;
+const MAX_BYTES_PER_RELAY: usize = 16 * 1024 * 1024;
 
 /// Per-relay summary returned by [`fetch_detailed`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -44,16 +47,14 @@ pub async fn fetch_detailed(
     }))
     .await;
     let mut events: Vec<Event> = Vec::new();
+    let mut seen: HashSet<(String, String)> = HashSet::new();
     let mut reports = Vec::with_capacity(results.len());
     for (relay, result) in results {
         match result {
             Ok(found) => {
                 let events_found = found.len();
                 for event in found {
-                    if !events
-                        .iter()
-                        .any(|known| known.id == event.id && known.sig == event.sig)
-                    {
+                    if seen.insert((event.id.clone(), event.sig.clone())) {
                         events.push(event);
                     }
                 }
@@ -114,7 +115,12 @@ async fn fetch_one(relay: &str, filters: &[Value]) -> Result<Vec<Event>, String>
     request.extend(filters.iter().cloned());
     socket.send_text(&Value::Array(request).to_string()).await?;
     let mut events = Vec::new();
+    let mut total_bytes = 0usize;
     while let Some(text) = socket.next_text().await? {
+        total_bytes = total_bytes.saturating_add(text.len());
+        if total_bytes > MAX_BYTES_PER_RELAY {
+            break;
+        }
         let Ok(Value::Array(message)) = serde_json::from_str::<Value>(&text) else {
             continue;
         };
@@ -122,6 +128,9 @@ async fn fetch_one(relay: &str, filters: &[Value]) -> Result<Vec<Event>, String>
             [kind, id, event] if kind == "EVENT" && *id == subscription => {
                 if let Ok(event) = serde_json::from_value::<Event>(event.clone()) {
                     events.push(event);
+                    if events.len() >= MAX_EVENTS_PER_RELAY {
+                        break;
+                    }
                 }
             }
             [kind, id, ..] if kind == "EOSE" && *id == subscription => break,

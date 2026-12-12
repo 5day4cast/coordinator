@@ -405,12 +405,24 @@ impl ArkWallet {
         self.margins
     }
 
-    /// Pay `amount` to `address` in an Arkade transaction, returning its txid.
+    /// Pay `amount` to `address` in an Arkade transaction, returning its txid, running
+    /// `before_send` AFTER acquiring the payment lock and selecting coins, immediately before
+    /// calling `send_selection`, so callers can re-verify lease ownership and HTLC expiry margin
+    /// with zero lock-wait TOCTOU.
     ///
     /// The escrow inherits the expiry of the coins that pay it, so only coins with the pay
     /// margin of life or more are spent, the longest-lived first. Without enough of them
     /// nothing is sent.
-    pub async fn pay(&self, address: ArkAddress, amount: Amount) -> anyhow::Result<Txid> {
+    pub async fn pay_if<F, Fut>(
+        &self,
+        address: ArkAddress,
+        amount: Amount,
+        before_send: F,
+    ) -> anyhow::Result<Txid>
+    where
+        F: FnOnce() -> Fut,
+        Fut: Future<Output = anyhow::Result<()>>,
+    {
         let _one_at_a_time = self.locks.payment().await;
         let held = self.coins().await?;
         let now = unix_now();
@@ -427,6 +439,7 @@ impl ArkWallet {
                     coins::grouped(held.awaiting_renewal_sat(now, pay_secs)),
                 )
             })?;
+        before_send().await?;
         let paid = self
             .client
             .send_selection(&inputs, vec![SendReceiver::bitcoin(address, amount)])
@@ -457,19 +470,51 @@ impl ArkWallet {
         Ok(payment_among(&response.vtxos, amount, since, paid_in))
     }
 
-    /// Every VTXO at `addresses`, spent or not, in one listing. Swap and escrow addresses hold
-    /// a VTXO or two each, so the indexer answers in one page.
+    /// Spendable VTXOs at `addresses`, chunked and paginated so a large batch or
+    /// one flooded address cannot silently truncate or starve the rest.
     pub async fn vtxos_at(
         &self,
         addresses: Vec<ArkAddress>,
     ) -> anyhow::Result<Vec<VirtualTxOutPoint>> {
-        Ok(self
-            .server
-            .client()
-            .grpc()
-            .list_vtxos(GetVtxosRequest::new_for_addresses(addresses.into_iter()))
-            .await?
-            .vtxos)
+        const CHUNK_SIZE: usize = 20;
+        let mut all = Vec::new();
+        let mut last_error: Option<anyhow::Error> = None;
+        for chunk in addresses.chunks(CHUNK_SIZE) {
+            let request = GetVtxosRequest::new_for_addresses(chunk.iter().copied())
+                .spendable_only()
+                .map_err(|error| anyhow::anyhow!("build spendable VTXO lookup: {error}"))?;
+            match self.list_vtxos(request).await {
+                Ok(vtxos) => all.extend(vtxos),
+                Err(error) => {
+                    if chunk.len() == 1 {
+                        last_error = Some(error);
+                        continue;
+                    }
+                    log::warn!(
+                        "chunked VTXO lookup for {} addresses failed, isolating individually: {error:#}",
+                        chunk.len()
+                    );
+                    for address in chunk {
+                        let single = GetVtxosRequest::new_for_addresses(std::iter::once(*address))
+                            .spendable_only()
+                            .map_err(|err| anyhow::anyhow!("build spendable VTXO lookup: {err}"))?;
+                        match self.list_vtxos(single).await {
+                            Ok(vtxos) => all.extend(vtxos),
+                            Err(err) => {
+                                log::warn!("VTXO lookup for {address} failed: {err:#}");
+                                last_error = Some(err);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if all.is_empty() {
+            if let Some(error) = last_error {
+                return Err(error);
+            }
+        }
+        Ok(all)
     }
 
     /// Claim a refund swap that this service paid for, into its own wallet.

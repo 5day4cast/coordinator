@@ -159,7 +159,17 @@ const network = (() => {
       socket.onopen = () => {
         socket.send(JSON.stringify(["REQ", subId, ...filters]));
       };
+      const MAX_EVENTS_PER_RELAY = 256;
+      const MAX_BYTES_PER_RELAY = 16 * 1024 * 1024;
+      let totalBytes = 0;
       socket.onmessage = (msg) => {
+        if (typeof msg.data === "string") {
+          totalBytes += msg.data.length;
+          if (totalBytes > MAX_BYTES_PER_RELAY) {
+            finish(`${events.length} events (byte limit)`);
+            return;
+          }
+        }
         let parsed;
         try {
           parsed = JSON.parse(msg.data);
@@ -167,7 +177,12 @@ const network = (() => {
           return;
         }
         if (!Array.isArray(parsed) || parsed[1] !== subId) return;
-        if (parsed[0] === "EVENT" && parsed[2]) events.push(parsed[2]);
+        if (parsed[0] === "EVENT" && parsed[2]) {
+          events.push(parsed[2]);
+          if (events.length >= MAX_EVENTS_PER_RELAY) {
+            finish(`${events.length} events (limit)`);
+          }
+        }
         if (parsed[0] === "EOSE") {
           finish(`${events.length} events`);
         }

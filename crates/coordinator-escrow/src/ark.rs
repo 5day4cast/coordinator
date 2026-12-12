@@ -200,7 +200,14 @@ pub fn spend_digests(
                 .contract_parameters
                 .funding_output()
                 .map_err(|e| ArkError(e.to_string()))?;
-            intent_proof_digests(escrow, policy.max_fee_sats, &funding_output, &proof)
+            let max_escrows = bound.contract_parameters.players.len() as u64;
+            intent_proof_digests_bounded(
+                escrow,
+                policy.max_fee_sats,
+                max_escrows,
+                &funding_output,
+                &proof,
+            )
         }
         // A refund's swap must commit to an invoice from the player's own Lightning Address,
         // which only the refund permission checks. Signed here, a refund could pay a swap the
@@ -255,8 +262,34 @@ pub fn intent_proof_digests(
     funding_output: &TxOut,
     proof: &Psbt,
 ) -> Result<Vec<(usize, [u8; 32])>, ArkError> {
-    let outputs = &proof.unsigned_tx.output;
     let escrows = proof.inputs.len().saturating_sub(1) as u64;
+    intent_proof_digests_bounded(escrow, max_fee_sats, escrows, funding_output, proof)
+}
+
+/// Like [`intent_proof_digests`], capping the escrow input count (and therefore the fee budget
+/// multiplier) by `max_escrows` from the bound contract.
+pub fn intent_proof_digests_bounded(
+    escrow: &EntryEscrow,
+    max_fee_sats: u64,
+    max_escrows: u64,
+    funding_output: &TxOut,
+    proof: &Psbt,
+) -> Result<Vec<(usize, [u8; 32])>, ArkError> {
+    if proof.inputs.len() < 2 || proof.inputs.len() != proof.unsigned_tx.input.len() {
+        return reject("an intent proof spends a BIP322 message input and at least one escrow");
+    }
+    let message_input = proof.inputs[0]
+        .witness_utxo
+        .as_ref()
+        .ok_or_else(|| ArkError("every input needs its witness UTXO".into()))?;
+    if message_input.value != Amount::ZERO || proof.unsigned_tx.input[0].previous_output.vout != 0 {
+        return reject("an intent proof's message input must be a zero-value BIP322 output");
+    }
+    let escrows = (proof.inputs.len() - 1) as u64;
+    if escrows == 0 || escrows > max_escrows {
+        return reject("the intent proof has more escrow inputs than the contract has players");
+    }
+    let outputs = &proof.unsigned_tx.output;
     match outputs.as_slice() {
         [funding] if funding == funding_output => {}
         [funding, fee]
@@ -269,7 +302,7 @@ pub fn intent_proof_digests(
         .into_iter()
         .map(|index| Ok((index, sighash(escrow, proof, index)?)))
         .collect::<Result<Vec<_>, _>>()?;
-    if digests.is_empty() {
+    if !digests.iter().any(|(index, _)| *index >= 1) {
         return reject("the intent proof does not spend this escrow");
     }
     Ok(digests)
@@ -696,7 +729,9 @@ pub fn refund_from(
     let refund_swap = |swap_tap_tree: &str| {
         let tap_tree = hex::decode(swap_tap_tree).map_err(|e| ArkError(e.to_string()))?;
         let vtxo = VtxoScript::decode_tap_tree(&tap_tree).map_err(|e| ArkError(e.to_string()))?;
-        RefundSwap::from_vtxo_script(&vtxo).map_err(|e| ArkError(e.to_string()))
+        let swap = RefundSwap::from_vtxo_script(&vtxo).map_err(|e| ArkError(e.to_string()))?;
+        check_refund_timelocks(escrow, &swap)?;
+        Ok(swap)
     };
     match spend {
         ArkEscrowSpend::Refund {
@@ -739,6 +774,35 @@ pub const MAX_REFUND_DEADLINE_SECS: u32 = 24 * 60 * 60;
 pub fn check_refund_invoice(swap: &RefundSwap, payment_hash: [u8; 32]) -> Result<(), ArkError> {
     if swap.terms().payment_hash != payment_hash {
         return reject("the swap does not commit to the invoice the player is paid with");
+    }
+    Ok(())
+}
+
+/// BIP68 512-second rounding slack allowed above `exit_delay + MAX_REFUND_DEADLINE_SECS` on a
+/// refund swap's solo unilateral reclaim leaf.
+const MAX_REFUND_RECLAIM_SLACK_SECS: u32 = 2 * 512;
+
+/// Check the swap's CSV timelocks match the escrow's `exit_delay` (in seconds) and bound the
+/// unilateral solo reclaim delay so a malicious coordinator cannot freeze player funds for months.
+pub fn check_refund_timelocks(escrow: &EntryEscrow, swap: &RefundSwap) -> Result<(), ArkError> {
+    let coordinator_ark_escrow::RelativeTimelock::Seconds(escrow_exit_secs) =
+        escrow.terms().exit_delay
+    else {
+        return reject("the escrow's exit delay must be in seconds");
+    };
+    if swap.terms().exit_delay != escrow.terms().exit_delay {
+        return reject("the refund swap's exit delay must match the escrow's exit delay");
+    }
+    let coordinator_ark_escrow::RelativeTimelock::Seconds(reclaim_secs) =
+        swap.terms().unilateral_reclaim_delay
+    else {
+        return reject("the refund swap's unilateral reclaim delay must be in seconds");
+    };
+    let max_reclaim = escrow_exit_secs
+        .saturating_add(MAX_REFUND_DEADLINE_SECS)
+        .saturating_add(MAX_REFUND_RECLAIM_SLACK_SECS);
+    if reclaim_secs <= escrow_exit_secs || reclaim_secs > max_reclaim {
+        return reject("the refund swap's unilateral reclaim delay exceeds the allowed window");
     }
     Ok(())
 }
@@ -1588,5 +1652,41 @@ mod intent_delete_tests {
             serde_json::to_string(&delete).unwrap(),
             r#"{"kind":"delete_intent","proof_psbt":"00","message":"{}"}"#
         );
+    }
+
+    #[test]
+    fn check_refund_timelocks_rejects_mismatched_exit_and_excessive_reclaim_delays() {
+        let e = escrow(20);
+        let mk_swap = |exit_delay, unilateral_reclaim_delay| {
+            RefundSwap::new(coordinator_ark_escrow::SwapTerms {
+                player: e.terms().player,
+                swapper: xonly(22),
+                server: e.terms().server,
+                payment_hash: [0x11; 32],
+                deadline: LockTime::Seconds(
+                    dlctix::bitcoin::absolute::Time::from_consensus(1_790_003_600).unwrap(),
+                ),
+                unilateral_reclaim_delay,
+                exit_delay,
+            })
+            .unwrap()
+        };
+        let valid = mk_swap(
+            e.terms().exit_delay,
+            coordinator_ark_escrow::RelativeTimelock::Seconds(10 * 512),
+        );
+        assert!(check_refund_timelocks(&e, &valid).is_ok());
+
+        let wrong_exit = mk_swap(
+            coordinator_ark_escrow::RelativeTimelock::Blocks(1),
+            coordinator_ark_escrow::RelativeTimelock::Blocks(2),
+        );
+        assert!(check_refund_timelocks(&e, &wrong_exit).is_err());
+
+        let year_long_reclaim = mk_swap(
+            e.terms().exit_delay,
+            coordinator_ark_escrow::RelativeTimelock::Seconds(33_553_920),
+        );
+        assert!(check_refund_timelocks(&e, &year_long_reclaim).is_err());
     }
 }

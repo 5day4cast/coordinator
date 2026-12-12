@@ -878,6 +878,14 @@ impl Coordinator {
                         // A batch that recovered the escrow may have finished after this
                         // process stopped following it. It paid this refund's swap, or the
                         // escrow went somewhere else.
+                        if self.is_stale(&refund, &swap, Duration::ZERO)? {
+                            return Err(anyhow!(
+                                "its escrow {outpoint} was spent elsewhere, and its minted refund \
+                                 swap is already stale; refusing to pay over Lightning without an \
+                                 operator check"
+                            )
+                            .into());
+                        }
                         let Some(commitment) =
                             self.recovered_into(ark, &listed, &swap, sats).await?
                         else {
@@ -1197,11 +1205,12 @@ impl Coordinator {
             submitted => submitted.map_err(|e| anyhow!("Arkade will not take the refund: {e}"))?,
         };
 
-        let mut checkpoint = submitted
-            .checkpoints
-            .first()
-            .context("Arkade returned no checkpoint for the refund")?
-            .clone();
+        let mut checkpoint = coordinator_ark::verify_server_offchain_submission(
+            escrow_script.terms().server,
+            built,
+            &submitted,
+        )
+        .map_err(|e| anyhow!("Arkade returned an invalid refund submission: {e}"))?;
         let signature = self
             .keymeld
             .sign_ark_refund(
@@ -1219,7 +1228,7 @@ impl Coordinator {
             signature,
         )
         .map_err(|e| anyhow!("Cannot place the checkpoint's signature: {e}"))?;
-        let ark_txid = submitted.ark_tx.unsigned_tx.compute_txid();
+        let ark_txid = built.ark.unsigned_tx.compute_txid();
         // Only the escrow's owner can sign this checkpoint, so it is kept before finalizing:
         // an interruption here finishes from it rather than signing the escrow again.
         self.competition_store
@@ -1438,16 +1447,24 @@ impl Coordinator {
         let Some(commitment) = listed.settled_by else {
             return Ok(None);
         };
+        let expected_script = swap.script_pubkey();
         let address = swap
             .address(ark.server.hrp())
             .map_err(|e| anyhow!("The swap has no Ark address: {e}"))?
             .encode();
+        let now = OffsetDateTime::now_utc().unix_timestamp();
         let paid = coordinator_ark::indexer_budget::payment(ark.transport.vtxos(vec![address]))
             .await
             .map_err(|e| anyhow!("Arkade will not list the swap's VTXOs: {e}"))?
             .into_iter()
             .any(|vtxo| {
-                vtxo.amount.to_sat() == sats && vtxo.commitment_txids.contains(&commitment)
+                !vtxo.is_spent
+                    && !vtxo.is_swept
+                    && !vtxo.is_unrolled
+                    && vtxo.expires_at > now
+                    && vtxo.script == expected_script
+                    && vtxo.amount.to_sat() == sats
+                    && vtxo.commitment_txids.contains(&commitment)
             });
         Ok(paid.then_some(commitment))
     }

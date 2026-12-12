@@ -9,9 +9,7 @@
 use std::str::FromStr;
 
 use bitcoin::consensus::encode::{deserialize_hex, serialize_hex};
-use bitcoin::{
-    Address, Amount, FeeRate, Network, NetworkKind, OutPoint, PrivateKey, Transaction, Txid,
-};
+use bitcoin::{Address, Amount, Network, NetworkKind, OutPoint, PrivateKey, Transaction, Txid};
 use coordinator_recover::ark_refund::{ArkServerInfo, ArkVtxo, ArkVtxosResponse, BatchRecovery};
 use coordinator_recover::ark_unroll::{self, IndexerChainEntry, VtxoChainResponse};
 use coordinator_recover::chain::Answer;
@@ -581,10 +579,7 @@ impl Core {
                             .script_pubkey(),
                     ),
                 };
-                if !fee_rate_sat_vb.is_finite() || fee_rate_sat_vb < 1.0 {
-                    return Err("the fee rate must be at least 1 sat/vB".into());
-                }
-                let fee_rate = FeeRate::from_sat_per_kwu((fee_rate_sat_vb * 250.0).ceil() as u64);
+                let fee_rate = coordinator_recover::fees::parse_bounded_fee_rate(fee_rate_sat_vb)?;
                 let preimage = Some(ticket_preimage.trim()).filter(|p| !p.is_empty());
                 let plan = session.claim(entry_id, destination, fee_rate, preimage);
                 let missing = session.chain.missing();
@@ -798,11 +793,8 @@ impl Core {
             } => {
                 let network = self.session()?.network();
                 let result = (|| -> Result<Value, String> {
-                    if !fee_rate_sat_vb.is_finite() || fee_rate_sat_vb < 1.0 {
-                        return Err("the fee rate must be at least 1 sat/vB".into());
-                    }
                     let fee_rate =
-                        FeeRate::from_sat_per_kwu((fee_rate_sat_vb * 250.0).ceil() as u64);
+                        coordinator_recover::fees::parse_bounded_fee_rate(fee_rate_sat_vb)?;
                     let parent: Transaction = deserialize_hex(parent_hex.trim())
                         .map_err(|e| format!("invalid parent transaction hex: {e}"))?;
                     let outpoint = OutPoint::from_str(fee_utxo.trim())
@@ -912,7 +904,7 @@ impl Core {
             } => {
                 let session = self.session()?;
                 let entry_id = Uuid::parse_str(&entry_id).map_err(|e| e.to_string())?;
-                let _escrow = session
+                let escrow = session
                     .escrow(entry_id)
                     .map_err(|e| e.to_string())?
                     .ok_or_else(|| format!("entry {entry_id} has no funded escrow"))?;
@@ -923,7 +915,12 @@ impl Core {
                         Txid::from_str(raw.trim()).map_err(|e| format!("invalid txid {raw}: {e}"))
                     })
                     .collect::<Result<Vec<_>, _>>()?;
-                let txs = ark_unroll::finalize_exit_txs(&txids, &virtual_txs, &commitment_txs)?;
+                let txs = ark_unroll::finalize_exit_txs_for_escrow(
+                    &txids,
+                    &virtual_txs,
+                    &commitment_txs,
+                    &escrow,
+                )?;
                 let steps: Vec<Value> = txs
                     .iter()
                     .map(|tx| {
@@ -946,10 +943,7 @@ impl Core {
             } => {
                 let session = self.session()?;
                 let entry_id = Uuid::parse_str(&entry_id).map_err(|e| e.to_string())?;
-                if !fee_rate_sat_vb.is_finite() || fee_rate_sat_vb < 1.0 {
-                    return Err("the fee rate must be at least 1 sat/vB".into());
-                }
-                let fee_rate = FeeRate::from_sat_per_kwu((fee_rate_sat_vb * 250.0).ceil() as u64);
+                let fee_rate = coordinator_recover::fees::parse_bounded_fee_rate(fee_rate_sat_vb)?;
                 let addr_str = address.trim();
                 if addr_str.is_empty() {
                     return Err(
@@ -1878,12 +1872,13 @@ mod tests {
         let secp = Secp256k1::new();
         let tree_kp = Keypair::from_seckey_slice(&secp, &[0x33; 32]).unwrap();
         let (tree_xonly, _) = tree_kp.x_only_public_key();
+        let escrow_amount = Amount::from_sat(target["amount_sat"].as_u64().unwrap());
         let commit_tx = Transaction {
             version: Version::TWO,
             lock_time: LockTime::ZERO,
             input: vec![TxIn::default()],
             output: vec![TxOut {
-                value: Amount::from_sat(50_000),
+                value: escrow_amount,
                 script_pubkey: ScriptBuf::new_p2tr(&secp, tree_xonly, None),
             }],
         };
@@ -1897,7 +1892,7 @@ mod tests {
             }],
             output: vec![
                 TxOut {
-                    value: Amount::from_sat(50_000),
+                    value: escrow_amount,
                     script_pubkey: ScriptBuf::from_hex(
                         target["script_pubkey_hex"].as_str().unwrap(),
                     )
@@ -1924,8 +1919,72 @@ mod tests {
             sighash_type: TapSighashType::Default,
         });
 
-        let finalized = call(
+        // A tree whose txid does not match the entry's recorded escrow outpoint is rejected.
+        assert!(call(
             &mut core,
+            json!({
+                "op": "unroll_finalize_tree",
+                "entry_id": bundle.escrowed_entry_id,
+                "ordered_txids": [vtx_unsigned.compute_txid().to_string()],
+                "virtual_txs": [BASE64.encode(vtx_psbt.serialize())],
+                "commitment_txs": [serialize_hex(&commit_tx)],
+            }),
+        )
+        .is_err());
+
+        // When the recorded escrow outpoint matches `vtx_unsigned`, finalization succeeds.
+        let sk =
+            coordinator_recover::nostr_min::SecretKey::parse(&bundle.player_secret_hex).unwrap();
+        let pk_hex = sk.public_key().to_hex();
+        let mut core_tree = Core::new();
+        call(
+            &mut core_tree,
+            json!({"op": "init_pubkey", "pubkey": pk_hex, "network": "signet"}),
+        )
+        .unwrap();
+        call(
+            &mut core_tree,
+            json!({"op": "set_coordinator", "pubkey": bundle.coordinator_pubkey}),
+        )
+        .unwrap();
+        call(
+            &mut core_tree,
+            json!({"op": "add_events", "events": bundle.events}),
+        )
+        .unwrap();
+        let vtx_outpoint = format!("{}:0", vtx_unsigned.compute_txid());
+        for _ in 0..3 {
+            let pending = call(&mut core_tree, json!({"op": "pending_decryptions"})).unwrap();
+            let reqs = pending["requests"].as_array().unwrap();
+            if reqs.is_empty() {
+                break;
+            }
+            let items: Vec<Value> = reqs
+                .iter()
+                .map(|req| {
+                    let peer_hex = req["peer_pubkey"].as_str().unwrap();
+                    let ct = req["ciphertext"].as_str().unwrap();
+                    let peer = coordinator_recover::PublicKey::parse(peer_hex).unwrap();
+                    let pt = coordinator_recover::nostr_min::nip44::decrypt(&sk, &peer, ct)
+                        .unwrap()
+                        .replace(&escrow_outpoint.to_string(), &vtx_outpoint);
+                    json!({
+                        "peer_pubkey": peer_hex,
+                        "ciphertext": ct,
+                        "plaintext": pt,
+                    })
+                })
+                .collect();
+            call(
+                &mut core_tree,
+                json!({"op": "provide_decryptions", "items": items}),
+            )
+            .unwrap();
+        }
+        call(&mut core_tree, json!({"op": "load"})).unwrap();
+
+        let finalized = call(
+            &mut core_tree,
             json!({
                 "op": "unroll_finalize_tree",
                 "entry_id": bundle.escrowed_entry_id,

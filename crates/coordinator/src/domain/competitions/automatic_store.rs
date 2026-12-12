@@ -348,6 +348,15 @@ impl CompetitionStore {
         if closed {
             return Err(invalid("Lightning payout window is closed"));
         }
+        let held: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM payout_holds WHERE entry_id = ? AND released_at IS NULL)",
+        )
+        .bind(entry_id.to_string())
+        .fetch_one(&mut *conn)
+        .await?;
+        if held {
+            return Err(invalid("Lightning payout is held for review"));
+        }
         let used: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM payout_jobs WHERE entry_id = ?")
             .bind(entry_id.to_string())
             .fetch_one(&mut *conn)
@@ -385,6 +394,22 @@ impl CompetitionStore {
             .bind(entry_id.to_string()).fetch_one(&mut *conn).await?;
         if closed {
             return Err(invalid("Lightning payout window is closed"));
+        }
+        let held: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM payout_holds WHERE entry_id = ? AND released_at IS NULL)",
+        )
+        .bind(entry_id.to_string())
+        .fetch_one(&mut *conn)
+        .await?;
+        if held {
+            return Err(invalid("Lightning payout is held for review"));
+        }
+        let used: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM payout_jobs WHERE entry_id = ?")
+            .bind(entry_id.to_string())
+            .fetch_one(&mut *conn)
+            .await?;
+        if used >= MAX_AUTOMATIC_CLAIMS_PER_ENTRY {
+            return Err(invalid("Entry has used its Lightning claims"));
         }
 
         if let Some(row) =

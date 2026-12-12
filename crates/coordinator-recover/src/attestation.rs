@@ -6,21 +6,40 @@
 //! oracle's Nostr record without relying on their exact format: it collects every 32-byte value
 //! they hold (and the `s` half of every 64-byte signature) and keeps the one that opens a point.
 
+use std::collections::HashSet;
+
 use dlctix::secp::{MaybePoint, MaybeScalar};
 use serde_json::{json, Value};
 
 use crate::spec::KIND_APP_DATA;
+
+/// Maximum number of events requested per oracle event filter on public relays.
+pub const RELAY_ATTESTATION_LIMIT: u64 = 64;
 
 /// The relay filter for the oracle's record of event `event_id`: a kind 30078 event with `d` =
 /// `oracle:<event_id>`, whose content carries the attestation once the oracle signs
 /// (noaa-oracle's `docs/NOSTR.md`). Its author is not needed: the attestation is checked
 /// against the contract.
 pub fn relay_filters(event_id: &str) -> Vec<Value> {
-    vec![json!({"kinds": [KIND_APP_DATA], "#d": [format!("oracle:{event_id}")]})]
+    vec![json!({
+        "kinds": [KIND_APP_DATA],
+        "#d": [format!("oracle:{event_id}")],
+        "limit": RELAY_ATTESTATION_LIMIT,
+    })]
 }
 
 /// The first of `candidates` that opens one of `locking_points`.
 pub fn select(candidates: &[MaybeScalar], locking_points: &[MaybePoint]) -> Option<MaybeScalar> {
+    if locking_points.is_empty() || candidates.is_empty() {
+        return None;
+    }
+    if locking_points.len() > 8 {
+        let set: HashSet<[u8; 33]> = locking_points.iter().map(MaybePoint::serialize).collect();
+        return candidates
+            .iter()
+            .find(|candidate| set.contains(&candidate.base_point_mul().serialize()))
+            .copied();
+    }
     candidates
         .iter()
         .find(|candidate| locking_points.contains(&candidate.base_point_mul()))

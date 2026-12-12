@@ -38,8 +38,23 @@ fn fixture(automatic: bool) -> Fixture {
     fixture_with(automatic, None)
 }
 fn fixture_with(automatic: bool, ark_escrow: Option<ArkEscrowPolicy>) -> Fixture {
+    fixture_with_players(automatic, ark_escrow, 1)
+}
+fn fixture_with_players(
+    automatic: bool,
+    ark_escrow: Option<ArkEscrowPolicy>,
+    player_count: usize,
+) -> Fixture {
     let user = UserId::new_v7();
     let maker = UserId::new_v7();
+    let extra_users: Vec<(UserId, u8)> = (1..player_count)
+        .map(|extra| (UserId::new_v7(), 20 + extra as u8))
+        .collect();
+    let mut participant_verifiers =
+        BTreeMap::from([(user.clone(), public(13)), (maker.clone(), public(17))]);
+    for (uid, seed) in &extra_users {
+        participant_verifiers.insert(uid.clone(), public(seed.wrapping_add(30)));
+    }
     let manifest = SignedSessionManifest::sign(
         SessionAuthorizationManifest {
             keygen_session_id: SessionId::new_v7(),
@@ -47,10 +62,7 @@ fn fixture_with(automatic: bool, ark_escrow: Option<ArkEscrowPolicy>) -> Fixture
             creator_pubkey: public(11),
             signing_pubkey: public(12),
             session_public_key: public(10),
-            participant_verifiers: BTreeMap::from([
-                (user.clone(), public(13)),
-                (maker.clone(), public(17)),
-            ]),
+            participant_verifiers,
             timeout_secs: 3600,
             max_signing_sessions: None,
             encrypted_taproot_tweak: "encrypted".into(),
@@ -63,15 +75,23 @@ fn fixture_with(automatic: bool, ark_escrow: Option<ArkEscrowPolicy>) -> Fixture
         &[11; 32],
     )
     .unwrap();
+    let mut players = vec![Player {
+        pubkey: Scalar::from_slice(&[14; 32]).unwrap().base_point_mul(),
+        ticket_hash: payout::sha256(&[5; 32]),
+        payout_hash: payout::sha256(&[6; 32]),
+    }];
+    for (_, seed) in &extra_users {
+        players.push(Player {
+            pubkey: Scalar::from_slice(&[*seed; 32]).unwrap().base_point_mul(),
+            ticket_hash: payout::sha256(&[seed.wrapping_add(10); 32]),
+            payout_hash: payout::sha256(&[seed.wrapping_add(20); 32]),
+        });
+    }
     let params = ContractParameters {
         market_maker: MarketMaker {
             pubkey: Scalar::from_slice(&[18; 32]).unwrap().base_point_mul(),
         },
-        players: vec![Player {
-            pubkey: Scalar::from_slice(&[14; 32]).unwrap().base_point_mul(),
-            ticket_hash: payout::sha256(&[5; 32]),
-            payout_hash: payout::sha256(&[6; 32]),
-        }],
+        players,
         event: EventLockingConditions {
             locking_points: vec![Scalar::from_slice(&[4; 32])
                 .unwrap()
@@ -89,54 +109,70 @@ fn fixture_with(automatic: bool, ark_escrow: Option<ArkEscrowPolicy>) -> Fixture
         anchor: None,
         outcome_bound_splits: false,
     };
-    let terms = ContractAuthorization {
-        competition_id: Uuid::now_v7(),
-        entry_id: Uuid::now_v7(),
-        network: Network::Regtest,
-        player_index: 0,
-        player_count: 1,
-        ticket_hash: params.players[0].ticket_hash,
-        payout_hash: params.players[0].payout_hash,
-        market_maker: params.market_maker.clone(),
-        event: params.event.clone(),
-        outcome_payouts: params.outcome_payouts.clone(),
-        funding_value: params.funding_value,
-        relative_locktime_block_delta: 72,
-        max_fee_rate: params.fee_rate,
+    let competition_id = Uuid::now_v7();
+    let make_policy = |uid: &UserId,
+                       idx: usize,
+                       secret: u8,
+                       preimage_byte: u8,
+                       escrow: Option<ArkEscrowPolicy>| {
+        let terms = ContractAuthorization {
+            competition_id,
+            entry_id: Uuid::now_v7(),
+            network: Network::Regtest,
+            player_index: idx,
+            player_count,
+            ticket_hash: params.players[idx].ticket_hash,
+            payout_hash: params.players[idx].payout_hash,
+            market_maker: params.market_maker.clone(),
+            event: params.event.clone(),
+            outcome_payouts: params.outcome_payouts.clone(),
+            funding_value: params.funding_value,
+            relative_locktime_block_delta: 72,
+            max_fee_rate: params.fee_rate,
+        };
+        let context = EscrowContext {
+            keygen_session_id: manifest.manifest.keygen_session_id.clone(),
+            user_id: uid.clone(),
+            escrow_id: terms.entry_id,
+            manifest_digest: manifest.digest().unwrap().try_into().unwrap(),
+            application: ApplicationContext::commit("placeholder".into(), 1, &[]).unwrap(),
+        };
+        registration(
+            context,
+            &[secret; 32],
+            PayoutPolicy {
+                queued_entry: None,
+                automatic_lightning_address: automatic.then(|| "alice+prize@wallet.example".into()),
+                allow_invoice_fallback: true,
+                release_entry_key_after_payment: true,
+                contract_terms: serde_json::to_string(&terms).unwrap(),
+                ark_escrow: escrow,
+            },
+            &[preimage_byte; 32],
+            Recipient {
+                encryption_public_key: PublicKeyBytes::new(&public(18)).unwrap(),
+            },
+        )
+        .unwrap()
+        .policy
+        .clone()
     };
-    let context = EscrowContext {
-        keygen_session_id: manifest.manifest.keygen_session_id.clone(),
-        user_id: user.clone(),
-        escrow_id: terms.entry_id,
-        manifest_digest: manifest.digest().unwrap().try_into().unwrap(),
-        application: ApplicationContext::commit("placeholder".into(), 1, &[]).unwrap(),
-    };
-    let registration = registration(
-        context,
-        &[14; 32],
-        PayoutPolicy {
-            queued_entry: None,
-            automatic_lightning_address: automatic.then(|| "alice+prize@wallet.example".into()),
-            allow_invoice_fallback: true,
-            release_entry_key_after_payment: true,
-            contract_terms: serde_json::to_string(&terms).unwrap(),
-            ark_escrow,
-        },
-        &[6; 32],
-        Recipient {
-            encryption_public_key: PublicKeyBytes::new(&public(18)).unwrap(),
-        },
-    )
-    .unwrap();
-    let policy = registration.policy.clone();
+    let policy = make_policy(&user, 0, 14, 6, ark_escrow);
+    let mut policies = BTreeMap::from([(user.clone(), policy.clone())]);
+    let mut keys = BTreeMap::from([
+        (user, PublicKeyBytes::new(&public(14)).unwrap()),
+        (maker, PublicKeyBytes::new(&public(18)).unwrap()),
+    ]);
+    for (offset, (uid, seed)) in extra_users.into_iter().enumerate() {
+        let extra_policy = make_policy(&uid, offset + 1, seed, seed.wrapping_add(20), None);
+        policies.insert(uid.clone(), extra_policy);
+        keys.insert(uid, PublicKeyBytes::new(&public(seed)).unwrap());
+    }
     Fixture {
         manifest,
-        policies: BTreeMap::from([(user.clone(), policy.clone())]),
+        policies,
         policy,
-        keys: BTreeMap::from([
-            (user, PublicKeyBytes::new(&public(14)).unwrap()),
-            (maker, PublicKeyBytes::new(&public(18)).unwrap()),
-        ]),
+        keys,
         contract: ContractCommitment {
             contract_parameters: params,
             funding_outpoint: OutPoint::null(),
@@ -1397,7 +1433,8 @@ mod ark_escrow {
     #[tokio::test]
     async fn an_intent_proof_signs_only_this_escrow_into_the_pool() {
         let verifier = CoordinatorVerifier::default().with_test_ledger();
-        let (f, escrow) = ark_fixture();
+        let escrow = escrow_with(14, 18);
+        let f = fixture_with_players(false, Some(policy_for(&escrow)), 2);
         let bound = f.bind(&verifier);
 
         let fee = TxOut {
@@ -1421,6 +1458,20 @@ mod ark_escrow {
             )
             .await
             .unwrap();
+
+        // Adding a 3rd dummy escrow input beyond contract players.len() (2) must be rejected.
+        let (f_one, _) = ark_fixture();
+        let bound_one = f_one.bind(&verifier);
+        assert!(prepare(
+            &verifier,
+            &f_one,
+            &bound_one,
+            ArkEscrowSpend::IntentProof {
+                proof_psbt: psbt_hex(&proof),
+            },
+        )
+        .await
+        .is_err());
 
         let over_fee = TxOut {
             value: Amount::from_sat(2 * MAX_FEE_SATS + 1),

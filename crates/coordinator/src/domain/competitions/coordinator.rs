@@ -159,6 +159,45 @@ fn paid_and_released(entry: &UserEntry, paid_out: &HashSet<Uuid>) -> bool {
     paid_out.contains(&entry.id) && entry.ephemeral_privatekey.is_some()
 }
 
+/// Whether `spender` is a genuine coordinator sweep of the split output (`outpoint`, `prevout_value`)
+/// to `ours`, rather than a winner claim spoofing attribution with a dust output to `ours`.
+///
+/// Coordinator sweeps (`simple_sweep_tx` for both sellback/close and reclaim) send all value solely
+/// to `ours` and never spend through the winner's `split_win` preimage script path (4+ witness
+/// items). Requiring every output to pay `ours`, at least half of `prevout_value` to arrive at
+/// `ours` (above dust), and rejecting `split_win` witnesses blocks dust-output attribution spoofs.
+fn is_coordinator_split_sweep(
+    spender: &Transaction,
+    outpoint: &OutPoint,
+    prevout_value: Amount,
+    ours: &dlctix::bitcoin::ScriptBuf,
+) -> bool {
+    if spender.output.is_empty() || !spender.output.iter().all(|out| out.script_pubkey == *ours) {
+        return false;
+    }
+    if let Some(spending_input) = spender
+        .input
+        .iter()
+        .find(|txin| txin.previous_output == *outpoint)
+    {
+        // A winner's `split_win` tapscript spend pushes `[sig, preimage, script, control_block]`
+        // (4+ items), whereas coordinator `split_close` (key-path: 1 item) and `split_reclaim`
+        // (CSV script-path: 3 items) never carry a 4+ item witness.
+        if spending_input.witness.len() >= 4 {
+            return false;
+        }
+    }
+    let to_ours: Amount = spender
+        .output
+        .iter()
+        .map(|out| out.value)
+        .fold(Amount::ZERO, |acc, v| {
+            acc.checked_add(v).unwrap_or(Amount::MAX)
+        });
+    to_ours >= ours.minimal_non_dust()
+        && to_ours.to_sat().saturating_mul(2) >= prevout_value.to_sat()
+}
+
 /// Whether the winner's output needs nothing more: closed after their payout, swept, left on
 /// chain as dust, or spent by a transaction the coordinator has no record of making.
 fn winner_output_settled(entry: &UserEntry) -> bool {
@@ -3115,7 +3154,14 @@ impl Coordinator {
         let ours = p2tr_script_pubkey(contract.params().market_maker.pubkey);
         let now = OffsetDateTime::now_utc();
         match spender {
-            Some(spender) if spender.output.iter().any(|out| out.script_pubkey == ours) => {
+            Some(spender)
+                if is_coordinator_split_sweep(
+                    &spender,
+                    &input.previous_output,
+                    prevout.value,
+                    &ours,
+                ) =>
+            {
                 info!(
                     "Competition {competition_id}: the split output of entry {} (player \
                      {player_index}) was already swept to the market maker in {}",
@@ -5005,7 +5051,7 @@ impl Coordinator {
             ));
         };
 
-        if public_nonces.is_mirror(coordinator_nonces) {
+        if !public_nonces.is_mirror(coordinator_nonces) {
             return Err(Error::BadRequest(format!(
                 "public nonces do not match competitions: {}",
                 entry_id
@@ -5112,7 +5158,7 @@ impl Coordinator {
             ));
         };
 
-        if final_signatures
+        if !final_signatures
             .partial_signatures
             .is_mirror(&comp_partial_signatures)
         {

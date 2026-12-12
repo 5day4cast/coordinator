@@ -47,12 +47,45 @@ pub(crate) struct EscrowWatch {
     immediate: AtomicBool,
 }
 
+/// Maximum distinct outpoints cached per watched escrow script so a noisy or malicious
+/// indexer stream cannot grow coordinator memory unboundedly.
+const MAX_SEEN_PER_SCRIPT: usize = 64;
+
+#[derive(Default)]
+struct BoundedSeen {
+    order: std::collections::VecDeque<dlctix::bitcoin::OutPoint>,
+    items: HashMap<dlctix::bitcoin::OutPoint, VirtualTxOutPoint>,
+}
+
+impl BoundedSeen {
+    fn upsert(&mut self, vtxo: VirtualTxOutPoint) {
+        let outpoint = vtxo.outpoint;
+        if self.items.insert(outpoint, vtxo).is_none() {
+            if self.items.len() > MAX_SEEN_PER_SCRIPT {
+                while let Some(oldest) = self.order.pop_front() {
+                    if self.items.remove(&oldest).is_some() {
+                        break;
+                    }
+                }
+            }
+            self.order.push_back(outpoint);
+        }
+    }
+
+    fn values(&self) -> Vec<VirtualTxOutPoint> {
+        self.order
+            .iter()
+            .filter_map(|outpoint| self.items.get(outpoint).cloned())
+            .collect()
+    }
+}
+
 #[derive(Default)]
 struct WatchState {
     /// The output scripts, hex, of the pending swaps' escrows.
     scripts: HashSet<String>,
     /// The VTXOs the subscription reported at those scripts, until their swap is done.
-    seen: HashMap<String, Vec<VirtualTxOutPoint>>,
+    seen: HashMap<String, BoundedSeen>,
 }
 
 impl EscrowWatch {
@@ -116,7 +149,7 @@ impl EscrowWatch {
     /// The VTXOs the subscription reported at the escrow at `address`.
     pub(crate) fn seen(&self, address: &str) -> Vec<VirtualTxOutPoint> {
         escrow_script(address)
-            .and_then(|script| self.state().seen.get(&script).cloned())
+            .and_then(|script| self.state().seen.get(&script).map(BoundedSeen::values))
             .unwrap_or_default()
     }
 
@@ -155,9 +188,7 @@ impl EscrowWatch {
             if !scripts.contains(&script) {
                 continue;
             }
-            let at_script = seen.entry(script.clone()).or_default();
-            at_script.retain(|known| known.outpoint != vtxo.outpoint);
-            at_script.push(vtxo);
+            seen.entry(script.clone()).or_default().upsert(vtxo);
             touched.insert(script);
         }
         touched.into_iter().collect()

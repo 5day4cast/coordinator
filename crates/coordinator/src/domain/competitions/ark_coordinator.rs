@@ -636,6 +636,16 @@ impl Coordinator {
             OffsetDateTime::now_utc().unix_timestamp(),
             [hooks.funding_output().value],
         )?;
+        // Cap untrusted arkd /v1/info CEL intent fees at 5% of total escrowed value (min 1,000 sat)
+        // so a malicious or misconfigured fee program cannot silently drain coordinator surplus.
+        let max_arkade_fee =
+            Amount::from_sat((escrowed.to_sat().saturating_mul(5) / 100).max(1_000));
+        if arkade_fee > max_arkade_fee {
+            return Err(anyhow!(
+                "Arkade server intent fee {arkade_fee} exceeds policy ceiling {max_arkade_fee} \
+                 for escrowed pool {escrowed}"
+            ));
+        }
         let fee = surplus.checked_sub(arkade_fee).ok_or_else(|| {
             anyhow!(
                 "The escrows hold {surplus} beyond the pool, less than the Arkade server's \

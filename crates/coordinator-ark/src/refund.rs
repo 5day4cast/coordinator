@@ -14,10 +14,14 @@ use ark_core::send::{
     VtxoInput,
 };
 use ark_core::ArkAddress;
-use bitcoin::{Amount, OutPoint, Psbt, XOnlyPublicKey};
+use bitcoin::hashes::Hash;
+use bitcoin::key::Secp256k1;
+use bitcoin::secp256k1::Message;
+use bitcoin::sighash::{Prevouts, SighashCache};
+use bitcoin::{Amount, OutPoint, Psbt, TapLeafHash, TapSighashType, XOnlyPublicKey};
 use coordinator_ark_escrow::{EntryEscrow, EscrowPath, RefundSwap};
 
-use crate::Error;
+use crate::{Error, OffchainSubmission};
 
 /// A refund's unsigned transactions, in the order they are signed.
 #[derive(Debug, Clone)]
@@ -28,39 +32,156 @@ pub struct RefundTransactions {
     pub checkpoint: Psbt,
 }
 
-/// Put the player's signature on a refund's Ark transaction, where the server expects it.
-///
-/// Keymeld signs over the digest the verifier derived, so the signature is made before this and
-/// only placed here. ark-core builds the sighash again to key it; the value it computes is the
-/// one Keymeld signed, because both read the same transaction.
+/// Put the player's signature on a refund's Ark transaction, verifying it against the PSBT's
+/// actual tapscript sighash before attaching.
 pub fn sign_refund_ark_tx(
     ark_tx: &mut Psbt,
     player: XOnlyPublicKey,
     signature: [u8; 64],
 ) -> Result<(), Error> {
-    let signed = schnorr(signature, player)?;
-    sign_ark_transaction(|_, _| Ok(signed.clone()), ark_tx, 0)
-        .map_err(|error| Error::InvalidPool(format!("cannot place the refund signature: {error}")))
+    let sig = bitcoin::secp256k1::schnorr::Signature::from_slice(&signature)
+        .map_err(|error| Error::InvalidPool(format!("invalid refund signature: {error}")))?;
+    sign_ark_transaction(
+        |_, msg| {
+            Secp256k1::verification_only()
+                .verify_schnorr(&sig, &msg, &player)
+                .map_err(|error| {
+                    ark_core::Error::ad_hoc(format!(
+                        "refund ark signature does not match sighash: {error}"
+                    ))
+                })?;
+            Ok(vec![(sig, player)])
+        },
+        ark_tx,
+        0,
+    )
+    .map_err(|error| Error::InvalidPool(format!("cannot place the refund signature: {error}")))
 }
 
-/// The same, for the checkpoint transaction the server hands back.
+/// The same, for the checkpoint transaction: verifies `signature` against the checkpoint's
+/// computed tapscript sighash before inserting it.
 pub fn sign_refund_checkpoint(
     checkpoint: &mut Psbt,
     player: XOnlyPublicKey,
     signature: [u8; 64],
 ) -> Result<(), Error> {
-    let signed = schnorr(signature, player)?;
-    sign_checkpoint_transaction(|_, _| Ok(signed.clone()), checkpoint)
-        .map_err(|error| Error::InvalidPool(format!("cannot place the refund signature: {error}")))
+    let sig = bitcoin::secp256k1::schnorr::Signature::from_slice(&signature)
+        .map_err(|error| Error::InvalidPool(format!("invalid refund signature: {error}")))?;
+    sign_checkpoint_transaction(
+        |_, msg| {
+            Secp256k1::verification_only()
+                .verify_schnorr(&sig, &msg, &player)
+                .map_err(|error| {
+                    ark_core::Error::ad_hoc(format!(
+                        "refund checkpoint signature does not match sighash: {error}"
+                    ))
+                })?;
+            Ok(vec![(sig, player)])
+        },
+        checkpoint,
+    )
+    .map_err(|error| Error::InvalidPool(format!("cannot place the refund signature: {error}")))
 }
 
-fn schnorr(
-    signature: [u8; 64],
-    player: XOnlyPublicKey,
-) -> Result<Vec<(bitcoin::secp256k1::schnorr::Signature, XOnlyPublicKey)>, Error> {
-    let signature = bitcoin::secp256k1::schnorr::Signature::from_slice(&signature)
-        .map_err(|error| Error::InvalidPool(format!("invalid refund signature: {error}")))?;
-    Ok(vec![(signature, player)])
+fn verify_server_signed_psbt(
+    server_pk: XOnlyPublicKey,
+    expected: &Psbt,
+    returned: &Psbt,
+    label: &str,
+) -> Result<(TapLeafHash, bitcoin::taproot::Signature), Error> {
+    if returned.unsigned_tx != expected.unsigned_tx {
+        return Err(Error::Protocol(format!(
+            "arkd returned a modified {label} transaction; refusing to sign"
+        )));
+    }
+    if expected.inputs.len() != 1 || returned.inputs.len() != 1 {
+        return Err(Error::Protocol(format!(
+            "unexpected input count in {label} PSBT"
+        )));
+    }
+    let exp_in = &expected.inputs[0];
+    let ret_in = &returned.inputs[0];
+    if ret_in.witness_utxo != exp_in.witness_utxo {
+        return Err(Error::Protocol(format!(
+            "arkd modified witness_utxo in {label} PSBT; refusing to sign"
+        )));
+    }
+    if ret_in.tap_scripts != exp_in.tap_scripts {
+        return Err(Error::Protocol(format!(
+            "arkd modified tap_scripts in {label} PSBT; refusing to sign"
+        )));
+    }
+    let prevout = exp_in
+        .witness_utxo
+        .as_ref()
+        .ok_or_else(|| Error::Protocol(format!("expected {label} PSBT missing witness_utxo")))?;
+    let mut leaves = exp_in.tap_scripts.values();
+    let (Some((leaf_script, leaf_version)), None) = (leaves.next(), leaves.next()) else {
+        return Err(Error::Protocol(format!(
+            "expected {label} PSBT must contain exactly one tapscript leaf"
+        )));
+    };
+    let leaf_hash = TapLeafHash::from_script(leaf_script, *leaf_version);
+    let sig = ret_in
+        .tap_script_sigs
+        .get(&(server_pk, leaf_hash))
+        .copied()
+        .ok_or_else(|| {
+            Error::Protocol(format!("arkd did not countersign the {label} transaction"))
+        })?;
+    if sig.sighash_type != TapSighashType::Default {
+        return Err(Error::Protocol(format!(
+            "arkd signed {label} with unexpected sighash type {:?}",
+            sig.sighash_type
+        )));
+    }
+    let mut cache = SighashCache::new(&expected.unsigned_tx);
+    let sighash = cache
+        .taproot_script_spend_signature_hash(
+            0,
+            &Prevouts::All(std::slice::from_ref(prevout)),
+            leaf_hash,
+            TapSighashType::Default,
+        )
+        .map_err(|e| Error::Protocol(format!("compute {label} sighash: {e}")))?;
+    Secp256k1::verification_only()
+        .verify_schnorr(
+            &sig.signature,
+            &Message::from_digest(*sighash.as_byte_array()),
+            &server_pk,
+        )
+        .map_err(|e| Error::Protocol(format!("invalid arkd signature on {label}: {e}")))?;
+    Ok((leaf_hash, sig))
+}
+
+/// Verify that the server's `submit_offchain` response matches `built` and carries valid BIP-340
+/// Schnorr signatures from `server_pk` on BOTH the Ark transaction and the checkpoint transaction.
+///
+/// Returns a clone of `built.checkpoint` carrying ONLY the verified server signature so no
+/// untrusted PSBT modifications from `arkd` can be countersigned.
+pub fn verify_server_offchain_submission(
+    server_pk: XOnlyPublicKey,
+    built: &RefundTransactions,
+    submitted: &OffchainSubmission,
+) -> Result<Psbt, Error> {
+    if submitted.checkpoints.len() != 1 {
+        return Err(Error::Protocol(format!(
+            "arkd returned {} refund checkpoints, expected 1",
+            submitted.checkpoints.len()
+        )));
+    }
+    let _ = verify_server_signed_psbt(server_pk, &built.ark, &submitted.ark_tx, "refund ark")?;
+    let (cp_leaf_hash, cp_server_sig) = verify_server_signed_psbt(
+        server_pk,
+        &built.checkpoint,
+        &submitted.checkpoints[0],
+        "refund checkpoint",
+    )?;
+    let mut checkpoint = built.checkpoint.clone();
+    checkpoint.inputs[0]
+        .tap_script_sigs
+        .insert((server_pk, cp_leaf_hash), cp_server_sig);
+    Ok(checkpoint)
 }
 
 /// Build the transactions that refund `escrow`'s VTXO into `swap`.

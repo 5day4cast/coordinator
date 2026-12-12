@@ -39,7 +39,7 @@ const REMAINING_LIFETIMES: [Option<i64>; 6] = [
 ];
 
 /// What `info`'s fee programs charge for offchain inputs of `inputs`, each born at `birth`
-/// (UNIX seconds), and for offchain outputs of `outputs`. Each input is charged the most its
+/// (UNIX seconds), and for on-chain outputs of `outputs`. Each input is charged the most its
 /// program asks under any of [`REMAINING_LIFETIMES`], since its expiry is unknown. Each fee
 /// rounds up on its own, so the sum is never below the server's.
 pub fn intent_fee(
@@ -47,7 +47,7 @@ pub fn intent_fee(
     inputs: impl IntoIterator<Item = Amount>,
     birth: i64,
     outputs: impl IntoIterator<Item = Amount>,
-) -> Result<Amount, ark_fees::Error> {
+) -> Result<Amount, crate::Error> {
     let Some(fees) = info.fees.as_ref() else {
         return Ok(Amount::ZERO);
     };
@@ -57,32 +57,41 @@ pub fn intent_fee(
         intent_onchain_input_program: programs.onchain_input.clone().unwrap_or_default(),
         intent_offchain_output_program: programs.offchain_output.clone().unwrap_or_default(),
         intent_onchain_output_program: programs.onchain_output.clone().unwrap_or_default(),
-    })?;
+    })
+    .map_err(|e| crate::Error::Protocol(format!("invalid arkd intent fee program: {e}")))?;
     // The programs' `now()` is the wall clock in UNIX seconds, so expiries count from it too.
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |since| since.as_secs() as i64);
     let mut total = Amount::ZERO;
     for amount in inputs {
-        let mut most = 0;
+        let mut most = 0u64;
         for remaining in REMAINING_LIFETIMES {
-            let fee = estimator.eval_offchain_input(ark_fees::OffchainInput {
-                amount: amount.to_sat(),
-                expiry: remaining.map(|remaining| now + remaining),
-                birth: Some(birth),
-                input_type: ark_fees::VtxoType::Vtxo,
-                weight: 0.0,
-            })?;
+            let fee = estimator
+                .eval_offchain_input(ark_fees::OffchainInput {
+                    amount: amount.to_sat(),
+                    expiry: remaining.map(|remaining| now + remaining),
+                    birth: Some(birth),
+                    input_type: ark_fees::VtxoType::Vtxo,
+                    weight: 0.0,
+                })
+                .map_err(|e| crate::Error::Protocol(format!("intent input fee evaluation: {e}")))?;
             most = most.max(fee.to_satoshis());
         }
-        total += Amount::from_sat(most);
+        total = total
+            .checked_add(Amount::from_sat(most))
+            .ok_or_else(|| crate::Error::Protocol("arkd intent input fee overflow".into()))?;
     }
     for amount in outputs {
-        let fee = estimator.eval_offchain_output(ark_fees::Output {
-            amount: amount.to_sat(),
-            script: String::new(),
-        })?;
-        total += Amount::from_sat(fee.to_satoshis());
+        let fee = estimator
+            .eval_onchain_output(ark_fees::Output {
+                amount: amount.to_sat(),
+                script: String::new(),
+            })
+            .map_err(|e| crate::Error::Protocol(format!("intent output fee evaluation: {e}")))?;
+        total = total
+            .checked_add(Amount::from_sat(fee.to_satoshis()))
+            .ok_or_else(|| crate::Error::Protocol("arkd intent output fee overflow".into()))?;
     }
     Ok(total)
 }

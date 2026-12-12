@@ -11,8 +11,13 @@ use serde::Deserialize;
 pub struct Config {
     /// Where the HTTP API listens.
     pub listen: SocketAddr,
-    /// A file holding the bearer token callers must present.
+    /// A file holding the full-scope bearer token callers must present.
     pub api_token_file: PathBuf,
+    /// Optional file holding a read-only bearer token (wallet/swap/refund GETs
+    /// and background-priority indexer permits only; cannot create swaps/refunds
+    /// or trigger boarding).
+    #[serde(default)]
+    pub read_token_file: Option<PathBuf>,
     /// Holds `swaps.sqlite` and the wallet key, `wallet.key`.
     pub data_dir: PathBuf,
     pub network: Network,
@@ -83,15 +88,26 @@ impl Config {
     }
 
     pub fn api_token(&self) -> anyhow::Result<String> {
-        let token = std::fs::read_to_string(&self.api_token_file)
-            .with_context(|| format!("read {}", self.api_token_file.display()))?;
-        let token = token.trim().to_owned();
-        anyhow::ensure!(
-            token.len() >= 32,
-            "the API token must be at least 32 characters"
-        );
-        Ok(token)
+        read_bearer_token(&self.api_token_file, "API")
     }
+
+    pub fn read_token(&self) -> anyhow::Result<Option<String>> {
+        self.read_token_file
+            .as_deref()
+            .map(|path| read_bearer_token(path, "read-only API"))
+            .transpose()
+    }
+}
+
+fn read_bearer_token(path: &Path, label: &str) -> anyhow::Result<String> {
+    let token =
+        std::fs::read_to_string(path).with_context(|| format!("read {}", path.display()))?;
+    let token = token.trim().to_owned();
+    anyhow::ensure!(
+        token.len() >= 32,
+        "the {label} token must be at least 32 characters"
+    );
+    Ok(token)
 }
 
 #[cfg(test)]

@@ -751,15 +751,51 @@ impl Session {
         }
     }
 
-    /// Try every value in relay events against every competition still waiting for one.
+    /// Try attestation relay events against the matching competition(s) still waiting for one.
     pub fn offer_attestation_events(&mut self, events: &[Event]) {
-        let candidates: Vec<MaybeScalar> = events
-            .iter()
-            .filter(|event| event.verify().is_ok())
-            .flat_map(|event| attestation::candidates_in_text(&event.content))
-            .collect();
-        for (id, _) in self.attestations_wanted() {
-            self.offer_attestation(id, &candidates);
+        const MAX_ATTESTATION_CONTENT_BYTES: usize = 256 * 1024;
+        let wanted = self.attestations_wanted();
+        if wanted.is_empty() {
+            return;
+        }
+        let mut by_d_tag: std::collections::HashMap<String, Vec<Uuid>> =
+            std::collections::HashMap::with_capacity(wanted.len());
+        for (id, event_id) in &wanted {
+            by_d_tag
+                .entry(format!("oracle:{event_id}"))
+                .or_default()
+                .push(*id);
+        }
+        for event in events {
+            if event.kind != crate::spec::KIND_APP_DATA
+                || event.content.len() > MAX_ATTESTATION_CONTENT_BYTES
+            {
+                continue;
+            }
+            let Some(d_tag) = crate::spec::tag(event, "d") else {
+                continue;
+            };
+            let Some(target_ids) = by_d_tag.get(d_tag) else {
+                continue;
+            };
+            if !target_ids
+                .iter()
+                .any(|id| !self.attestations.contains_key(id))
+            {
+                continue;
+            }
+            if event.verify().is_err() {
+                continue;
+            }
+            let candidates = attestation::candidates_in_text(&event.content);
+            if candidates.is_empty() {
+                continue;
+            }
+            for &id in target_ids {
+                if !self.attestations.contains_key(&id) {
+                    self.offer_attestation(id, &candidates);
+                }
+            }
         }
     }
 

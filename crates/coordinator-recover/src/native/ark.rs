@@ -391,6 +391,11 @@ async fn exit_branches(
     let server = ArkServer::connect(url)
         .await
         .map_err(|e| format!("cannot reach arkd at {url}: {e}"))?;
+    if server.rules().signer != escrow.script.terms().server {
+        return Err(format!(
+            "arkd at {url} signs with another key than the escrow's server"
+        ));
+    }
     let vtxo = listed(&server, escrow)
         .await?
         .ok_or("arkd does not list the escrow VTXO")?;
@@ -399,11 +404,25 @@ async fn exit_branches(
         .get_vtxo_chain(Some(escrow.outpoint), None, None, None)
         .await
         .map_err(|e| format!("arkd will not give the escrow's ancestry: {e}"))?;
+    if chain.chains.inner.len() > crate::ark_unroll::MAX_CHAIN_NODES * 4 {
+        return Err(format!(
+            "arkd vtxo chain has {} entries, exceeding limit {}",
+            chain.chains.inner.len(),
+            crate::ark_unroll::MAX_CHAIN_NODES * 4
+        ));
+    }
     let paths = build_unilateral_exit_tree_txids(&chain.chains, escrow.outpoint.txid)
         .map_err(|e| e.to_string())?;
     let mut txids: Vec<Txid> = paths.concat();
     txids.sort();
     txids.dedup();
+    if txids.len() > crate::ark_unroll::MAX_CHAIN_NODES {
+        return Err(format!(
+            "arkd exit tree has {} virtual transactions, exceeding limit {}",
+            txids.len(),
+            crate::ark_unroll::MAX_CHAIN_NODES
+        ));
+    }
     let virtual_txs = grpc
         .get_virtual_txs(txids.iter().map(Txid::to_string).collect(), None, None)
         .await
@@ -433,5 +452,16 @@ async fn exit_branches(
         );
     }
     let tree = UnilateralExitTree::new(vtxo.commitment_txids.clone(), paths);
-    finalize_unilateral_exit_tree(&tree, &commitments).map_err(|e| e.to_string())
+    let branches = finalize_unilateral_exit_tree(&tree, &commitments).map_err(|e| e.to_string())?;
+    let mut seen = std::collections::HashSet::new();
+    let mut flat = Vec::new();
+    for branch in &branches {
+        for tx in branch {
+            if seen.insert(tx.compute_txid()) {
+                flat.push(tx.clone());
+            }
+        }
+    }
+    crate::ark_unroll::verify_exit_txs_for_escrow(&flat, &commitments, escrow)?;
+    Ok(branches)
 }

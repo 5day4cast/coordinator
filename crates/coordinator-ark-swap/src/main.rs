@@ -89,6 +89,7 @@ async fn main() -> anyhow::Result<()> {
     std::fs::create_dir_all(&config.data_dir)
         .with_context(|| format!("create {}", config.data_dir.display()))?;
     let token = config.api_token()?;
+    let read_token = config.read_token()?;
 
     // Preimages are sealed under a key derived from the wallet key, which survives redeploys and
     // is already backed up with the wallet.
@@ -107,7 +108,7 @@ async fn main() -> anyhow::Result<()> {
         })
     };
 
-    let service_result = run_service(config, token, store.clone(), writer_exited).await;
+    let service_result = run_service(config, token, read_token, store.clone(), writer_exited).await;
 
     store.stop_readiness();
     db_shutdown.cancel();
@@ -137,10 +138,16 @@ async fn main() -> anyhow::Result<()> {
 async fn run_service(
     config: Config,
     token: String,
+    read_token: Option<String>,
     store: Store,
     writer_exited: tokio_util::sync::CancellationToken,
 ) -> anyhow::Result<()> {
     ark_grpc::set_vtxo_request_budget(&config.ark_server_url, Arc::new(store.clone())).await;
+
+    // Two instances can share the database during a blue/green deploy. Only the lease holder
+    // advances swaps and moves the wallet's coins; both serve the API.
+    let holder = format!("ark-swapd-{}", uuid::Uuid::now_v7());
+    let holding = Arc::new(AtomicBool::new(false));
 
     let swapper = Arc::new(Swapper {
         store: store.clone(),
@@ -153,6 +160,8 @@ async fn run_service(
         refund_turn: Default::default(),
         claim_lookups: Default::default(),
         renewed: Default::default(),
+        holder: holder.clone(),
+        holding: holding.clone(),
     });
     // A restart must not reset an exhausted quota or crash-loop until it refills.
     // Coin selection still requires a fresh successful read before spending.
@@ -173,9 +182,6 @@ async fn run_service(
 
     let listener = tokio::net::TcpListener::bind(config.listen).await?;
 
-    // Two instances can share the database during a blue/green deploy. Only the lease holder
-    // advances swaps and moves the wallet's coins; both serve the API.
-    let holder = format!("ark-swapd-{}", uuid::Uuid::now_v7());
     let (stop, stopped) = tokio::sync::watch::channel(false);
 
     let seal_task = {
@@ -196,10 +202,10 @@ async fn run_service(
         })
     };
 
-    // The lease is renewed apart from the work, so a slow tick cannot let it lapse. It is released
-    // only once the worker has finished its last tick.
-    let holding = Arc::new(AtomicBool::new(false));
-    let (worker_done, worker_finished) = tokio::sync::watch::channel(false);
+    // The lease is renewed apart from the work, so a slow tick or HTTP board cannot let it
+    // lapse. It is released ONLY after BOTH `axum::serve` drains active HTTP handlers
+    // (including `POST /v1/wallet/board`) AND `worker_task` finishes its last tick/boarding.
+    let (lease_stop, lease_stopped) = tokio::sync::watch::channel(false);
     let lease_task = {
         let swapper = swapper.clone();
         let holder = holder.clone();
@@ -207,7 +213,7 @@ async fn run_service(
         tokio::spawn(async move {
             swapper
                 .store
-                .keep_lease(&holder, LEASE_TTL, TICK, &holding, worker_finished)
+                .keep_lease(&holder, LEASE_TTL, TICK, &holding, lease_stopped)
                 .await
         })
     };
@@ -227,7 +233,6 @@ async fn run_service(
         let swapper = swapper.clone();
         tokio::spawn(async move {
             worker::run(swapper, cadence, holding, stopped).await;
-            let _ = worker_done.send(true);
         })
     };
 
@@ -237,7 +242,7 @@ async fn run_service(
     let shutdown_store = store.clone();
     let server_result = axum::serve(
         listener,
-        api::router(swapper, token, holder)
+        api::router(swapper, token, read_token, holder)
             .into_make_service_with_connect_info::<std::net::SocketAddr>(),
     )
     .with_graceful_shutdown(async move {
@@ -264,11 +269,18 @@ async fn run_service(
     let _ = stop.send(true);
 
     let mut first_error: Option<anyhow::Error> = server_result.err().map(anyhow::Error::from);
-    for (name, result) in [
-        ("worker", worker_task.await),
-        ("lease", lease_task.await),
-        ("seal", seal_task.await),
-    ] {
+    // Drain the worker (and any active HTTP handlers have already drained once `axum::serve`
+    // returned above) BEFORE releasing the SQLite worker lease.
+    if let Err(error) = worker_task.await {
+        let error = anyhow::Error::new(error).context("worker task failed");
+        if first_error.is_none() {
+            first_error = Some(error);
+        } else {
+            log::error!("{error:#}");
+        }
+    }
+    let _ = lease_stop.send(true);
+    for (name, result) in [("lease", lease_task.await), ("seal", seal_task.await)] {
         if let Err(error) = result {
             let error = anyhow::Error::new(error).context(format!("{name} task failed"));
             if first_error.is_none() {

@@ -105,6 +105,7 @@ pub fn unilateral_refund_tx(
     fee_rate: FeeRate,
 ) -> Result<Transaction> {
     let script = &escrow.script;
+    crate::fees::check_fee_rate(fee_rate).map_err(Error::Invalid)?;
     if script.terms().player != key.xonly() {
         return Err(Error::Invalid("entry key for this escrow".into()));
     }
