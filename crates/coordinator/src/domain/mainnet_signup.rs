@@ -1,7 +1,7 @@
 //! Email addresses submitted for the mainnet launch announcement.
 use crate::{
     domain::{
-        feedback::{FeedbackLimits, FEEDBACK_POW_BITS},
+        feedback::{FeedbackLimits, FEEDBACK_POW_BITS, FEEDBACK_POW_MAX_BITS, FEEDBACK_POW_STEP},
         Error, SignupPow,
     },
     infra::db::DBConnection,
@@ -22,7 +22,7 @@ impl MainnetSignup {
         Self {
             enabled,
             store: MainnetSignupStore { db },
-            pow: SignupPow::fixed(FEEDBACK_POW_BITS),
+            pow: SignupPow::adaptive(FEEDBACK_POW_BITS, FEEDBACK_POW_MAX_BITS, FEEDBACK_POW_STEP),
             limits: FeedbackLimits::default(),
         }
     }
@@ -87,6 +87,15 @@ impl MainnetSignupStore {
         .execute(&mut *conn)
         .await?;
         Ok(())
+    }
+
+    pub async fn exists(&self, email: &str) -> Result<bool, Error> {
+        let found: Option<i64> =
+            sqlx::query_scalar("SELECT 1 FROM mainnet_signups WHERE email = ? LIMIT 1")
+                .bind(email)
+                .fetch_optional(self.db.read())
+                .await?;
+        Ok(found.is_some())
     }
 
     pub async fn list(&self, limit: i64, offset: i64) -> Result<Vec<SignupRow>, Error> {

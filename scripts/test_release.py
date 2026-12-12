@@ -293,7 +293,7 @@ class ReleaseTests(unittest.TestCase):
     def test_release_workflow_publishes_recovery_page_to_github_pages(self):
         workflow = (Path(__file__).resolve().parent.parent / ".github/workflows/release.yml").read_text()
         self.assertIn("publish-recovery-pages:", workflow)
-        self.assertIn("actions/deploy-pages@v4", workflow)
+        self.assertRegex(workflow, r"actions/deploy-pages@[0-9a-f]{40}")
         self.assertIn("artifacts/5day4cast-recovery.html", workflow)
         self.assertIn("artifacts/5day4cast-recovery.html.sha256", workflow)
 

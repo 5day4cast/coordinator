@@ -60,12 +60,10 @@ pub async fn mainnet_signup_challenge(State(state): State<Arc<AppState>>) -> Res
     if !state.mainnet_signup.enabled {
         return StatusCode::NOT_FOUND.into_response();
     }
-    let pow = &state.mainnet_signup.pow;
-    let mut response = Json(pow.issue(
-        pow.difficulty(0),
-        OffsetDateTime::now_utc().unix_timestamp() as u64,
-    ))
-    .into_response();
+    let signup = &state.mainnet_signup;
+    let now = OffsetDateTime::now_utc().unix_timestamp() as u64;
+    let difficulty = signup.pow.difficulty(signup.limits.recent_site_count(now));
+    let mut response = Json(signup.pow.issue(difficulty, now)).into_response();
     response
         .headers_mut()
         .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
@@ -122,6 +120,7 @@ async fn accept(
     let unix = now.unix_timestamp() as u64;
     let with_work = !form.pow_challenge.is_empty() || !form.pow_nonce.is_empty();
     if with_work {
+        let required = signup.pow.difficulty(signup.limits.recent_site_count(unix));
         signup
             .pow
             .verify(
@@ -129,7 +128,7 @@ async fn accept(
                     pow_challenge: Some(form.pow_challenge.clone()),
                     pow_nonce: Some(form.pow_nonce.clone()),
                 },
-                signup.pow.difficulty(0),
+                required,
                 unix,
             )
             .map_err(|_| {
@@ -145,6 +144,30 @@ async fn accept(
         .map(|context| context.ip)
         .unwrap_or(IpAddr::V4(Ipv4Addr::UNSPECIFIED));
     let sid = context.as_ref().and_then(|context| context.sid.as_deref());
+    signup
+        .limits
+        .check_client(sid, ip, with_work, unix)
+        .map_err(|_| {
+            (
+                StatusCode::TOO_MANY_REQUESTS,
+                "We've had a lot of signups just now. Please try again later.",
+            )
+        })?;
+    match signup.store.exists(&email).await {
+        Ok(true) => {
+            // Count against this client's own session/IP quota, never the global site budget.
+            let _ = signup.limits.admit_client_only(sid, ip, with_work, unix);
+            return Ok(());
+        }
+        Ok(false) => {}
+        Err(_) => {
+            log::error!("Mainnet signup duplicate check failed");
+            return Err((
+                StatusCode::SERVICE_UNAVAILABLE,
+                "Your signup could not be saved just now. Please try again.",
+            ));
+        }
+    }
     signup.limits.admit(sid, ip, with_work, unix).map_err(|_| {
         (
             StatusCode::TOO_MANY_REQUESTS,

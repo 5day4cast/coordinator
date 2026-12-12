@@ -25,9 +25,13 @@ pub const MAX_MESSAGE_CHARS: usize = 2000;
 pub const MAX_CONTACT_CHARS: usize = 200;
 /// Characters kept of the user agent and the page path.
 pub const MAX_META_CHARS: usize = 200;
-/// Leading zero bits the feedback proof of work needs: about a second in a browser. Tests
-/// solve an easier one.
+/// Leading zero bits the feedback proof of work needs at idle traffic: about a second in a
+/// browser. Tests solve an easier one.
 pub const FEEDBACK_POW_BITS: u8 = if cfg!(test) { 8 } else { 18 };
+/// Maximum adaptive leading zero bits under load.
+pub const FEEDBACK_POW_MAX_BITS: u8 = if cfg!(test) { 12 } else { 22 };
+/// Recent site-wide submissions required per +1 bit step in adaptive difficulty.
+pub const FEEDBACK_POW_STEP: u64 = 10;
 /// A repeat of a message stored this recently is dropped.
 pub const DUPLICATE_WINDOW_SECS: i64 = 24 * 3600;
 
@@ -45,7 +49,7 @@ impl Feedback {
         Self {
             enabled,
             store,
-            pow: SignupPow::fixed(FEEDBACK_POW_BITS),
+            pow: SignupPow::adaptive(FEEDBACK_POW_BITS, FEEDBACK_POW_MAX_BITS, FEEDBACK_POW_STEP),
             limits: FeedbackLimits::default(),
         }
     }

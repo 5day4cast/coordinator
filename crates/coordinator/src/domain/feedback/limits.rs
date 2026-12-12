@@ -36,6 +36,12 @@ pub const WITHOUT_WORK: LimitRule = LimitRule {
     max: 10,
     window_secs: 3600,
 };
+/// Per client address allowance for messages sent without a proof of work, so one address
+/// cannot exhaust the site-wide no-JS budget for other visitors.
+pub const WITHOUT_WORK_PER_ADDRESS: LimitRule = LimitRule {
+    max: 2,
+    window_secs: 3600,
+};
 
 /// Keys kept per kind before idle ones are forgotten.
 const MAX_KEYS: usize = 10_000;
@@ -58,17 +64,21 @@ struct Windows {
 }
 
 impl Windows {
-    fn allows(&mut self, key: &str, rule: LimitRule, now: u64) -> bool {
+    fn count(&mut self, key: &str, rule: LimitRule, now: u64) -> usize {
         match self.keys.get_mut(key) {
             Some(times) => {
                 let since = now.saturating_sub(rule.window_secs);
                 while times.front().is_some_and(|at| *at <= since) {
                     times.pop_front();
                 }
-                times.len() < rule.max
+                times.len()
             }
-            None => rule.max > 0,
+            None => 0,
         }
+    }
+
+    fn allows(&mut self, key: &str, rule: LimitRule, now: u64) -> bool {
+        self.count(key, rule, now) < rule.max
     }
 
     fn record(&mut self, key: &str, rule: LimitRule, now: u64) {
@@ -85,6 +95,7 @@ impl Windows {
 struct Counts {
     sessions: Windows,
     addresses: Windows,
+    without_work_addresses: Windows,
     site: Windows,
     without_work: Windows,
 }
@@ -93,6 +104,7 @@ struct Counts {
 pub struct FeedbackLimits {
     session: LimitRule,
     address: LimitRule,
+    without_work_address: LimitRule,
     site: LimitRule,
     without_work: LimitRule,
     counts: Mutex<Counts>,
@@ -114,10 +126,90 @@ impl FeedbackLimits {
         Self {
             session,
             address,
+            without_work_address: LimitRule {
+                max: WITHOUT_WORK_PER_ADDRESS.max.min(without_work.max),
+                window_secs: without_work.window_secs,
+            },
             site,
             without_work,
             counts: Mutex::new(Counts::default()),
         }
+    }
+
+    /// Number of site-wide submissions currently inside the active window (used to drive
+    /// adaptive proof-of-work difficulty).
+    pub fn recent_site_count(&self, now: u64) -> u64 {
+        let mut counts = self.counts.lock().unwrap_or_else(|e| e.into_inner());
+        counts.site.count("", self.site, now) as u64
+    }
+
+    /// Check per-client limits (`sid` and `ip`, including per-IP no-PoW allowance) without
+    /// consuming any quota. Used ahead of duplicate/conflict lookups so repeats cannot burn
+    /// site-wide capacity while abusive clients are still rejected early.
+    pub fn check_client(
+        &self,
+        sid: Option<&str>,
+        ip: IpAddr,
+        with_work: bool,
+        now: u64,
+    ) -> Result<(), Limited> {
+        let mut counts = self.counts.lock().unwrap_or_else(|e| e.into_inner());
+        let address = ip.to_canonical().to_string();
+        if let Some(sid) = sid {
+            if !counts.sessions.allows(sid, self.session, now) {
+                return Err(Limited::Session);
+            }
+        }
+        if !counts.addresses.allows(&address, self.address, now) {
+            return Err(Limited::Address);
+        }
+        if !with_work
+            && !counts
+                .without_work_addresses
+                .allows(&address, self.without_work_address, now)
+        {
+            return Err(Limited::Address);
+        }
+        Ok(())
+    }
+
+    /// Check and charge ONLY per-client limits (`sid`, `ip`, and per-IP no-PoW allowance),
+    /// leaving site-wide buckets untouched. Used when dropping duplicate submissions so a
+    /// spamming client still hits its own session/IP cap without starving other visitors.
+    pub fn admit_client_only(
+        &self,
+        sid: Option<&str>,
+        ip: IpAddr,
+        with_work: bool,
+        now: u64,
+    ) -> Result<(), Limited> {
+        let mut counts = self.counts.lock().unwrap_or_else(|e| e.into_inner());
+        let address = ip.to_canonical().to_string();
+        if let Some(sid) = sid {
+            if !counts.sessions.allows(sid, self.session, now) {
+                return Err(Limited::Session);
+            }
+        }
+        if !counts.addresses.allows(&address, self.address, now) {
+            return Err(Limited::Address);
+        }
+        if !with_work
+            && !counts
+                .without_work_addresses
+                .allows(&address, self.without_work_address, now)
+        {
+            return Err(Limited::Address);
+        }
+        if let Some(sid) = sid {
+            counts.sessions.record(sid, self.session, now);
+        }
+        counts.addresses.record(&address, self.address, now);
+        if !with_work {
+            counts
+                .without_work_addresses
+                .record(&address, self.without_work_address, now);
+        }
+        Ok(())
     }
 
     /// Count a message from `sid` (when the browser has one) at `ip`, sent at `now` (Unix
@@ -140,6 +232,13 @@ impl FeedbackLimits {
         if !counts.addresses.allows(&address, self.address, now) {
             return Err(Limited::Address);
         }
+        if !with_work
+            && !counts
+                .without_work_addresses
+                .allows(&address, self.without_work_address, now)
+        {
+            return Err(Limited::Address);
+        }
         if !counts.site.allows("", self.site, now)
             || (!with_work && !counts.without_work.allows("", self.without_work, now))
         {
@@ -151,6 +250,9 @@ impl FeedbackLimits {
         counts.addresses.record(&address, self.address, now);
         counts.site.record("", self.site, now);
         if !with_work {
+            counts
+                .without_work_addresses
+                .record(&address, self.without_work_address, now);
             counts.without_work.record("", self.without_work, now);
         }
         Ok(())
@@ -279,5 +381,23 @@ mod tests {
         }
         windows.record("fresh", rule, NOW + 61);
         assert_eq!(windows.keys.len(), 1);
+    }
+
+    #[test]
+    fn one_address_cannot_exhaust_the_no_work_allowance_for_others() {
+        let limits = FeedbackLimits::default();
+        for i in 0..WITHOUT_WORK_PER_ADDRESS.max {
+            assert_eq!(limits.admit(None, ip(9), false, NOW + i as u64), Ok(()));
+        }
+        assert_eq!(
+            limits.admit(None, ip(9), false, NOW + 10),
+            Err(Limited::Address)
+        );
+        // Another visitor without JavaScript from a different address still gets through.
+        assert_eq!(limits.admit(None, ip(10), false, NOW + 10), Ok(()));
+        assert_eq!(
+            limits.recent_site_count(NOW + 10),
+            (WITHOUT_WORK_PER_ADDRESS.max + 1) as u64
+        );
     }
 }

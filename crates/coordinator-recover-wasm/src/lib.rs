@@ -2147,8 +2147,12 @@ mod tests {
             v: 1,
             record_type: "key".into(),
             network: "signet".into(),
-            user_pubkey: player_pk_hex.clone(),
-            copies: vec![copy],
+            user_pubkey: None,
+            copies: vec![coordinator_recover::passkey::PasskeySealedCopy {
+                npub: String::new(),
+                label: None,
+                ..copy
+            }],
         };
         let content = serde_json::to_string(&record).unwrap();
         let created_at: u64 = 1_750_000_000;
