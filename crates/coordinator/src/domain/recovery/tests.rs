@@ -3,7 +3,7 @@ use super::publisher::{
     MAX_RETRY_DELAY_SECS,
 };
 use super::*;
-use crate::domain::{CompetitionStore, RecoveryOutboxEvent};
+use crate::domain::{CompetitionStore, PlayerDeliveryResult, RecoveryOutboxEvent};
 use crate::infra::db::{DBConnection, DatabasePoolConfig, DatabaseType};
 use bitcoin::{
     absolute::LockTime,
@@ -1367,4 +1367,143 @@ async fn player_records_and_deletions_reach_player_relay_without_delaying_operat
     .await
     .unwrap();
     assert!(good_received.lock().unwrap().contains(&del_ev.id.to_hex()));
+}
+
+#[tokio::test]
+async fn passkey_key_records_and_shared_relay_deliveries_are_isolated() {
+    let (store, _dir) = store().await;
+    let recovery = recovery(vec![]);
+    let alice = Keys::generate();
+    let bob = Keys::generate();
+    let alice_hex = alice.public_key().to_hex();
+    let bob_hex = bob.public_key().to_hex();
+    let shared_relay = "wss://shared.relay.example".to_string();
+    let comp_id = Uuid::now_v7();
+
+    // 1. Inserting a `kind = "key"` passkey recovery record alongside a wallet record succeeds
+    //    (CHECK constraint permits 'key') and `recovery_outbox_states(None)` returns BOTH so
+    //    unchanged/retired passkey records deduplicate cleanly.
+    let wallet_d = recovery.wallet_d_tag(&alice.public_key());
+    let key_d = recovery.key_d_tag(&alice.public_key());
+    let alice_entry_d = recovery.entry_d_tag(&alice.public_key(), Uuid::now_v7());
+    let bob_entry_d = recovery.entry_d_tag(&bob.public_key(), Uuid::now_v7());
+    let comp_d = format!("competition:{comp_id}");
+
+    store
+        .put_recovery_events(
+            vec![
+                RecoveryOutboxEvent {
+                    d_tag: wallet_d.clone(),
+                    kind: "wallet",
+                    user_pubkey: Some(alice_hex.clone()),
+                    competition_id: None,
+                    content_sha256: "w-hash".into(),
+                    event_json: r#"{"id":"w1"}"#.into(),
+                    created_at: 100,
+                },
+                RecoveryOutboxEvent {
+                    d_tag: key_d.clone(),
+                    kind: "key",
+                    user_pubkey: Some(alice_hex.clone()),
+                    competition_id: None,
+                    content_sha256: "k-hash".into(),
+                    event_json: r#"{"id":"k1"}"#.into(),
+                    created_at: 100,
+                },
+                RecoveryOutboxEvent {
+                    d_tag: alice_entry_d,
+                    kind: "entry",
+                    user_pubkey: Some(alice_hex.clone()),
+                    competition_id: Some(comp_id),
+                    content_sha256: "ae-hash".into(),
+                    event_json: r#"{"id":"ae1"}"#.into(),
+                    created_at: 101,
+                },
+                RecoveryOutboxEvent {
+                    d_tag: bob_entry_d,
+                    kind: "entry",
+                    user_pubkey: Some(bob_hex.clone()),
+                    competition_id: Some(comp_id),
+                    content_sha256: "be-hash".into(),
+                    event_json: r#"{"id":"be1"}"#.into(),
+                    created_at: 101,
+                },
+                RecoveryOutboxEvent {
+                    d_tag: comp_d.clone(),
+                    kind: "competition",
+                    user_pubkey: None,
+                    competition_id: Some(comp_id),
+                    content_sha256: "c-hash".into(),
+                    event_json: r#"{"id":"c1"}"#.into(),
+                    created_at: 102,
+                },
+            ],
+            100,
+            None,
+        )
+        .await
+        .unwrap();
+
+    let states = store.recovery_outbox_states(None).await.unwrap();
+    assert!(states.contains_key(&wallet_d));
+    assert!(
+        states.contains_key(&key_d),
+        "recovery_outbox_states(None) must include kind='key' so passkey records deduplicate"
+    );
+
+    // 2. Both Alice and Bob configure the same relay URL (which is also queried as an operator
+    //    relay). Partitioned PK ensures independent delivery rows for Alice, Bob, and operator.
+    store
+        .set_player_recovery_relays(alice_hex.clone(), vec![shared_relay.clone()], 110)
+        .await
+        .unwrap();
+    store
+        .set_player_recovery_relays(bob_hex.clone(), vec![shared_relay.clone()], 110)
+        .await
+        .unwrap();
+    store
+        .backfill_player_recovery_relay(alice_hex.clone(), shared_relay.clone(), 110, 10, 5)
+        .await
+        .unwrap();
+    store
+        .backfill_player_recovery_relay(bob_hex.clone(), shared_relay.clone(), 110, 10, 5)
+        .await
+        .unwrap();
+
+    // Alice removes the shared relay; Bob's pending competition delivery MUST survive.
+    store
+        .set_player_recovery_relays(alice_hex.clone(), vec![], 120)
+        .await
+        .unwrap();
+    let due = store.due_player_deliveries(200, 5, 50).await.unwrap();
+    assert!(
+        due.iter()
+            .any(|d| d.d_tag == comp_d && d.user_pubkey.as_deref() == Some(bob_hex.as_str())),
+        "Alice removing a shared relay must not suppress Bob's competition delivery"
+    );
+    assert!(
+        !due.iter()
+            .any(|d| d.user_pubkey.as_deref() == Some(alice_hex.as_str())),
+        "Alice's unaccepted player deliveries should be cleaned up when she removes the relay"
+    );
+
+    // Bob accepting on shared_relay must not make `recovery_relay_missing` think operator accepted it.
+    store
+        .record_player_delivery_results(vec![PlayerDeliveryResult {
+            d_tag: comp_d.clone(),
+            relay_url: shared_relay.clone(),
+            version: 102,
+            is_deletion: false,
+            user_pubkey: Some(bob_hex.clone()),
+            accepted_at: Some(200),
+            next_attempt_at: 200,
+            error: None,
+        }])
+        .await
+        .unwrap();
+    assert_eq!(
+        store.recovery_relay_missing(&shared_relay).await.unwrap(),
+        5,
+        "player relay acceptance must not mark operator delivery complete"
+    );
 }

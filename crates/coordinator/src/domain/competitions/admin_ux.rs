@@ -16,8 +16,12 @@ use time::{Duration, OffsetDateTime};
 use super::{CompetitionStore, Coordinator};
 use crate::{domain::Error, infra::db::DatabaseWriteError};
 
-/// Distinct `(hour, kind, key)` buckets held in memory before dropping new keys until flush.
+/// Distinct `(hour, kind, key)` buckets held in memory before folding new keys into `(other)`.
 const MAX_PENDING_BUCKETS: usize = 2_000;
+/// Maximum distinct keys stored per `(hour_ts, kind)` bucket; excess keys fold into `(other)`.
+const MAX_KEYS_PER_HOUR_KIND: usize = 64;
+/// Overflow key name when per-`(hour_ts, kind)` distinct-key cap is reached.
+const OVERFLOW_KEY: &str = "(other)";
 /// Flush in-memory counters to SQLite after this many events accumulate or this interval passes.
 const FLUSH_EVENT_THRESHOLD: u64 = 100;
 const FLUSH_INTERVAL_SECS: u64 = 15;
@@ -196,13 +200,27 @@ impl TelemetryRollupBuffer {
         let Ok(mut guard) = self.inner.lock() else {
             return false;
         };
-        let bucket_key = (
+        let mut bucket_key = (
             hour,
             kind.to_owned(),
             key.chars().take(120).collect::<String>(),
         );
-        if !guard.counts.contains_key(&bucket_key) && guard.counts.len() >= MAX_PENDING_BUCKETS {
-            return guard.pending_events >= FLUSH_EVENT_THRESHOLD;
+        if !guard.counts.contains_key(&bucket_key) {
+            let distinct_for_kind = guard
+                .counts
+                .keys()
+                .filter(|(h, k, _)| *h == hour && k == kind)
+                .count();
+            if distinct_for_kind >= MAX_KEYS_PER_HOUR_KIND
+                || guard.counts.len() >= MAX_PENDING_BUCKETS
+            {
+                bucket_key.2 = OVERFLOW_KEY.to_owned();
+                if !guard.counts.contains_key(&bucket_key)
+                    && guard.counts.len() >= MAX_PENDING_BUCKETS
+                {
+                    return guard.pending_events >= FLUSH_EVENT_THRESHOLD;
+                }
+            }
         }
         *guard.counts.entry(bucket_key).or_insert(0) += 1;
         guard.pending_events += 1;
@@ -320,6 +338,34 @@ impl CompetitionStore {
             .execute_write(move |conn| {
                 Box::pin(async move {
                     for (hour_ts, kind, key, count) in entries {
+                        let exists: bool = sqlx::query_scalar(
+                            "SELECT EXISTS(
+                                 SELECT 1 FROM telemetry_rollups
+                                 WHERE hour_ts = ?1 AND kind = ?2 AND key = ?3
+                             )",
+                        )
+                        .bind(hour_ts)
+                        .bind(&kind)
+                        .bind(&key)
+                        .fetch_one(&mut *conn)
+                        .await?;
+                        let target_key = if exists {
+                            key
+                        } else {
+                            let existing_keys: i64 = sqlx::query_scalar(
+                                "SELECT COUNT(*) FROM telemetry_rollups
+                                 WHERE hour_ts = ?1 AND kind = ?2",
+                            )
+                            .bind(hour_ts)
+                            .bind(&kind)
+                            .fetch_one(&mut *conn)
+                            .await?;
+                            if existing_keys >= MAX_KEYS_PER_HOUR_KIND as i64 {
+                                OVERFLOW_KEY.to_owned()
+                            } else {
+                                key
+                            }
+                        };
                         sqlx::query(
                             "INSERT INTO telemetry_rollups (hour_ts, kind, key, count)
                              VALUES (?1, ?2, ?3, ?4)
@@ -328,7 +374,7 @@ impl CompetitionStore {
                         )
                         .bind(hour_ts)
                         .bind(kind)
-                        .bind(key)
+                        .bind(target_key)
                         .bind(count as i64)
                         .execute(&mut *conn)
                         .await?;
@@ -566,5 +612,28 @@ mod tests {
         assert_eq!(report.js_errors_total, 1);
         assert_eq!(report.htmx_errors_total, 1);
         assert_eq!(report.htmx_5xx_total, 1);
+
+        // Distinct keys per (hour, kind) are capped and excess keys fold into "(other)".
+        for i in 0..(MAX_KEYS_PER_HOUR_KIND + 25) {
+            buf.record(
+                now.unix_timestamp(),
+                "js_error",
+                &format!("app.js:{i} · err-{i}"),
+            );
+        }
+        store
+            .flush_telemetry_rollups(buf.take_pending(), now)
+            .await
+            .unwrap();
+        let distinct: i64 =
+            sqlx::query_scalar("SELECT COUNT(*) FROM telemetry_rollups WHERE kind = 'js_error'")
+                .fetch_one(store.db_connection.read())
+                .await
+                .unwrap();
+        assert!(
+            distinct <= (MAX_KEYS_PER_HOUR_KIND + 1) as i64,
+            "expected <= {} distinct js_error keys, got {distinct}",
+            MAX_KEYS_PER_HOUR_KIND + 1
+        );
     }
 }

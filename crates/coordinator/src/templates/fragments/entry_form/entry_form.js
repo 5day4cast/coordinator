@@ -337,9 +337,10 @@ class Entry {
           this.onDialogClosed?.();
         }
       };
-      const finish = (error) => {
+      const finish = (error, { silent = false } = {}) => {
         if (finished) return;
         finished = true;
+        this.abortPayment = null;
         stopCountdown();
         document.removeEventListener("fw:ticket-paid", paid);
         document.removeEventListener("fw:ticket-failed", failed);
@@ -354,10 +355,12 @@ class Entry {
         if (error) {
           // The ticket expired or failed: the next Pay starts a new entry.
           this.renew = true;
-          const msg = String(error.message || "").toLowerCase();
-          window.fdcMark?.(msg.includes("expir") || msg.includes("wasn't confirmed") ? "pay_expired" : "pay_fail");
-          $error.textContent = error.message;
-          $error.classList.remove("is-hidden");
+          if (!silent) {
+            const msg = String(error.message || "").toLowerCase();
+            window.fdcMark?.(msg.includes("expir") || msg.includes("wasn't confirmed") ? "pay_expired" : "pay_fail");
+            $error.textContent = error.message;
+            $error.classList.remove("is-hidden");
+          }
           reject(error);
         } else {
           this.paid = true;
@@ -365,6 +368,11 @@ class Entry {
           this.onPaid?.();
           resolve(true);
         }
+      };
+      this.abortPayment = () => {
+        const err = new Error("Signed out");
+        err.abortedByLogout = true;
+        finish(err, { silent: true });
       };
       const paid = (event) => { if (event.detail?.ticket_id === ticketId) finish(); };
       const failed = (event) => {
@@ -922,6 +930,11 @@ async function submitEntry() {
     return;
   }
 
+  // Never carry a pending entry or invoice across account switches.
+  if (pendingEntry && pendingEntry.ownerWallet && pendingEntry.ownerWallet !== session.dlcWallet) {
+    pendingEntry.abortPayment?.();
+    pendingEntry = null;
+  }
   // A ticket already issued for this competition: show its invoice again, with the picks as
   // they are now. The call that issued it still waits for the payment and enters the picks
   // once it arrives.
@@ -961,17 +974,21 @@ async function submitEntry() {
     } else if (paid) {
       // Paid before the page reloaded, never entered: enter it, never pay again.
       currentEntry = paidEntry(form, picks, paid, captain);
+      currentEntry.ownerWallet = session.dlcWallet;
       pendingEntry = currentEntry;
     } else {
       currentEntry = await newEntry(form, picks, takeUnpaidTicket(competitionId), captain);
+      currentEntry.ownerWallet = session.dlcWallet;
       pendingEntry = currentEntry;
     }
     try {
       await enter(currentEntry, payButton);
     } catch (refused) {
+      if (refused?.abortedByLogout) throw refused;
       const retry = await retryAfter(refused, currentEntry);
       if (!retry) throw refused;
       currentEntry = await newEntry(form, picks, retry.unpaid, captain);
+      currentEntry.ownerWallet = session.dlcWallet;
       pendingEntry = currentEntry;
       await enter(currentEntry, payButton);
     }
@@ -980,6 +997,7 @@ async function submitEntry() {
 
     showEntrySuccess(competitionId);
   } catch (caught) {
+    if (caught?.abortedByLogout) return;
     console.error("Entry submission failed:", caught);
     const error = caught?.response ? await requestFailure(caught) : caught;
     // WASM rejects with plain strings, which have no message property.
@@ -1344,8 +1362,28 @@ function toggleSatelliteAbout(button) {
   button.setAttribute("aria-expanded", String(!about.hidden));
 }
 
+function clearPendingEntryOnLogout() {
+  pendingEntry?.abortPayment?.();
+  pendingEntry = null;
+  submissionBusy = false;
+  keptEntries.clear();
+  try {
+    for (let i = sessionStorage.length - 1; i >= 0; i -= 1) {
+      const key = sessionStorage.key(i);
+      if (key?.startsWith("fw:entry:")) sessionStorage.removeItem(key);
+    }
+  } catch {}
+  const $modal = document.getElementById("ticketPaymentModal");
+  const $qrContainer = document.getElementById("qrContainer");
+  if ($modal && $qrContainer) {
+    clearPaymentModal($modal, $qrContainer);
+  }
+  clearPaidNotice();
+}
+
 function setupEntryForm() {
   document.body.addEventListener("fw:countdown-ended", closeEntries);
+  document.body.addEventListener("fw:logout", clearPendingEntryOnLogout);
   window.addEventListener("resize", () => {
     document.querySelectorAll(".station-loop:not([hidden])").forEach(widenSatellite);
   });

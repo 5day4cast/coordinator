@@ -43,6 +43,7 @@ config:
   server:
     host: "0.0.0.0"
     port: 9980
+    allowedOrigins: []
   scheduler:
     enabled: false
     intervalSecs: 3600

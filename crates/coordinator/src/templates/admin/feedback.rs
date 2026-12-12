@@ -87,6 +87,9 @@ fn trace_link(key: &str, value: &str) -> Markup {
 pub fn feedback_detail(row: &FeedbackRow, saved: bool) -> Markup {
     html! { main.admin-workspace {
         p.eyebrow { a href="/admin/feedback" { "Feedback" } } h1 { "Message " code { (row.id) } }
+        @if row.status == FeedbackStatus::New {
+            span hidden hx-post=(format!("/admin/feedback/{}/seen", row.id)) hx-trigger="load" hx-swap="none" {}
+        }
         (feedback_message(row))
         (feedback_status_form(row, saved))
     } }

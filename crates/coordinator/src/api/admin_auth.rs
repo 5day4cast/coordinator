@@ -210,6 +210,16 @@ impl AdminCredentials {
             .filter(|session| self.accepts_session(session, now))
             .ok_or(AdminRejection::Unauthenticated)?;
         let safe = matches!(*method, Method::GET | Method::HEAD | Method::OPTIONS);
+        if !safe {
+            if let Some(fetch_site) = headers
+                .get("sec-fetch-site")
+                .and_then(|value| value.to_str().ok())
+            {
+                if fetch_site != "same-origin" {
+                    return Err(AdminRejection::CsrfMismatch);
+                }
+            }
+        }
         let echoed = headers
             .get(CSRF_HEADER)
             .and_then(|value| value.to_str().ok());
@@ -283,7 +293,7 @@ pub async fn require_operator(
     next.run(request).await
 }
 
-/// Keep operator pages out of frames and caches.
+/// Keep operator pages out of frames, scripts locked to same-origin, and responses uncached.
 pub async fn operator_response_headers(request: Request, next: Next) -> Response {
     let mut response = next.run(request).await;
     let headers = response.headers_mut();
@@ -292,8 +302,21 @@ pub async fn operator_response_headers(request: Request, next: Next) -> Response
         HeaderValue::from_static("DENY"),
     );
     headers.insert(
+        HeaderName::from_static("x-content-type-options"),
+        HeaderValue::from_static("nosniff"),
+    );
+    headers.insert(
+        HeaderName::from_static("referrer-policy"),
+        HeaderValue::from_static("no-referrer"),
+    );
+    headers.insert(
         HeaderName::from_static("content-security-policy"),
-        HeaderValue::from_static("frame-ancestors 'none'"),
+        HeaderValue::from_static(
+            "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; \
+             img-src 'self' data:; connect-src 'self'; media-src 'self' https:; \
+             font-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; \
+             frame-ancestors 'none'",
+        ),
     );
     // Operator responses are not stored unless the handler chose a policy: the
     // hashed assets are immutable, and the discovery map revalidates its ETag.

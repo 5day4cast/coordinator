@@ -22,6 +22,9 @@ data:
     [server]
     host = "{{ .Values.config.server.host }}"
     port = {{ .Values.config.server.port }}
+    {{- if .Values.config.server.allowedOrigins }}
+    allowed_origins = [{{ range $i, $o := .Values.config.server.allowedOrigins }}{{ if $i }}, {{ end }}{{ $o | quote }}{{ end }}]
+    {{- end }}
 
     [db]
     path = "/data/synth.db"

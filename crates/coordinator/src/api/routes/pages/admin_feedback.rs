@@ -69,26 +69,32 @@ pub async fn admin_feedback_detail(
 ) -> Response {
     let store = &state.feedback.store;
     match store.get(id).await {
-        Ok(Some(mut row)) => {
-            // Opening a new message marks it seen.
-            if row.status == FeedbackStatus::New {
-                match store.mark_seen(id).await {
-                    Ok(()) => row.status = FeedbackStatus::Seen,
-                    Err(e) => error!("Feedback {id} not marked seen: {e}"),
-                }
-            }
-            render_admin_fragment(
-                &headers,
-                &state,
-                &csrf,
-                "Feedback",
-                feedback_detail(&row, false),
-            )
-            .into_response()
-        }
+        Ok(Some(row)) => render_admin_fragment(
+            &headers,
+            &state,
+            &csrf,
+            "Feedback",
+            feedback_detail(&row, false),
+        )
+        .into_response(),
         Ok(None) => StatusCode::NOT_FOUND.into_response(),
         Err(e) => {
             error!("Feedback {id} unavailable: {e}");
+            StatusCode::SERVICE_UNAVAILABLE.into_response()
+        }
+    }
+}
+
+/// Mark a `new` feedback message as `seen` via a CSRF-protected POST triggered on page load.
+pub async fn admin_feedback_mark_seen(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<Uuid>,
+) -> Response {
+    let store = &state.feedback.store;
+    match store.mark_seen(id).await {
+        Ok(()) => StatusCode::NO_CONTENT.into_response(),
+        Err(e) => {
+            error!("Feedback {id} not marked seen: {e}");
             StatusCode::SERVICE_UNAVAILABLE.into_response()
         }
     }

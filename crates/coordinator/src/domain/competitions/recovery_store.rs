@@ -431,7 +431,9 @@ impl CompetitionStore {
         const COLUMNS: &str = "d_tag, kind, content_sha256, created_at, settled_at, deleted_at";
         let sql = match competition_id {
             Some(_) => format!("SELECT {COLUMNS} FROM recovery_outbox WHERE competition_id = ?"),
-            None => format!("SELECT {COLUMNS} FROM recovery_outbox WHERE kind = 'wallet'"),
+            None => {
+                format!("SELECT {COLUMNS} FROM recovery_outbox WHERE kind IN ('wallet', 'key')")
+            }
         };
         let mut query = sqlx::query(sqlx::AssertSqlSafe(sql));
         if let Some(id) = competition_id {
@@ -672,10 +674,10 @@ impl CompetitionStore {
                         for relay in &attempt.accepted_relays {
                             sqlx::query(
                                 "INSERT INTO recovery_deliveries
-                                    (d_tag, relay_url, version, is_deletion, relay_class,
+                                    (d_tag, relay_url, version, is_deletion, relay_class, user_pubkey,
                                      accepted_at, attempts, next_attempt_at, last_error)
-                                 VALUES (?, ?, ?, ?, 'operator', ?, ?, ?, NULL)
-                                 ON CONFLICT(d_tag, relay_url, version, is_deletion) DO UPDATE SET
+                                 VALUES (?, ?, ?, ?, 'operator', '', ?, ?, ?, NULL)
+                                 ON CONFLICT(d_tag, relay_url, version, is_deletion, relay_class, user_pubkey) DO UPDATE SET
                                     accepted_at = COALESCE(recovery_deliveries.accepted_at, excluded.accepted_at),
                                     attempts = excluded.attempts,
                                     next_attempt_at = excluded.next_attempt_at,
@@ -1054,6 +1056,7 @@ impl CompetitionStore {
                                  AND d.relay_url = ?
                                  AND d.version = recovery_outbox.created_at
                                  AND d.is_deletion = 0
+                                 AND d.relay_class = 'operator'
                                  AND d.accepted_at IS NOT NULL)",
         )
         .bind(relay)
@@ -1166,6 +1169,17 @@ impl CompetitionStore {
             if !relays.contains(old) {
                 sqlx::query(
                     "DELETE FROM player_recovery_relays WHERE user_pubkey = ? AND relay_url = ?",
+                )
+                .bind(&user_pubkey)
+                .bind(old)
+                .execute(&mut *conn)
+                .await?;
+                sqlx::query(
+                    "DELETE FROM recovery_deliveries
+                     WHERE relay_class = 'player'
+                       AND user_pubkey = ?
+                       AND relay_url = ?
+                       AND accepted_at IS NULL",
                 )
                 .bind(&user_pubkey)
                 .bind(old)
@@ -1316,7 +1330,7 @@ impl CompetitionStore {
                AND EXISTS (
                    SELECT 1 FROM player_recovery_relays p
                    WHERE p.relay_url = d.relay_url
-                     AND (d.user_pubkey IS NULL OR p.user_pubkey = d.user_pubkey)
+                     AND p.user_pubkey = d.user_pubkey
                )
              ORDER BY d.attempts > 0, d.next_attempt_at
              LIMIT ?",
@@ -1328,13 +1342,14 @@ impl CompetitionStore {
         .await?;
         rows.into_iter()
             .map(|row| {
+                let raw_user: String = row.try_get("user_pubkey")?;
                 Ok(PlayerRecoveryDelivery {
                     d_tag: row.try_get("d_tag")?,
                     kind: row.try_get("kind")?,
                     relay_url: row.try_get("relay_url")?,
                     version: row.try_get("version")?,
                     is_deletion: row.try_get::<i64, _>("is_deletion")? != 0,
-                    user_pubkey: row.try_get("user_pubkey")?,
+                    user_pubkey: (!raw_user.is_empty()).then_some(raw_user),
                     attempts: row.try_get::<i64, _>("attempts")?.max(0) as u32,
                     event_json: row
                         .try_get::<Option<String>, _>("event_json")?
@@ -1358,13 +1373,15 @@ impl CompetitionStore {
                 Box::pin(async move {
                     for res in &results {
                         let is_del = i64::from(res.is_deletion);
+                        let user_pk = res.user_pubkey.as_deref().unwrap_or("");
                         sqlx::query(
                             "UPDATE recovery_deliveries
                              SET accepted_at = COALESCE(?, accepted_at),
                                  attempts = attempts + 1,
                                  next_attempt_at = ?,
                                  last_error = ?
-                             WHERE d_tag = ? AND relay_url = ? AND version = ? AND is_deletion = ?",
+                             WHERE d_tag = ? AND relay_url = ? AND version = ?
+                               AND is_deletion = ? AND relay_class = 'player' AND user_pubkey = ?",
                         )
                         .bind(res.accepted_at)
                         .bind(res.next_attempt_at)
@@ -1373,6 +1390,7 @@ impl CompetitionStore {
                         .bind(&res.relay_url)
                         .bind(res.version)
                         .bind(is_del)
+                        .bind(user_pk)
                         .execute(&mut *conn)
                         .await?;
 

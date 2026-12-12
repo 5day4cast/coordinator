@@ -4,8 +4,8 @@
 //! and never printed; neither is the fee coin's key.
 
 use std::io::{BufRead, IsTerminal, Write};
-use std::path::PathBuf;
-use std::process::{Command as Process, ExitCode, Stdio};
+use std::path::{Path, PathBuf};
+use std::process::ExitCode;
 use std::str::FromStr;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -40,8 +40,8 @@ const URGENT_SECS: u64 = 2 * 3_600;
     about = "Recover a player's entries from their nsec alone, without the coordinator"
 )]
 struct Cli {
-    /// The player's nsec (or hex secret key). If not given, it is read from
-    /// COORDINATOR_RECOVER_NSEC or asked for.
+    /// The player's nsec (or hex secret key). Prefer COORDINATOR_RECOVER_NSEC, --nsec-file, or
+    /// the interactive prompt to avoid exposing keys in process arguments.
     #[arg(
         long,
         env = "COORDINATOR_RECOVER_NSEC",
@@ -49,12 +49,15 @@ struct Cli {
         global = true
     )]
     nsec: Option<String>,
+    /// File containing the player's nsec (or hex secret key).
+    #[arg(long, global = true)]
+    nsec_file: Option<PathBuf>,
     /// An encrypted Google Drive recovery key backup (`5day4cast recovery key (encrypted).json`).
-    /// Unsealed locally using --backup-passphrase (or a prompt).
+    /// Unsealed locally using COORDINATOR_RECOVER_BACKUP_PASSPHRASE, --backup-passphrase-file, or a prompt.
     #[arg(long, global = true)]
     drive_backup: Option<PathBuf>,
-    /// Backup passphrase for --drive-backup. If not given, read from
-    /// COORDINATOR_RECOVER_BACKUP_PASSPHRASE or asked for.
+    /// Backup passphrase for --drive-backup. Prefer COORDINATOR_RECOVER_BACKUP_PASSPHRASE,
+    /// --backup-passphrase-file, or the interactive prompt.
     #[arg(
         long,
         env = "COORDINATOR_RECOVER_BACKUP_PASSPHRASE",
@@ -62,6 +65,9 @@ struct Cli {
         global = true
     )]
     backup_passphrase: Option<String>,
+    /// File containing the backup passphrase for --drive-backup.
+    #[arg(long, global = true)]
+    backup_passphrase_file: Option<PathBuf>,
     /// The recovery file downloaded from the account page.
     #[arg(long, global = true)]
     kit: Option<PathBuf>,
@@ -96,7 +102,7 @@ struct Cli {
     #[arg(long, value_delimiter = ',', global = true)]
     fee_utxo: Vec<String>,
     /// The WIF private key of the --fee-utxo coins, which must pay this key's P2WPKH or
-    /// single-key P2TR address. If not given, it is read from COORDINATOR_RECOVER_FEE_KEY.
+    /// single-key P2TR address. Prefer COORDINATOR_RECOVER_FEE_KEY or --fee-key-file.
     #[arg(
         long,
         env = "COORDINATOR_RECOVER_FEE_KEY",
@@ -104,6 +110,9 @@ struct Cli {
         global = true
     )]
     fee_key: Option<String>,
+    /// File containing the WIF private key for --fee-utxo coins.
+    #[arg(long, global = true)]
+    fee_key_file: Option<PathBuf>,
     /// Where a CPFP child's change goes: a bitcoin address of yours. By default back to the
     /// coin's own address, so the same key pays for the next child.
     #[arg(long, global = true)]
@@ -131,9 +140,17 @@ enum Command {
         /// when the step's deadline is near.
         #[arg(long)]
         fee_rate: Option<f64>,
-        /// Your ticket preimage (hex), if the records do not hold it.
-        #[arg(long)]
+        /// Your ticket preimage (hex), if the records do not hold it. Prefer
+        /// COORDINATOR_RECOVER_TICKET_PREIMAGE or --ticket-preimage-file.
+        #[arg(
+            long,
+            env = "COORDINATOR_RECOVER_TICKET_PREIMAGE",
+            hide_env_values = true
+        )]
         ticket_preimage: Option<String>,
+        /// File containing your ticket preimage (hex).
+        #[arg(long)]
+        ticket_preimage_file: Option<PathBuf>,
         /// Print the raw transactions, CPFP children included, instead of broadcasting them.
         #[arg(long)]
         dry_run: bool,
@@ -186,7 +203,7 @@ async fn main() -> ExitCode {
     }
 }
 
-async fn run(cli: Cli) -> Result<(), String> {
+async fn run(mut cli: Cli) -> Result<(), String> {
     let kit = match &cli.kit {
         Some(path) => {
             let json = std::fs::read_to_string(path)
@@ -209,7 +226,11 @@ async fn run(cli: Cli) -> Result<(), String> {
             );
         }
         if let Some(ref kit) = kit {
-            if !kit.events.is_empty() && cli.nsec.is_none() && from.is_empty() {
+            if !kit.events.is_empty()
+                && cli.nsec.is_none()
+                && cli.nsec_file.is_none()
+                && from.is_empty()
+            {
                 let events =
                     coordinator_recover::kit_mirror_events(kit).map_err(|e| e.to_string())?;
                 return run_mirror(&targets, &events).await;
@@ -230,19 +251,32 @@ async fn run(cli: Cli) -> Result<(), String> {
     };
     let network_hint = explicit_network.or(kit_network);
 
+    // Move secrets out of `cli` into `Zeroizing` buffers immediately so no unzeroized copies
+    // survive in memory across network I/O.
+    let cli_nsec = cli.nsec.take().map(Zeroizing::new);
+    let cli_backup_passphrase = cli.backup_passphrase.take().map(Zeroizing::new);
+    let cli_fee_key = match (cli.fee_key_file.take(), cli.fee_key.take()) {
+        (Some(path), _) => Some(read_secret_file(&path)?),
+        (None, Some(k)) => Some(Zeroizing::new(k)),
+        (None, None) => None,
+    };
+
     let nsec = if let Some(backup_path) = &cli.drive_backup {
         let backup_json = std::fs::read_to_string(backup_path)
             .map_err(|e| format!("cannot read {}: {e}", backup_path.display()))?;
         let backup = coordinator_recover::drive_backup::parse_json(&backup_json)?;
-        let passphrase = match cli.backup_passphrase.clone() {
-            Some(p) => Zeroizing::new(p),
-            None => prompt_secret("Backup passphrase: ")?,
+        let passphrase = match (cli.backup_passphrase_file.take(), cli_backup_passphrase) {
+            (Some(path), _) => read_secret_file(&path)?,
+            (None, Some(p)) => p,
+            (None, None) => prompt_secret("Backup passphrase: ")?,
         };
         coordinator_recover::drive_backup::unseal(&backup, &passphrase)?
     } else {
-        match cli.nsec.clone() {
-            Some(nsec) => Zeroizing::new(nsec),
-            None => prompt_nsec()?,
+        drop(cli_backup_passphrase);
+        match (cli.nsec_file.take(), cli_nsec) {
+            (Some(path), _) => read_secret_file(&path)?,
+            (None, Some(nsec)) => nsec,
+            (None, None) => prompt_nsec()?,
         }
     };
     let identity = Identity::from_nsec(&nsec).map_err(|e| e.to_string())?;
@@ -371,7 +405,7 @@ async fn run(cli: Cli) -> Result<(), String> {
     let esplora = Esplora::new(&esplora_url);
     let fee_args = FeeArgs {
         utxos: cli.fee_utxo.clone(),
-        key: cli.fee_key.clone().map(Zeroizing::new),
+        key: cli_fee_key,
         change: cli.fee_change.clone(),
     };
 
@@ -382,8 +416,14 @@ async fn run(cli: Cli) -> Result<(), String> {
             to,
             fee_rate,
             ticket_preimage,
+            ticket_preimage_file,
             dry_run,
         } => {
+            let ticket_preimage = match (ticket_preimage_file, ticket_preimage) {
+                (Some(path), _) => Some(read_secret_file(&path)?),
+                (None, Some(p)) => Some(Zeroizing::new(p)),
+                (None, None) => None,
+            };
             let destination = to.map(|to| destination(&to, network)).transpose()?;
             let fees = match fee_rate {
                 Some(rate) => FeePolicy::Given(given_fee_rate(rate)?),
@@ -411,7 +451,7 @@ async fn run(cli: Cli) -> Result<(), String> {
                     ClaimArgs {
                         destination: destination.clone(),
                         fees: &fees,
-                        ticket_preimage: ticket_preimage.as_deref(),
+                        ticket_preimage: ticket_preimage.as_deref().map(String::as_str),
                         dry_run,
                     },
                     &mut coins,
@@ -854,28 +894,81 @@ fn now() -> u64 {
         .unwrap_or_default()
 }
 
+fn read_secret_file(path: &Path) -> Result<Zeroizing<String>, String> {
+    let raw = Zeroizing::new(
+        std::fs::read_to_string(path)
+            .map_err(|e| format!("cannot read secret file {}: {e}", path.display()))?,
+    );
+    let trimmed = Zeroizing::new(raw.trim().to_owned());
+    if trimmed.is_empty() {
+        return Err(format!("secret file {} is empty", path.display()));
+    }
+    Ok(trimmed)
+}
+
 /// Ask for the nsec on the terminal without echoing it.
 fn prompt_nsec() -> Result<Zeroizing<String>, String> {
     prompt_secret("nsec: ")
 }
 
+#[cfg(unix)]
+struct EchoGuard {
+    fd: std::os::unix::io::RawFd,
+    original: libc::termios,
+}
+
+#[cfg(unix)]
+impl EchoGuard {
+    fn disable(fd: std::os::unix::io::RawFd) -> Result<Self, String> {
+        let mut original: libc::termios = unsafe { std::mem::zeroed() };
+        if unsafe { libc::tcgetattr(fd, &mut original) } != 0 {
+            return Err(format!(
+                "refusing secret prompt: cannot query terminal attributes ({})",
+                std::io::Error::last_os_error()
+            ));
+        }
+        let mut no_echo = original;
+        no_echo.c_lflag &= !libc::ECHO;
+        if unsafe { libc::tcsetattr(fd, libc::TCSANOW, &no_echo) } != 0 {
+            return Err(format!(
+                "refusing secret prompt: cannot disable terminal echo ({})",
+                std::io::Error::last_os_error()
+            ));
+        }
+        Ok(Self { fd, original })
+    }
+}
+
+#[cfg(unix)]
+impl Drop for EchoGuard {
+    fn drop(&mut self) {
+        let _ = unsafe { libc::tcsetattr(self.fd, libc::TCSANOW, &self.original) };
+    }
+}
+
 fn prompt_secret(prompt: &str) -> Result<Zeroizing<String>, String> {
     let stdin = std::io::stdin();
     let terminal = stdin.is_terminal();
+    #[cfg(unix)]
+    let _guard = if terminal {
+        use std::os::unix::io::AsRawFd;
+        Some(EchoGuard::disable(stdin.as_raw_fd())?)
+    } else {
+        None
+    };
+    #[cfg(not(unix))]
+    if terminal {
+        return Err(
+            "interactive hidden-echo prompt is unsupported on this platform; pass the secret via environment variable or --*-file"
+                .to_owned(),
+        );
+    }
     eprint!("{prompt}");
     let _ = std::io::stderr().flush();
-    let echo = |on: bool| {
-        if terminal {
-            let _ = Process::new("stty")
-                .arg(if on { "echo" } else { "-echo" })
-                .stdin(Stdio::inherit())
-                .status();
-        }
-    };
-    echo(false);
     let mut line = Zeroizing::new(String::new());
     let read = stdin.lock().read_line(&mut line);
-    echo(true);
+    #[cfg(unix)]
+    drop(_guard);
     eprintln!();
     read.map_err(|e| format!("cannot read secret input: {e}"))?;
     Ok(Zeroizing::new(line.trim().to_owned()))

@@ -5,8 +5,9 @@
 //! of anything that looks like a key, an invoice or an email address, and the volume is capped
 //! per browser tab and for the whole service.
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     fmt::Write as _,
+    net::IpAddr,
     sync::{
         atomic::{AtomicBool, Ordering},
         Mutex,
@@ -45,6 +46,11 @@ pub const GLOBAL_EVENTS_PER_SECOND: f64 = 50.0;
 /// Sessions tracked at once; a new tab beyond this has its events dropped until old
 /// windows expire.
 const MAX_SESSIONS: usize = 50_000;
+/// Maximum distinct session ids one client IP may open per hour, preventing a single
+/// unauthenticated caller from exhausting `MAX_SESSIONS`.
+const MAX_SESSIONS_PER_IP: usize = 64;
+/// Maximum distinct IPs tracked in the per-IP session-creation window.
+const MAX_TRACKED_IPS: usize = 10_000;
 /// `text` on clicks is cut to this many characters.
 const MAX_CLICK_TEXT_CHARS: usize = 40;
 
@@ -139,9 +145,10 @@ pub async fn post_telemetry(
 
     let total = batch.events.len();
     let wanted = total.min(MAX_EVENTS_PER_BATCH);
-    let admitted = state
-        .telemetry_caps
-        .admit(&batch.sid, wanted, Instant::now());
+    let admitted =
+        state
+            .telemetry_caps
+            .admit_for_ip(context.ip, &batch.sid, wanted, Instant::now());
     let mut dropped = total - admitted;
     let mut should_flush = false;
     for event in batch.events.into_iter().take(admitted) {
@@ -181,19 +188,21 @@ fn record_rollup(
     match event.ev.as_str() {
         "page_view" => {
             let raw = path_only(event.page.as_deref().unwrap_or("/"));
-            let page = normalize_path(&raw);
-            flush |= buffer.record(now_ts, "page_view", &page);
+            let normalized = normalize_path(&raw);
+            let page = canonical_rollup_path(&normalized);
+            flush |= buffer.record(now_ts, "page_view", page.as_ref());
             if event.ttfb.is_some_and(|v| v.is_finite() && v > 400.0) {
-                flush |= buffer.record(now_ts, "page_slow", &page);
+                flush |= buffer.record(now_ts, "page_slow", page.as_ref());
             }
         }
         "vitals" => {
             let raw = path_only(event.page.as_deref().unwrap_or("/"));
-            let page = normalize_path(&raw);
+            let normalized = normalize_path(&raw);
+            let page = canonical_rollup_path(&normalized);
             let slow_lcp = event.lcp.is_some_and(|v| v.is_finite() && v > 2500.0);
             let slow_inp = event.inp.is_some_and(|v| v.is_finite() && v > 200.0);
             if slow_lcp || slow_inp {
-                flush |= buffer.record(now_ts, "page_slow", &page);
+                flush |= buffer.record(now_ts, "page_slow", page.as_ref());
             }
         }
         "mark" => {
@@ -214,14 +223,21 @@ fn record_rollup(
                         .unwrap_or_default()
                         .to_owned()
                 })
-                .filter(|s| !s.is_empty())
+                .filter(|s| {
+                    !s.is_empty()
+                        && s.len() <= 48
+                        && s.bytes()
+                            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+                        && (s.ends_with(".js") || s.ends_with(".mjs") || s.ends_with(".wasm"))
+                })
                 .unwrap_or_else(|| "script".into());
             let line = event
                 .line
-                .filter(|v| v.is_finite())
+                .filter(|v| v.is_finite() && (0.0..=1_000_000.0).contains(v))
                 .map(|v| format!(":{}", v.round() as i64))
                 .unwrap_or_default();
-            let msg = scrub(event.msg.as_deref().unwrap_or("error"));
+            let raw_msg = scrub(event.msg.as_deref().unwrap_or("error"));
+            let msg: String = raw_msg.chars().take(64).collect();
             let key = format!("{src}{line} · {msg}");
             flush |= buffer.record(now_ts, "js_error", &key);
         }
@@ -242,10 +258,11 @@ fn record_rollup(
                 _ => "OTHER",
             };
             let raw = path_only(event.path.as_deref().unwrap_or("/"));
-            let path = normalize_path(&raw);
+            let normalized = normalize_path(&raw);
+            let path = canonical_rollup_path(&normalized);
             if let Some(status) = event.status.filter(|v| v.is_finite()) {
                 let code = status.round() as i64;
-                if code == 0 || code >= 400 {
+                if code == 0 || (400..600).contains(&code) {
                     flush |= buffer.record(now_ts, "htmx_err", &format!("{verb} {path} -> {code}"));
                 }
             }
@@ -256,6 +273,41 @@ fn record_rollup(
         _ => {}
     }
     flush
+}
+
+/// Restrict persisted rollup route keys to known public path prefixes so unauthenticated callers
+/// cannot flood `telemetry_rollups` with arbitrary path strings.
+fn canonical_rollup_path<'a>(normalized: &'a str) -> std::borrow::Cow<'a, str> {
+    const ALLOWED_PREFIXES: &[&str] = &[
+        "/competitions",
+        "/entries",
+        "/payouts",
+        "/watch",
+        "/help",
+        "/recover",
+        "/signup",
+        "/login",
+        "/account",
+        "/api/v1/",
+        "/weatherstar",
+        "/feedback",
+        "/satchel",
+    ];
+    if normalized == "/"
+        || ALLOWED_PREFIXES.iter().any(|prefix| {
+            normalized == *prefix
+                || normalized.starts_with(prefix)
+                    && (prefix.ends_with('/')
+                        || normalized
+                            .as_bytes()
+                            .get(prefix.len())
+                            .is_none_or(|b| *b == b'/'))
+        })
+    {
+        std::borrow::Cow::Borrowed(normalized)
+    } else {
+        std::borrow::Cow::Borrowed("(other)")
+    }
 }
 
 /// `ui_event site=5day4cast rid=… sid=… ip=… ev=… page=… k=v …`, or `None` for an event type
@@ -389,6 +441,7 @@ pub struct TelemetryCaps {
 
 struct CapsState {
     sessions: HashMap<String, (Instant, u32)>,
+    ip_sessions: HashMap<IpAddr, (Instant, HashSet<String>)>,
     tokens: f64,
     refilled: Instant,
 }
@@ -398,6 +451,7 @@ impl Default for TelemetryCaps {
         Self {
             state: Mutex::new(CapsState {
                 sessions: HashMap::new(),
+                ip_sessions: HashMap::new(),
                 tokens: GLOBAL_EVENTS_PER_SECOND,
                 refilled: Instant::now(),
             }),
@@ -408,6 +462,18 @@ impl Default for TelemetryCaps {
 impl TelemetryCaps {
     /// How many of `wanted` events from `sid` may be logged at `now`.
     pub fn admit(&self, sid: &str, wanted: usize, now: Instant) -> usize {
+        self.admit_inner(None, sid, wanted, now)
+    }
+
+    /// How many of `wanted` events from `sid` originating at `ip` may be logged at `now`.
+    pub fn admit_for_ip(&self, ip: IpAddr, sid: &str, wanted: usize, now: Instant) -> usize {
+        self.admit_inner(Some(ip), sid, wanted, now)
+    }
+
+    fn admit_inner(&self, ip: Option<IpAddr>, sid: &str, wanted: usize, now: Instant) -> usize {
+        if wanted == 0 {
+            return 0;
+        }
         let Ok(mut state) = self.state.lock() else {
             return 0;
         };
@@ -415,6 +481,36 @@ impl TelemetryCaps {
         state.tokens =
             (state.tokens + elapsed * GLOBAL_EVENTS_PER_SECOND).min(GLOBAL_EVENTS_PER_SECOND);
         state.refilled = now;
+
+        let tokens = state.tokens.floor() as usize;
+        if tokens == 0 {
+            return 0;
+        }
+
+        if let Some(ip) = ip {
+            if !state.ip_sessions.contains_key(&ip) && state.ip_sessions.len() >= MAX_TRACKED_IPS {
+                state
+                    .ip_sessions
+                    .retain(|_, (start, _)| now.saturating_duration_since(*start) < SESSION_WINDOW);
+                if state.ip_sessions.len() >= MAX_TRACKED_IPS {
+                    return 0;
+                }
+            }
+            let entry = state
+                .ip_sessions
+                .entry(ip)
+                .or_insert_with(|| (now, HashSet::new()));
+            if now.saturating_duration_since(entry.0) >= SESSION_WINDOW {
+                entry.0 = now;
+                entry.1.clear();
+            }
+            if !entry.1.contains(sid) {
+                if entry.1.len() >= MAX_SESSIONS_PER_IP {
+                    return 0;
+                }
+                entry.1.insert(sid.to_owned());
+            }
+        }
 
         if !state.sessions.contains_key(sid) && state.sessions.len() >= MAX_SESSIONS {
             state
@@ -424,7 +520,6 @@ impl TelemetryCaps {
                 return 0;
             }
         }
-        let tokens = state.tokens.floor() as usize;
         let session = state.sessions.entry(sid.to_owned()).or_insert((now, 0));
         if now.saturating_duration_since(session.0) >= SESSION_WINDOW {
             *session = (now, 0);
@@ -509,6 +604,39 @@ mod tests {
         assert_eq!(admitted, 50);
         let later = start + Duration::from_millis(500);
         assert_eq!(caps.admit("ZyXwVuTsRqPoNmLkJiHgFe", 50, later), 25);
+    }
+
+    #[test]
+    fn zero_event_batches_and_single_ip_floods_cannot_exhaust_session_table() {
+        let caps = TelemetryCaps::default();
+        let start = Instant::now();
+        // Zero-event batches must never allocate session table slots.
+        for i in 0..1000 {
+            assert_eq!(caps.admit(&format!("empty-session-{i:010}"), 0, start), 0);
+        }
+        assert_eq!(caps.state.lock().unwrap().sessions.len(), 0);
+
+        // One IP cannot create more than MAX_SESSIONS_PER_IP sessions per hour, while another IP
+        // still gets admitted.
+        let attacker: IpAddr = "203.0.113.10".parse().unwrap();
+        let victim: IpAddr = "203.0.113.20".parse().unwrap();
+        let mut admitted_attacker_sids = 0usize;
+        for i in 0..(MAX_SESSIONS_PER_IP + 20) {
+            let t = start + Duration::from_secs(i as u64);
+            if caps.admit_for_ip(attacker, &format!("attacker-sid-{i:010}"), 1, t) == 1 {
+                admitted_attacker_sids += 1;
+            }
+        }
+        assert_eq!(admitted_attacker_sids, MAX_SESSIONS_PER_IP);
+        assert_eq!(
+            caps.admit_for_ip(
+                victim,
+                "victim-sid-0000000001",
+                1,
+                start + Duration::from_secs(200)
+            ),
+            1
+        );
     }
 
     #[test]

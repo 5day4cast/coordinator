@@ -48,9 +48,10 @@ pub async fn start_server(
         .merge(ark_wallet::router(dashboard.clone()))
         .merge(routes::router(dashboard))
         .layer(axum::middleware::from_fn_with_state(
-            operator,
+            operator.clone(),
             operator::authorize,
         ))
+        .merge(operator::login_router(operator))
         .merge(assets::router())
         .merge(metrics)
         .layer(axum::middleware::map_response(secure))

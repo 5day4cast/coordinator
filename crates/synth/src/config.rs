@@ -392,7 +392,7 @@ impl Default for SynthConfig {
                 url: "http://noaa-oracle.noaa-oracle.svc.cluster.local:9800".to_string(),
             },
             server: ServerConfig {
-                host: "0.0.0.0".to_string(),
+                host: "127.0.0.1".to_string(),
                 port: 9980,
                 allowed_origins: Vec::new(),
                 operator_token_file: None,
@@ -479,7 +479,7 @@ pub fn load_config(path: Option<&str>) -> anyhow::Result<SynthConfig> {
             "oracle.url",
             "http://noaa-oracle.noaa-oracle.svc.cluster.local:9800",
         )?
-        .set_default("server.host", "0.0.0.0")?
+        .set_default("server.host", "127.0.0.1")?
         .set_default("server.port", 9980)?
         .set_default("db.path", "./data/synth.db")?
         .set_default("scheduler.enabled", false)?
