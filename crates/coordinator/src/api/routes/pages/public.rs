@@ -1133,6 +1133,11 @@ fn pending<V>(cached: &Cached<V>) -> Pending {
 
 /// The entry form's forecasts, from what the cache has after up to `wait`.
 async fn forecasts(state: &AppState, competition: &Competition, wait: Duration) -> Forecasts {
+    // Streak competitions take no upfront picks and calibrate lines per round, so they have no
+    // season-wide entry forecasts to fetch.
+    if competition.event_submission.scoring_rules().is_streak() {
+        return Forecasts::Pending(Pending::Unavailable);
+    }
     let (weather, stations) = tokio::join!(
         state.leaderboards.weather(competition, wait),
         state.leaderboards.stations(wait),

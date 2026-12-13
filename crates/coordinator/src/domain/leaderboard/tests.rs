@@ -130,7 +130,7 @@ fn weather(scores: HashMap<Uuid, u64>, entries: usize, attested: bool) -> Compet
             temp_low: Some(41.0),
             wind_speed: Some(12.0),
         }]),
-        early_forecasts: None,
+        early_forecasts: EarlyForecastsState::Unavailable,
     }
 }
 
@@ -404,7 +404,7 @@ fn a_cancelled_competition_is_not_live() {
 #[test]
 fn a_missing_oracle_baseline_does_not_reuse_an_early_forecast() {
     let mut weather = weather(HashMap::new(), 1, false);
-    weather.early_forecasts = Some(EarlyForecasts {
+    weather.early_forecasts = EarlyForecastsState::Ready(EarlyForecasts {
         readings: vec![reading("KPWM", "temp_high", 66.0, None)],
         computed_at: start(),
     });
@@ -415,8 +415,11 @@ fn a_missing_oracle_baseline_does_not_reuse_an_early_forecast() {
     weather.event.readings.clear();
     assert_eq!(weather.forecast("KPWM", Metric::TempHigh), Some(66.0));
     assert!(!weather.forecasts_unavailable());
-    weather.early_forecasts = None;
+    weather.early_forecasts = EarlyForecastsState::Unavailable;
     assert!(weather.forecasts_unavailable());
+    weather.early_forecasts = EarlyForecastsState::NotApplicable;
+    assert_eq!(weather.forecast("KPWM", Metric::TempHigh), None);
+    assert!(!weather.forecasts_unavailable());
 }
 
 #[test]
@@ -439,6 +442,7 @@ fn early_forecasts_are_recomputed_hourly_and_once_the_window_opens() {
 struct FakeOracle {
     url: String,
     forecasts: Arc<AtomicUsize>,
+    observations: Arc<AtomicUsize>,
     events: Arc<AtomicUsize>,
     server: tokio::task::JoinHandle<()>,
 }
@@ -446,8 +450,17 @@ struct FakeOracle {
 impl FakeOracle {
     /// `forecasts` answers `/stations/forecasts`: rows, or `None` for a server error.
     async fn start(forecasts: Option<serde_json::Value>) -> Self {
+        Self::start_with_event(forecasts, None).await
+    }
+
+    /// `event` answers `/oracle/events/{id}`: JSON payload, or `None` for 404 Not Found.
+    async fn start_with_event(
+        forecasts: Option<serde_json::Value>,
+        event: Option<serde_json::Value>,
+    ) -> Self {
         use axum::{http::StatusCode, response::IntoResponse, routing::get, Json, Router};
         let forecast_calls = Arc::new(AtomicUsize::new(0));
+        let observation_calls = Arc::new(AtomicUsize::new(0));
         let event_calls = Arc::new(AtomicUsize::new(0));
         let app = Router::new()
             .route(
@@ -465,7 +478,13 @@ impl FakeOracle {
             )
             .route(
                 "/stations/observations",
-                get(|| async { Json(serde_json::json!([])) }),
+                get({
+                    let calls = observation_calls.clone();
+                    move || async move {
+                        calls.fetch_add(1, Ordering::SeqCst);
+                        Json(serde_json::json!([]))
+                    }
+                }),
             )
             .route(
                 "/oracle/events/{id}",
@@ -473,8 +492,11 @@ impl FakeOracle {
                     let calls = event_calls.clone();
                     move || async move {
                         calls.fetch_add(1, Ordering::SeqCst);
-                        // The coordinator creates the oracle's event once entries are in.
-                        StatusCode::NOT_FOUND
+                        match event {
+                            Some(body) => Json(body).into_response(),
+                            // The coordinator creates the oracle's event once entries are in.
+                            None => StatusCode::NOT_FOUND.into_response(),
+                        }
                     }
                 }),
             );
@@ -484,6 +506,7 @@ impl FakeOracle {
         Self {
             url,
             forecasts: forecast_calls,
+            observations: observation_calls,
             events: event_calls,
             server,
         }
@@ -517,6 +540,7 @@ async fn failed_forecasts_are_retried_soon() {
     assert_eq!(weather.forecast("KPWM", Metric::TempHigh), None);
     assert_eq!(cache.weather_fetch(&competition).0, RETRY_AFTER);
     assert_eq!(oracle.forecasts.load(Ordering::SeqCst), 1);
+    assert_eq!(oracle.observations.load(Ordering::SeqCst), 0);
 }
 
 /// Beyond the forecast horizon the oracle has no forecasts yet. That answer is kept like any
@@ -535,7 +559,10 @@ async fn an_empty_forecast_answer_is_kept() {
     // The next refresh reads the event again but keeps the forecasts it has.
     let (_, fetch) = cache.weather_fetch(&competition);
     let refreshed = fetch().await.unwrap();
-    assert!(refreshed.early_forecasts.is_some());
+    assert!(matches!(
+        refreshed.early_forecasts,
+        EarlyForecastsState::Ready(_)
+    ));
     assert_eq!(oracle.events.load(Ordering::SeqCst), 2);
     assert_eq!(oracle.forecasts.load(Ordering::SeqCst), 1);
 }
@@ -684,4 +711,106 @@ fn a_full_competition_and_a_pool_offer_no_entry_form() {
     competition.kind = CompetitionKind::Queued;
     competition.total_entries = 40;
     assert!(takes_entries(&competition));
+}
+
+/// Streak competitions take no upfront picks, so their entry form is never unavailable for
+/// missing forecasts — regardless of cache state or `number_of_values_per_entry`.
+#[test]
+fn a_streak_entry_form_is_never_unavailable_for_missing_forecasts() {
+    let mut competition = competition();
+    competition.event_submission.scoring_rules = Some(ScoringRules::Streak);
+    competition.event_submission.number_of_values_per_entry = 1;
+
+    let mut no_forecasts = weather(HashMap::new(), 0, false);
+    no_forecasts.event.readings.clear();
+    assert_eq!(
+        entry_form_unavailable(&competition, &cached(no_forecasts)),
+        Some(false)
+    );
+    let loading = Cached {
+        latest: None,
+        refreshing: true,
+    };
+    assert_eq!(entry_form_unavailable(&competition, &loading), Some(false));
+    let failed = Cached {
+        latest: None,
+        refreshing: false,
+    };
+    assert_eq!(entry_form_unavailable(&competition, &failed), Some(false));
+}
+
+/// A multi-month Streak season never asks the oracle for season-wide `/stations/forecasts` or
+/// `/stations/observations` (which reject ranges over 31 days), and uses normal cache TTLs
+/// rather than falling into `RETRY_AFTER`.
+#[tokio::test]
+async fn streak_weather_skips_season_wide_forecasts_and_observations() {
+    let oracle = FakeOracle::start(None).await;
+    let cache = WeatherCache::new(&oracle.url).unwrap();
+
+    // Upcoming 12-week Streak competition (84 days > oracle's 31-day cap).
+    let mut upcoming_streak = upcoming(12);
+    upcoming_streak.event_submission.scoring_rules = Some(ScoringRules::Streak);
+    upcoming_streak.event_submission.number_of_values_per_entry = 1;
+    upcoming_streak.event_submission.end_observation_date =
+        upcoming_streak.event_submission.start_observation_date + time::Duration::days(84);
+
+    let read = cache
+        .weather(&upcoming_streak, Duration::from_secs(5))
+        .await;
+    let value = read.value().expect("event readings were fetched");
+    assert!(!value.forecasts_unavailable());
+    assert_eq!(entry_form_unavailable(&upcoming_streak, &read), Some(false));
+    assert_eq!(oracle.events.load(Ordering::SeqCst), 1);
+    assert_eq!(oracle.forecasts.load(Ordering::SeqCst), 0);
+    assert_eq!(oracle.observations.load(Ordering::SeqCst), 0);
+    assert_eq!(cache.weather_fetch(&upcoming_streak).0, UPCOMING_TTL);
+
+    // Cached entry is treated as usable and not re-fetched on immediate follow-up reads.
+    let second = cache
+        .weather(&upcoming_streak, Duration::from_secs(5))
+        .await;
+    assert!(second.value().is_some());
+    assert_eq!(oracle.events.load(Ordering::SeqCst), 1);
+    assert_eq!(oracle.forecasts.load(Ordering::SeqCst), 0);
+
+    // Live 12-week Streak competition also skips season-wide observations and forecasts.
+    let mut live_streak = upcoming(-2);
+    live_streak.id = Uuid::now_v7();
+    live_streak.event_submission.id = live_streak.id;
+    live_streak.event_submission.scoring_rules = Some(ScoringRules::Streak);
+    live_streak.event_submission.number_of_values_per_entry = 1;
+    live_streak.event_submission.end_observation_date =
+        live_streak.event_submission.start_observation_date + time::Duration::days(84);
+
+    let live_read = cache.weather(&live_streak, Duration::from_secs(5)).await;
+    let live_value = live_read.value().expect("live event readings were fetched");
+    assert!(!live_value.forecasts_unavailable());
+    assert_eq!(oracle.events.load(Ordering::SeqCst), 2);
+    assert_eq!(oracle.forecasts.load(Ordering::SeqCst), 0);
+    assert_eq!(oracle.observations.load(Ordering::SeqCst), 0);
+    assert_eq!(cache.weather_fetch(&live_streak).0, LIVE_TTL);
+}
+
+/// Once the oracle stores readings for a non-Streak event, early forecasts are not fetched.
+#[tokio::test]
+async fn event_with_oracle_readings_skips_early_forecasts() {
+    let event_body = serde_json::json!({
+        "readings": [
+            { "target": "KPWM", "metric": "temp_high", "baseline": 68.0, "observed": null }
+        ],
+        "entries": [],
+        "lines": [],
+    });
+    let oracle = FakeOracle::start_with_event(None, Some(event_body)).await;
+    let cache = WeatherCache::new(&oracle.url).unwrap();
+    let competition = upcoming(2);
+
+    let read = cache.weather(&competition, Duration::from_secs(5)).await;
+    let weather = read.value().expect("event readings fetched");
+    assert!(!weather.forecasts_unavailable());
+    assert_eq!(weather.forecast("KPWM", Metric::TempHigh), Some(68.0));
+    assert_eq!(oracle.events.load(Ordering::SeqCst), 1);
+    assert_eq!(oracle.forecasts.load(Ordering::SeqCst), 0);
+    assert_eq!(oracle.observations.load(Ordering::SeqCst), 0);
+    assert_eq!(cache.weather_fetch(&competition).0, UPCOMING_TTL);
 }
