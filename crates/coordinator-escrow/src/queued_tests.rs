@@ -99,6 +99,7 @@ fn terms() -> QueuedTerms {
         stake_sats: 5_000,
         relative_locktime_block_delta: 72,
         max_fee_rate: FeeRate::from_sat_per_vb_u32(10),
+        streak: None,
     }
 }
 
@@ -380,9 +381,11 @@ fn a_pool_statement_that_differs_from_the_template_is_refused() {
         |s| s.expiry += 1,
         |s| match &mut s.terms {
             Terms::Observation(terms) => terms.lines[1].upper = 2.0,
+            Terms::Streak(_) => panic!("expected observation terms"),
         },
         |s| match &mut s.terms {
             Terms::Observation(terms) => terms.targets.reverse(),
+            Terms::Streak(_) => panic!("expected observation terms"),
         },
         |s| match &mut s.outcomes {
             Outcomes::Ranking(ranking) => ranking.number_of_places_win = 2,
@@ -504,4 +507,67 @@ fn a_pool_pays_the_places_its_size_gives() {
     let derived = pool_authorization(&entry, &three, &statement_paying(&three, 1)).unwrap();
     assert_eq!(derived.outcome_payouts, pool_payouts(3, 1).unwrap());
     assert!(pool_authorization(&entry, &three, &statement_paying(&three, 2)).is_err());
+}
+
+#[test]
+fn streak_pool_authorization_verifies_streak_statement_and_refuses_mismatch() {
+    use crate::oracle_statement::{StreakPickMode, StreakTerms};
+
+    let round_interval = 7 * 86_400u64;
+    let total_rounds = 12u32;
+    let end = START + (total_rounds as i64) * (round_interval as i64);
+    let streak_terms = StreakTerms {
+        source: "noaa_weather".into(),
+        start_observation_date: START,
+        end_observation_date: end,
+        targets: vec!["KORD".into(), "KSAW".into()],
+        scoring_fields: vec!["temp_high".into(), "temp_low".into(), "wind_speed".into()],
+        total_rounds,
+        round_interval_secs: round_interval,
+        observation_window_secs: 86_400,
+        strikes_allowed: 1,
+        pick_mode: StreakPickMode::AvoidTail,
+    };
+    let mut streak_queued = terms();
+    streak_queued.signing_date = end + 3 * 3600;
+    streak_queued.expiry = (end + 3 * 3600 + 86_400) as u32;
+    streak_queued.observation = ObservationTerms {
+        source: streak_terms.source.clone(),
+        start_observation_date: streak_terms.start_observation_date,
+        end_observation_date: streak_terms.end_observation_date,
+        targets: streak_terms.targets.clone(),
+        scoring_fields: streak_terms.scoring_fields.clone(),
+        number_of_values_per_entry: 1,
+        scoring_rules: ScoringRules::Streak,
+        lines: vec![],
+    };
+    streak_queued.streak = Some(Box::new(streak_terms.clone()));
+    streak_queued.validate().unwrap();
+
+    let members = [uuid7(1), uuid7(2), uuid7(3)];
+    let streak_entry = QueuedEntryTerms {
+        terms: streak_queued.clone(),
+        ..entry(1)
+    };
+    let valid_stmt = resign(statement_for(&members), |s| {
+        s.signing_date = streak_queued.signing_date;
+        s.expiry = streak_queued.expiry;
+        s.terms = Terms::Streak(streak_terms.clone());
+    });
+    let derived = pool_authorization(&streak_entry, &members, &valid_stmt).unwrap();
+    assert_eq!(derived.player_count, 3);
+    assert_eq!(derived.event.expiry, Some(streak_queued.expiry));
+
+    // Tampered strikes_allowed is refused.
+    let bad_strikes = resign(statement_for(&members), |s| {
+        s.signing_date = streak_queued.signing_date;
+        s.expiry = streak_queued.expiry;
+        let mut wrong = streak_terms.clone();
+        wrong.strikes_allowed = 2;
+        s.terms = Terms::Streak(wrong);
+    });
+    assert!(pool_authorization(&streak_entry, &members, &bad_strikes).is_err());
+
+    // Observation statement cannot satisfy Streak queued terms.
+    assert!(pool_authorization(&streak_entry, &members, &statement_for(&members)).is_err());
 }

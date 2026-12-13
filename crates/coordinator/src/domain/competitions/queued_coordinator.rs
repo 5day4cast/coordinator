@@ -768,7 +768,11 @@ fn check_pool_statement(
         .as_ref()
         .ok_or_else(|| anyhow!("Pool {} has no oracle announcement", competition.id))?;
     let Outcomes::Ranking(ranking) = &statement.outcomes;
-    let Terms::Observation(observation) = &statement.terms;
+    let terms_match = match (&statement.terms, &terms.streak) {
+        (Terms::Observation(observation), None) => observation.same_as(&terms.observation),
+        (Terms::Streak(streak), Some(expected)) => streak.same_as(expected),
+        _ => false,
+    };
     let mut sorted = members.to_vec();
     sorted.sort_unstable();
     if statement.event_id != competition.id
@@ -777,7 +781,7 @@ fn check_pool_statement(
         || announced.expiry != Some(statement.expiry)
         || ranking.number_of_places_win != terms.pool_places(sorted.len())
         || ranking.entry_ids != sorted
-        || !observation.same_as(&terms.observation)
+        || !terms_match
         || statement.locking_points(terms.oracle_point()?) != announced.locking_points
     {
         return Err(anyhow!(

@@ -228,6 +228,7 @@ fn modeled_queued_entry(market_maker: MarketMaker) -> Result<String, KeyMeldErro
             stake_sats: u64::MAX,
             relative_locktime_block_delta: u16::MAX,
             max_fee_rate: FeeRate::from_sat_per_kwu(u64::MAX),
+            streak: None,
         },
         entry_id: Uuid::max(),
         ticket_hash: [255; 32],

@@ -396,6 +396,7 @@ mod tests {
             scoring_fields: None,
             max_entries_per_player: 1,
             contract_options: None,
+            streak: None,
         });
         competition.total_entries = 2;
         competition.total_paid_entries = 2;
@@ -449,6 +450,7 @@ mod tests {
             scoring_fields: None,
             max_entries_per_player: 1,
             contract_options: None,
+            streak: None,
         };
         let created = oracle.create_event(event.clone()).await.unwrap();
         let mut competition = Competition::new(&event);
@@ -699,6 +701,7 @@ mod tests {
             scoring_fields: None,
             max_entries_per_player: 1,
             contract_options: None,
+            streak: None,
         });
         competition.total_entries = 2;
         competition.total_paid_entries = 2;
@@ -782,6 +785,7 @@ mod tests {
             scoring_fields: None,
             max_entries_per_player: 1,
             contract_options: None,
+            streak: None,
         });
         competition.total_entries = 2;
         competition.total_paid_entries = 2;
@@ -1006,6 +1010,7 @@ mod tests {
             scoring_fields: None,
             max_entries_per_player: 1,
             contract_options: None,
+            streak: None,
         })
     }
 

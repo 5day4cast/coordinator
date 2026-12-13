@@ -14,7 +14,10 @@ use serde::Deserialize;
 use time::{Duration, OffsetDateTime, Time};
 
 use super::resume::Resumed;
-use crate::scenarios::{queued::QUEUED_ONE_POOL, Backfill, Fill, ScenarioConfig};
+use crate::scenarios::{
+    queued::{QUEUED_ONE_POOL, QUEUED_STREAK},
+    Backfill, Fill, ScenarioConfig,
+};
 
 /// When a lane's runs close their entries.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
@@ -85,6 +88,10 @@ pub struct LaneConfig {
     /// The places its queued runs' pools of ten or more pay, instead of the scenario's own (one).
     #[serde(default)]
     pub places: Option<u32>,
+    /// Multi-round schedule and elimination settings for Streak scenarios (`queued_streak` /
+    /// `streak_lifecycle`) run on this lane.
+    #[serde(default)]
+    pub streak: Option<crate::client::competitions::StreakConfig>,
 }
 
 fn default_interval_secs() -> u64 {
@@ -180,16 +187,21 @@ impl LaneConfig {
                 "lane {name}: the entry window must be shorter than the 12 hours between runs"
             );
         }
+        if let Some(streak) = &self.streak {
+            streak
+                .validate()
+                .map_err(|error| anyhow::anyhow!("lane {name}: {error:#}"))?;
+        }
         if let Some(backfill) = self.backfill() {
             // A single competition that is not full when entries close is cancelled; a queue
             // forms a pool of whoever entered, if they are enough.
             anyhow::ensure!(
                 self.scenarios
                     .iter()
-                    .all(|scenario| scenario == QUEUED_ONE_POOL),
-                "lane {name}: a backfilled lane runs only {QUEUED_ONE_POOL}, whose queue starts \
-                 with whoever entered; a single competition that is not full when entries close \
-                 is cancelled"
+                    .all(|scenario| scenario == QUEUED_ONE_POOL || scenario == QUEUED_STREAK),
+                "lane {name}: a backfilled lane runs only {QUEUED_ONE_POOL} or {QUEUED_STREAK}, \
+                 whose queue starts with whoever entered; a single competition that is not full \
+                 when entries close is cancelled"
             );
             backfill
                 .validate(&base.entry_timing, entry_window)
@@ -279,6 +291,9 @@ impl LaneConfig {
         }
         if self.places.is_some() {
             config.places = self.places;
+        }
+        if self.streak.is_some() {
+            config.streak = self.streak;
         }
         (scenario, config)
     }
@@ -445,6 +460,7 @@ mod tests {
             picks_per_entry: None,
             max_entries: None,
             places: None,
+            streak: None,
         }
     }
 
@@ -766,5 +782,38 @@ mod tests {
                 Some(datetime!(2026-10-13 12:00 UTC))
             )
         );
+    }
+
+    #[test]
+    fn weekly_streak_lane_validates_backfills_and_computes_season_duration() {
+        let streak_lane: LaneConfig = toml::from_str(
+            r#"
+            name = "weekly_streak"
+            interval_secs = 604800
+            scenarios = ["queued_streak"]
+            observation_windows_secs = [86400]
+            entry_window_secs = 7200
+            fill = "backfill"
+            early_players = 1
+            backfill_before_close_secs = 1800
+            backfill_margin = 1
+
+            [streak]
+            total_rounds = 12
+            round_interval_secs = 604800
+            observation_window_secs = 86400
+            strikes_allowed = 1
+            "#,
+        )
+        .unwrap();
+        let base = ScenarioConfig::default();
+        streak_lane.validate(&base).unwrap();
+        let (scenario, config) = streak_lane.run_config(&base, 0, None);
+        assert_eq!(scenario, QUEUED_STREAK);
+        assert_eq!(config.values_per_entry(), 1);
+        let now = datetime!(2026-10-12 00:00 UTC);
+        let times = config.competition_times(now);
+        assert_eq!((times.end - times.start).whole_seconds(), 12 * 7 * 86_400);
+        assert!((times.signing - times.end).whole_seconds() >= 3 * 3600);
     }
 }

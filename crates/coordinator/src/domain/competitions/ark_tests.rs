@@ -527,6 +527,7 @@ impl Fixture {
             scoring_fields: None,
             max_entries_per_player: 1,
             contract_options: None,
+            streak: None,
         });
         assert_eq!(competition.calculate_invoice_amount(), PRICE);
         let competition_id = competition.id;

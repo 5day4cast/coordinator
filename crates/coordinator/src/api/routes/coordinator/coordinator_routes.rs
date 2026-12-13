@@ -629,6 +629,90 @@ pub async fn get_payout_terms(
         .map_err(Into::into)
 }
 
+#[derive(Debug, Deserialize)]
+pub struct SubmitStreakPickRequest {
+    pub entry_id: Uuid,
+    pub target: String,
+    pub metric: String,
+    pub prediction: crate::infra::oracle::StreakPrediction,
+}
+
+#[derive(Debug, serde::Serialize)]
+pub struct StreakMyView {
+    pub my_entry_ids: Vec<Uuid>,
+    #[serde(flatten)]
+    pub rounds: crate::infra::oracle::EventRoundsResponse,
+}
+
+/// Public Streak season view: returns schedule, frozen lines, standings, and locked/settled picks.
+/// Pending picks for currently open rounds are redacted so players cannot copy picks before lock.
+pub async fn get_competition_streak(
+    State(state): State<Arc<AppState>>,
+    Path(competition_id): Path<Uuid>,
+) -> Result<Json<crate::infra::oracle::EventRoundsResponse>, ApiError> {
+    let mut rounds = state.coordinator.get_streak_rounds(competition_id).await?;
+    for round in &mut rounds.rounds {
+        if round.status == crate::infra::oracle::StreakRoundStatus::Open {
+            round.picks.clear();
+        }
+    }
+    Ok(Json(rounds))
+}
+
+/// Authenticated Streak view: includes the caller's own pending picks in open rounds plus their
+/// registered entry IDs for submitting or updating weekly picks.
+pub async fn get_competition_streak_me(
+    NostrAuth { pubkey, .. }: NostrAuth,
+    State(state): State<Arc<AppState>>,
+    Path(competition_id): Path<Uuid>,
+) -> Result<Json<StreakMyView>, ApiError> {
+    let pubkey = pubkey.to_hex();
+    let mut rounds = state.coordinator.get_streak_rounds(competition_id).await?;
+    let my_entries = state
+        .coordinator
+        .get_competition_entries_for_user(competition_id, &pubkey)
+        .await?;
+    let my_entry_ids: Vec<Uuid> = my_entries
+        .iter()
+        .map(|entry| entry.entry_submission.id)
+        .collect();
+    for round in &mut rounds.rounds {
+        if round.status == crate::infra::oracle::StreakRoundStatus::Open {
+            round.picks.retain(|p| my_entry_ids.contains(&p.entry_id));
+        }
+    }
+    Ok(Json(StreakMyView {
+        my_entry_ids,
+        rounds,
+    }))
+}
+
+/// Submits or updates an authenticated player's weekly pick for `round_number` of a Streak event.
+pub async fn submit_streak_pick(
+    State(state): State<Arc<AppState>>,
+    Path((competition_id, round_number)): Path<(Uuid, u32)>,
+    AuthedJson {
+        auth: NostrAuth { pubkey, .. },
+        body,
+    }: AuthedJson<SubmitStreakPickRequest>,
+) -> Result<Json<crate::infra::oracle::StreakRoundPick>, ApiError> {
+    let pubkey = pubkey.to_hex();
+    state
+        .coordinator
+        .submit_streak_pick(
+            competition_id,
+            round_number,
+            &pubkey,
+            body.entry_id,
+            body.target,
+            body.metric,
+            body.prediction,
+        )
+        .await
+        .map(Json)
+        .map_err(Into::into)
+}
+
 #[cfg(test)]
 mod entries_query_tests {
     use super::EntriesQuery;
@@ -674,6 +758,7 @@ mod min_players_now_tests {
             scoring_fields: None,
             max_entries_per_player: 1,
             contract_options: None,
+            streak: None,
         })
     }
 

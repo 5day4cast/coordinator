@@ -94,6 +94,14 @@ pub fn help_page_with_terms(
                         strong { "2× Captain" } " (worth 20.0–30.0 points if right)."
                     }
                     li {
+                        strong { "Weekly Streak / Survivor:" } " Pool buy-ins at kickoff with no upfront picks, then "
+                        "submit 1 pick per week (Not Under or Not Over against that week's calibrated line, ~67% win rate). "
+                        "Miss a weekly window and you're out; losses either eliminate you after your allowed strikes "
+                        "(1-Strike Survivor or 2-Strike Mulligan) or reset your current streak to 0 (ESPN Streak Reset). "
+                        "Longest streak broken by cumulative margin wins the pool — and Survivor pools settle early as "
+                        "soon as one survivor remains."
+                    }
+                    li {
                         strong { "Classic Lines scoring:" } " Older or Lines-mode contests award a flat " (LINE_POINTS)
                         " points per right pick with no Captain."
                     }

@@ -19,6 +19,8 @@ pub struct Consent {
     pub queued: bool,
     /// When the verified policy carries queued observation terms, whether they score as Showdown.
     pub is_showdown: Option<bool>,
+    /// When the verified policy carries queued terms, whether they score as Streak.
+    pub is_streak: Option<bool>,
 }
 
 /// A ticket's sealed Keymeld registration, and what its policy consents to.
@@ -71,6 +73,7 @@ pub async fn prepare_for_ticket(
                 entry_id: choice.entry_id,
                 queued: false,
                 is_showdown: None,
+                is_streak: None,
             },
         })
     }
@@ -127,6 +130,7 @@ pub fn check_ticket_policy(
             entry_id: choice.entry_id,
             queued: false,
             is_showdown: None,
+            is_streak: None,
         });
     };
     ensure!(
@@ -147,6 +151,7 @@ pub fn check_ticket_policy(
         entry_id: ticket_id,
         queued: true,
         is_showdown: Some(entry.terms.observation.scoring_rules == ScoringRules::Showdown),
+        is_streak: Some(entry.terms.observation.scoring_rules == ScoringRules::Streak),
     })
 }
 
@@ -239,6 +244,7 @@ mod tests {
             stake_sats: 1_000,
             relative_locktime_block_delta: 72,
             max_fee_rate: FeeRate::from_sat_per_vb_u32(10),
+            streak: None,
         }
     }
 
@@ -329,6 +335,7 @@ mod tests {
                 entry_id: fixture.ticket,
                 queued: true,
                 is_showdown: Some(false),
+                is_streak: Some(false),
             }
         );
     }
@@ -394,5 +401,41 @@ mod tests {
         let consent = fixture.check().unwrap();
         assert!(consent.queued);
         assert_eq!(consent.is_showdown, Some(true));
+        assert_eq!(consent.is_streak, Some(false));
+    }
+
+    #[test]
+    fn streak_queued_policy_is_verified_and_flagged() {
+        use coordinator_core::keymeld::oracle_statement::{StreakPickMode, StreakTerms};
+        let mut fixture = Fixture::new();
+        let start = fixture.entry.terms.observation.start_observation_date;
+        let interval = 2 * 86_400u64;
+        let total_rounds = 3u32;
+        let end = start + i64::from(total_rounds) * interval as i64;
+        fixture.entry.terms.signing_date = end + 3 * 3600;
+        fixture.entry.terms.expiry = (end + 3 * 3600 + 86_400) as u32;
+        fixture.entry.terms.observation.end_observation_date = end;
+        fixture.entry.terms.observation.number_of_values_per_entry = 1;
+        fixture.entry.terms.observation.scoring_rules = ScoringRules::Streak;
+        fixture.entry.terms.observation.lines.clear();
+        fixture.entry.terms.streak = Some(Box::new(StreakTerms {
+            source: fixture.entry.terms.observation.source.clone(),
+            start_observation_date: start,
+            end_observation_date: end,
+            targets: fixture.entry.terms.observation.targets.clone(),
+            scoring_fields: fixture.entry.terms.observation.scoring_fields.clone(),
+            total_rounds,
+            round_interval_secs: interval,
+            observation_window_secs: 86_400,
+            strikes_allowed: 1,
+            pick_mode: StreakPickMode::AvoidTail,
+        }));
+        let (session, digest) = deposit_scope(&fixture.entry.terms).unwrap();
+        fixture.assignment.session_id = session.uuid().to_string();
+        fixture.assignment.manifest_hash = digest.to_vec();
+        let consent = fixture.check().unwrap();
+        assert!(consent.queued);
+        assert_eq!(consent.is_showdown, Some(false));
+        assert_eq!(consent.is_streak, Some(true));
     }
 }

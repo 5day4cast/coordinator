@@ -1002,6 +1002,154 @@ fn pick_summary(picks: &[PickSquare]) -> String {
     format!("{right} locked in, {wrong} out, {open} still open")
 }
 
+/// Live season standings and round schedule for a Streak / Survivor competition.
+pub fn streak_board(
+    competition: &CompetitionView,
+    rounds: &crate::infra::oracle::EventRoundsResponse,
+    player_names: &std::collections::HashMap<Uuid, String>,
+    now: OffsetDateTime,
+) -> Markup {
+    use crate::infra::oracle::{StreakEliminationReason, StreakPickOutcome, StreakRoundStatus};
+    let config = rounds.streak;
+    let alive_count = rounds.standings.iter().filter(|s| s.alive).count();
+    let total_players = rounds.standings.len();
+    let current = rounds
+        .current_round
+        .and_then(|rn| rounds.rounds.iter().find(|r| r.round_number == rn));
+
+    let mut ranked = rounds.standings.clone();
+    ranked.sort_by(|a, b| {
+        let alive_a = config.strikes_allowed > 0 && a.alive;
+        let alive_b = config.strikes_allowed > 0 && b.alive;
+        alive_b
+            .cmp(&alive_a)
+            .then_with(|| b.best_streak.cmp(&a.best_streak))
+            .then_with(|| b.best_margin.cmp(&a.best_margin))
+            .then_with(|| a.entry_id.cmp(&b.entry_id))
+    });
+
+    html! {
+        div id="leaderboardScores" class="streak-board" data-competition-id=(competition.id) {
+            div class="box mb-4" {
+                p class="has-text-weight-semibold mb-2" {
+                    (config.mode_label()) " · " (config.total_rounds) " rounds · "
+                    (alive_count) " of " (total_players) " surviving"
+                }
+                @if let Some(round) = current {
+                    p class="is-size-7" {
+                        "Round " (round.round_number) " of " (config.total_rounds) ": "
+                        @match round.status {
+                            StreakRoundStatus::Open => {
+                                "Picks open — closes in "
+                                (format::duration(round.start_observation_date - now))
+                                " (" (format::zoned_time(round.start_observation_date, TimeStyle::DateTime)) ")"
+                            }
+                            StreakRoundStatus::Locked => {
+                                "Observation window live — settles after "
+                                (format::zoned_time(round.end_observation_date, TimeStyle::DateTime))
+                            }
+                            StreakRoundStatus::Upcoming => {
+                                "Opens " (format::zoned_time(round.open_at, TimeStyle::DateTime))
+                            }
+                            StreakRoundStatus::Settled => { "Settled" }
+                        }
+                    }
+                    @if !round.lines.is_empty() {
+                        div class="mt-3" {
+                            p class="is-size-7 has-text-weight-semibold mb-1" {
+                                "Round " (round.round_number) " Calibrated Lines (Avoid-Tail: Not Under ≥ lower · Not Over ≤ upper)"
+                            }
+                            div class="tags" {
+                                @for line in &round.lines {
+                                    span class="tag is-light" {
+                                        (line.target) " " (line.metric) ": ["
+                                        (format!("{:+.1}", line.lower)) ", "
+                                        (format!("{:+.1}", line.upper)) "]"
+                                    }
+                                }
+                            }
+                        }
+                    }
+                } @else {
+                    p class="is-size-7" { "Season complete." }
+                }
+            }
+
+            div class="table-container" {
+                table class="table is-fullwidth is-striped is-hoverable" {
+                    thead {
+                        tr {
+                            th { "#" }
+                            th { "Player" }
+                            th { "Status" }
+                            @if config.strikes_allowed > 1 {
+                                th { "Strikes" }
+                            }
+                            th { "Current" }
+                            th { "Best Streak" }
+                            th { "Margin" }
+                            th { "Rounds" }
+                        }
+                    }
+                    tbody {
+                        @for (idx, s) in ranked.iter().enumerate() {
+                            @let name = player_names
+                                .get(&s.entry_id)
+                                .cloned()
+                                .unwrap_or_else(|| format!("{}…", &s.entry_id.to_string()[..8]));
+                            tr {
+                                td { (idx + 1) }
+                                td { (name) }
+                                td {
+                                    @if s.alive {
+                                        span class="tag is-success is-light" { "Alive" }
+                                    } @else {
+                                        span class="tag is-danger is-light" {
+                                            "Out Rd " (s.eliminated_round.unwrap_or(0))
+                                            @match s.elimination_reason {
+                                                Some(StreakEliminationReason::MissedPick) => { " (Missed)" }
+                                                Some(StreakEliminationReason::Loss) => { " (Loss)" }
+                                                None => {}
+                                            }
+                                        }
+                                    }
+                                }
+                                @if config.strikes_allowed > 1 {
+                                    td { (s.strikes) " / " (config.strikes_allowed) }
+                                }
+                                td { (s.current_streak) "w" }
+                                td { strong { (s.best_streak) "w" } }
+                                td { (format!("+{}.{}", s.best_margin / 10, s.best_margin % 10)) }
+                                td {
+                                    @for round in &rounds.rounds {
+                                        @if round.status == StreakRoundStatus::Settled {
+                                            @let pick = round.picks.iter().find(|p| p.entry_id == s.entry_id);
+                                            @match pick.map(|p| p.outcome) {
+                                                Some(StreakPickOutcome::Win) => {
+                                                    span class="tag is-success is-small mr-1" { "W" }
+                                                }
+                                                Some(StreakPickOutcome::Loss) => {
+                                                    span class="tag is-danger is-small mr-1" { "L" }
+                                                }
+                                                Some(StreakPickOutcome::Push) => {
+                                                    span class="tag is-warning is-small mr-1" { "P" }
+                                                }
+                                                _ => {
+                                                    span class="tag is-light is-small mr-1" { "—" }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -79,6 +79,8 @@ pub(super) async fn create_competition(
         total_competition_pool: config.entry_fee * seats,
         // A test competition: kept off the oracle's public events list.
         unlisted: true,
+        scoring_rules: None,
+        streak: None,
     };
     Ok(client.create_competition(&competition).await?.id)
 }

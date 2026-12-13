@@ -204,6 +204,8 @@ async fn main() -> Result<()> {
                     coordinator_fee_percentage: 3,
                     total_competition_pool: entry_fee * max_entries,
                     unlisted: !listed,
+                    scoring_rules: None,
+                    streak: None,
                 };
 
                 let resp = client.create_competition(&competition).await?;

@@ -121,7 +121,7 @@ impl CompetitionWeather {
     pub fn rule(&self, rules: ScoringRules, station: &str, metric: Metric) -> Option<Rule> {
         match rules {
             ScoringRules::Fixed => Some(Rule::Fixed),
-            ScoringRules::Lines | ScoringRules::Showdown => self
+            ScoringRules::Lines | ScoringRules::Showdown | ScoringRules::Streak => self
                 .event
                 .line(station, metric.id())
                 .map(|line| Rule::Line {
@@ -841,7 +841,7 @@ fn pick_progress(
     let observed = weather.and_then(|weather| weather.observed(station, metric));
     let rule = match rules {
         ScoringRules::Fixed => Some(Rule::Fixed),
-        ScoringRules::Lines | ScoringRules::Showdown => {
+        ScoringRules::Lines | ScoringRules::Showdown | ScoringRules::Streak => {
             weather.and_then(|weather| weather.rule(rules, station, metric))
         }
     };

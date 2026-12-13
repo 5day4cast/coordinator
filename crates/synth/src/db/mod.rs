@@ -191,7 +191,8 @@ const RUN_COLUMNS: &str = "SELECT test_runs.*, money_trails.money AS money FROM 
 
 /// The scenarios whose runs end in a payout when everything goes as planned, as SQL: the
 /// lifecycle gauges follow these.
-const PAYOUT_SCENARIOS: &str = "('full_lifecycle', 'queued_split', 'queued_one_pool')";
+const PAYOUT_SCENARIOS: &str =
+    "('full_lifecycle', 'streak_lifecycle', 'queued_split', 'queued_one_pool', 'queued_streak')";
 
 /// Bumped with each migration that rewrites existing rows, so each runs once.
 const SCHEMA_VERSION: i64 = 2;

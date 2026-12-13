@@ -271,6 +271,15 @@ pub struct CreateCompetitionForm {
     /// parse is said plainly rather than refused by the extractor.
     #[serde(default)]
     pub number_of_values_per_entry: Option<String>,
+    /// Streak mode: number of weekly rounds (default 12).
+    #[serde(default)]
+    pub streak_total_rounds: Option<u32>,
+    /// Streak mode: cadence in days per round (default 7).
+    #[serde(default)]
+    pub streak_round_interval_days: Option<u64>,
+    /// Streak mode: 1 = 1-Strike Survivor (default), 2 = 2-Strike Mulligan, 0 = ESPN Reset.
+    #[serde(default)]
+    pub streak_strikes_allowed: Option<u32>,
 }
 
 /// The picks each entry makes: `value` as typed, or all `stations × metrics` when it is empty.
@@ -415,18 +424,50 @@ pub async fn admin_create_competition_handler(
             Some(rules) => rules,
             None => {
                 return Html(
-                    competition_error("Scoring must be showdown, lines, or fixed").into_string(),
+                    competition_error("Scoring must be showdown, streak, lines, or fixed")
+                        .into_string(),
                 )
             }
         },
     };
+
+    let (end_observation_date, signing_date, number_of_values_per_entry, streak) =
+        if scoring_rules.is_streak() {
+            let total_rounds = form.streak_total_rounds.unwrap_or(12);
+            let interval_days = form.streak_round_interval_days.unwrap_or(7);
+            let round_interval_secs = interval_days.saturating_mul(86_400);
+            let strikes_allowed = form.streak_strikes_allowed.unwrap_or(1);
+            let season_secs = i64::from(total_rounds)
+                .saturating_mul(i64::try_from(round_interval_secs).unwrap_or(i64::MAX));
+            let streak_end = start_observation_date + time::Duration::seconds(season_secs);
+            let streak_signing = streak_end + time::Duration::hours(3);
+            (
+                streak_end,
+                streak_signing,
+                1usize,
+                Some(crate::infra::oracle::StreakConfig {
+                    total_rounds,
+                    round_interval_secs,
+                    observation_window_secs: 86_400,
+                    strikes_allowed,
+                    pick_mode: crate::infra::oracle::StreakPickMode::AvoidTail,
+                }),
+            )
+        } else {
+            (
+                end_observation_date,
+                signing_date,
+                number_of_values_per_entry,
+                None,
+            )
+        };
 
     if form
         .queued
         .as_deref()
         .is_some_and(|queued| !queued.is_empty() && queued != "false")
     {
-        // Pools score showdown (or lines); pools of ten or more pay the places asked for, smaller ones one.
+        // Pools score showdown (or streak/lines); pools of ten or more pay the places asked for, smaller ones one.
         let request = crate::domain::CreateQueuedCompetition {
             id: form.id,
             signing_date,
@@ -447,6 +488,7 @@ pub async fn admin_create_competition_handler(
             max_entries_per_player,
             number_of_places_win: form.number_of_places_win,
             scoring_rules: Some(scoring_rules),
+            streak,
         };
         return match state.coordinator.create_queued_competition(request).await {
             Ok(competition) => {
@@ -485,6 +527,7 @@ pub async fn admin_create_competition_handler(
         scoring_fields: None,
         max_entries_per_player,
         contract_options: None,
+        streak,
     };
 
     match state.coordinator.create_competition(create_event).await {

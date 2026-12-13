@@ -14,7 +14,8 @@ use crate::config::FillConfig;
 use crate::scenarios::{
     fill::{empty_seats, FILL_COMPETITION},
     manual::MANUAL_COMPETITION,
-    queued::{QUEUED_ONE_POOL, QUEUED_SPLIT},
+    queued::{QUEUED_ONE_POOL, QUEUED_SPLIT, QUEUED_STREAK},
+    user_behavior::STREAK_LIFECYCLE,
     ArrivalPattern, DelayRange, EntryTiming, ScenarioConfig, WindowShape,
 };
 
@@ -85,7 +86,9 @@ pub fn last_call<'a>(
 pub fn meant_to_play(scenario: &str) -> bool {
     [
         "full_lifecycle",
+        STREAK_LIFECYCLE,
         QUEUED_ONE_POOL,
+        QUEUED_STREAK,
         QUEUED_SPLIT,
         FILL_COMPETITION,
         MANUAL_COMPETITION,

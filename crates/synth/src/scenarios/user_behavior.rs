@@ -19,9 +19,12 @@ use crate::db::SynthDb;
 use crate::lnd::Lnd;
 use crate::trail::{EntryTrace, EntryWait};
 
+pub const STREAK_LIFECYCLE: &str = "streak_lifecycle";
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Scenario {
     FullLifecycle,
+    StreakLifecycle,
     EscrowRefund,
     AbandonedUnpaid,
     PaidAbandonment,
@@ -29,6 +32,7 @@ pub(super) enum Scenario {
     LateSubmission,
     QueuedSplit,
     QueuedOnePool,
+    QueuedStreak,
     QueuedTooFew,
     QueuedLeftoverRefund,
 }
@@ -37,6 +41,7 @@ impl Scenario {
     fn name(self) -> &'static str {
         match self {
             Self::FullLifecycle => "full_lifecycle",
+            Self::StreakLifecycle => STREAK_LIFECYCLE,
             Self::EscrowRefund => "escrow_refund",
             Self::AbandonedUnpaid => "abandoned_unpaid",
             Self::PaidAbandonment => "paid_abandonment",
@@ -44,6 +49,7 @@ impl Scenario {
             Self::LateSubmission => "late_submission",
             Self::QueuedSplit => super::queued::QUEUED_SPLIT,
             Self::QueuedOnePool => super::queued::QUEUED_ONE_POOL,
+            Self::QueuedStreak => super::queued::QUEUED_STREAK,
             Self::QueuedTooFew => super::queued::QUEUED_TOO_FEW,
             Self::QueuedLeftoverRefund => super::queued::QUEUED_LEFTOVER_REFUND,
         }
@@ -78,12 +84,14 @@ macro_rules! scenario {
         }
     };
 }
+scenario!(run_streak_lifecycle, StreakLifecycle);
 scenario!(run_abandoned_unpaid, AbandonedUnpaid);
 scenario!(run_paid_abandonment, PaidAbandonment);
 scenario!(run_duplicate_submission, DuplicateSubmission);
 scenario!(run_late_submission, LateSubmission);
 scenario!(run_queued_split, QueuedSplit);
 scenario!(run_queued_one_pool, QueuedOnePool);
+scenario!(run_queued_streak, QueuedStreak);
 scenario!(run_queued_too_few, QueuedTooFew);
 scenario!(run_queued_leftover_refund, QueuedLeftoverRefund);
 
@@ -560,7 +568,26 @@ async fn run_steps(
         step.details = Some(serde_json::json!({ "filled_by_other_players": true }));
         steps.push(step);
     }
-    follow_lifecycle(client, &users, &competition_id, config, &traces, steps).await
+    follow_lifecycle(client, &users, &competition_id, config, &traces, steps).await?;
+    if config.streak.is_some() {
+        let (mut step, picks) = run_step("submit_streak_round_1_picks", || {
+            full_lifecycle::submit_streak_round_picks(
+                client,
+                &users,
+                &competition_id,
+                config,
+                &traces,
+                1,
+            )
+        })
+        .await?;
+        step.details = Some(serde_json::json!({
+            "round": 1,
+            "picks_submitted": picks,
+        }));
+        steps.push(step);
+    }
+    Ok(())
 }
 
 /// What became of an entry step a resumed run had saved before the restart: None if it is to run

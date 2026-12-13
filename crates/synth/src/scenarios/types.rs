@@ -345,7 +345,7 @@ impl PlayerMix {
             super::queued::QUEUED_SPLIT => rng
                 .random_range(self.split.min..=self.split.max)
                 .max(max_pool + 1),
-            super::queued::QUEUED_ONE_POOL => self.draw(
+            super::queued::QUEUED_ONE_POOL | super::queued::QUEUED_STREAK => self.draw(
                 &mut rng,
                 floor.max(super::queued::DEFAULT_MIN_PLAYERS),
                 max_pool,
@@ -470,6 +470,9 @@ pub struct ScenarioConfig {
     /// players are others than the earlier runs', which may have entered the competition.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub last_call: bool,
+    /// Multi-round schedule and elimination settings for Streak / Survivor scenarios.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub streak: Option<crate::client::competitions::StreakConfig>,
 }
 
 /// What an observation window can score, as the oracle attests it: a window of 24 hours or more
@@ -559,6 +562,7 @@ impl Default for ScenarioConfig {
             picks_per_entry: None,
             lane: None,
             last_call: false,
+            streak: None,
         }
     }
 }
@@ -569,12 +573,22 @@ impl ScenarioConfig {
         let start = self
             .observation_start
             .unwrap_or(now + time::Duration::seconds(self.entry_window_secs as i64));
-        let end = start + time::Duration::seconds(self.observation_window_secs as i64);
+        let (end, signing_delay) = if let Some(streak) = self.streak {
+            (
+                start + time::Duration::seconds(streak.season_duration_secs()),
+                self.signing_delay_secs.max(3 * 3600),
+            )
+        } else {
+            (
+                start + time::Duration::seconds(self.observation_window_secs as i64),
+                self.signing_delay_secs,
+            )
+        };
         CompetitionTimes {
             id: self.competition_id.unwrap_or_else(uuid::Uuid::now_v7),
             start,
             end,
-            signing: end + time::Duration::seconds(self.signing_delay_secs as i64),
+            signing: end + time::Duration::seconds(signing_delay as i64),
         }
     }
 
@@ -587,8 +601,11 @@ impl ScenarioConfig {
     }
 
     /// Picks each entry makes: `picks_per_entry`, or one per station and metric the window
-    /// scores when it is unset or more than that.
+    /// scores when it is unset or more than that. Streak competitions always use 1 pick per round.
     pub fn values_per_entry(&self) -> usize {
+        if self.streak.is_some() {
+            return 1;
+        }
         let all = self.stations.len() * self.window_shape().metrics();
         self.picks_per_entry
             .map_or(all, |picks| picks.clamp(1, all.max(1)))
@@ -651,12 +668,24 @@ impl ScenarioConfig {
         self.entry_timing.validate(config.entry_window_secs)?;
         if let Some(backfill) = &self.backfill {
             anyhow::ensure!(
-                scenario == super::queued::QUEUED_ONE_POOL,
-                "{scenario} cannot be backfilled: only {} is, since a single competition that is \
-                 not full when entries close is cancelled",
-                super::queued::QUEUED_ONE_POOL
+                matches!(
+                    scenario,
+                    super::queued::QUEUED_ONE_POOL | super::queued::QUEUED_STREAK
+                ),
+                "{scenario} cannot be backfilled: only {} and {} are, since a single competition \
+                 that is not full when entries close is cancelled",
+                super::queued::QUEUED_ONE_POOL,
+                super::queued::QUEUED_STREAK
             );
             backfill.validate(&self.entry_timing, config.entry_window_secs)?;
+        }
+        if matches!(
+            scenario,
+            super::queued::QUEUED_STREAK | super::user_behavior::STREAK_LIFECYCLE
+        ) {
+            let streak = config.streak.unwrap_or_default();
+            streak.validate()?;
+            config.streak = Some(streak);
         }
         let mut rng = rand_chacha::ChaCha20Rng::seed_from_u64(seed);
         anyhow::ensure!(
@@ -677,12 +706,15 @@ impl ScenarioConfig {
             "observation window must be between 1 second and 7 days"
         );
         let behavior = match scenario {
-            "full_lifecycle" | "escrow_refund" => EntryBehavior::Complete,
+            "full_lifecycle" | "escrow_refund" | super::user_behavior::STREAK_LIFECYCLE => {
+                EntryBehavior::Complete
+            }
             super::stress::STRESS_FULL_POOL
             | super::manual::MANUAL_COMPETITION
             | super::fill::FILL_COMPETITION => EntryBehavior::Complete,
             super::queued::QUEUED_SPLIT
             | super::queued::QUEUED_ONE_POOL
+            | super::queued::QUEUED_STREAK
             | super::queued::QUEUED_TOO_FEW => EntryBehavior::Complete,
             "abandoned_unpaid" => EntryBehavior::AbandonUnpaid,
             "paid_abandonment" | super::queued::QUEUED_LEFTOVER_REFUND => {

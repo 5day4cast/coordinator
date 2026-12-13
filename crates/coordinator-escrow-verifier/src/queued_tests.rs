@@ -87,6 +87,7 @@ fn queued_terms() -> QueuedTerms {
         stake_sats: 20_000,
         relative_locktime_block_delta: 72,
         max_fee_rate: FeeRate::from_sat_per_vb_u32(2),
+        streak: None,
     }
 }
 
@@ -666,6 +667,7 @@ fn a_pool_binding_is_refused_unless_every_term_matches() {
     let changes: [fn(&Pool, &mut Statement); 4] = [
         |_, s| match &mut s.terms {
             Terms::Observation(terms) => terms.lines[1].upper = 2.0,
+            Terms::Streak(_) => panic!("expected observation terms"),
         },
         |_, s| match &mut s.outcomes {
             Outcomes::Ranking(ranking) => ranking.entry_ids.swap(0, 1),

@@ -16,7 +16,8 @@ pub use stress::run_stress_full_pool;
 pub use types::*;
 pub use user_behavior::{
     run_abandoned_unpaid, run_duplicate_submission, run_late_submission, run_paid_abandonment,
-    run_queued_leftover_refund, run_queued_one_pool, run_queued_split, run_queued_too_few,
+    run_queued_leftover_refund, run_queued_one_pool, run_queued_split, run_queued_streak,
+    run_queued_too_few, run_streak_lifecycle,
 };
 
 #[cfg(test)]

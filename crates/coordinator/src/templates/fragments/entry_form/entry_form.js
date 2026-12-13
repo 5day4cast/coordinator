@@ -510,6 +510,10 @@ function isShowdownForm(form) {
   return form?.dataset?.scoringRules === "showdown";
 }
 
+function isStreakForm(form) {
+  return form?.dataset?.scoringRules === "streak";
+}
+
 function toggleCaptain(button) {
   const form = button.closest("form");
   if (!form) return;
@@ -710,6 +714,12 @@ function hidePicksMessage() {
 
 function showPicksLeft(form) {
   if (!document.getElementById("pickCount") || !form) return;
+  if (isStreakForm(form)) {
+    const countEl = document.getElementById("pickCount");
+    if (countEl) countEl.textContent = "Weekly picks open after kickoff";
+    document.getElementById("submitEntry")?.setAttribute("aria-disabled", "false");
+    return;
+  }
   syncCaptainToPicks(form);
   const need = parseInt(form.dataset.maxValues, 10) || 1;
   const made = Object.values(collectPicks(form)).reduce((n, station) => n + Object.keys(station).length, 0);
@@ -889,19 +899,21 @@ async function submitEntry() {
   successMsg.classList.add("hidden");
   hidePicksMessage();
 
-  // The picks first: nothing to log in or pay for without them.
-  const picks = collectPicks(form);
+  // The picks first: nothing to log in or pay for without them (except Streak,
+  // whose picks are submitted round-by-round after kickoff).
+  const streak = isStreakForm(form);
+  const picks = streak ? {} : collectPicks(form);
   let choiceCount = 0;
   for (const stationPicks of Object.values(picks)) {
     choiceCount += Object.keys(stationPicks).length;
   }
-  if (choiceCount === 0) {
+  if (!streak && choiceCount === 0) {
     window.fdcMark?.("picks_incomplete");
     askForPicks(form, errorMsg);
     return;
   }
   const maxValues = parseInt(form.dataset.maxValues, 10) || 1;
-  if (choiceCount !== maxValues) {
+  if (!streak && choiceCount !== maxValues) {
     window.fdcMark?.("picks_incomplete");
     errorMsg.textContent = `Make exactly ${maxValues} ${maxValues === 1 ? "pick" : "picks"}; you made ${choiceCount}.`;
     errorMsg.classList.remove("hidden");

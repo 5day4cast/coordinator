@@ -212,7 +212,9 @@ proptest! {
         let rules = [ScoringRules::Fixed, ScoringRules::Lines, ScoringRules::Showdown][rules_idx];
         let rule = match rules {
             ScoringRules::Fixed => Some(Rule::Fixed),
-            ScoringRules::Lines | ScoringRules::Showdown => Some(Rule::Line { lower, upper }),
+            ScoringRules::Lines | ScoringRules::Showdown | ScoringRules::Streak => {
+                Some(Rule::Line { lower, upper })
+            }
         };
 
         let scored = scored_points(rules, &pick, metric, rule, Some(forecast), Some(observed), captain);
@@ -350,6 +352,7 @@ proptest! {
             scoring_fields: None,
             max_entries_per_player: 1,
             contract_options: None,
+            streak: None,
         });
         let price = TicketPrice::new(&comp, net_fee).unwrap();
         prop_assert_eq!(

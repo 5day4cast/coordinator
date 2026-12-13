@@ -836,6 +836,7 @@ mod tests {
             scoring_fields: None,
             max_entries_per_player: 1,
             contract_options: None,
+            streak: None,
         });
         let attestation = Scalar::from_slice(&[10; 32]).unwrap();
         competition.event_announcement = Some(contract.params().event.clone());

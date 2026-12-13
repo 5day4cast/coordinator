@@ -318,6 +318,8 @@ mod mock {
         pub failed: BTreeSet<usize>,
         /// Pools whose kickoff check waits for fees to fall until then, and passes after, by index.
         pub fee_wait: std::collections::BTreeMap<usize, time::OffsetDateTime>,
+        /// Submitted Streak round picks recorded by the mock server.
+        pub streak_picks: Vec<Value>,
     }
 
     type Shared = Arc<Mutex<Queue>>;
@@ -339,6 +341,12 @@ mod mock {
             let state = Arc::new(Mutex::new(queue));
             let app = Router::new()
                 .route("/api/v1/competitions/{id}", get(competition))
+                .route("/api/v1/competitions/{id}/streak", get(streak_public))
+                .route("/api/v1/competitions/{id}/streak/me", get(streak_me))
+                .route(
+                    "/api/v1/competitions/{id}/streak/rounds/{round}/pick",
+                    axum::routing::post(streak_pick),
+                )
                 .route(
                     "/api/v1/competitions/{id}/tickets/{ticket}/refund",
                     get(refund),
@@ -461,6 +469,95 @@ mod mock {
             Value::Null
         })
     }
+
+    async fn streak_public(Path(id): Path<Uuid>) -> Json<Value> {
+        let streak = crate::client::competitions::StreakConfig::default();
+        let rounds: Vec<Value> = (1..=streak.total_rounds)
+            .map(|r| {
+                json!({
+                    "round_number": r,
+                    "status": if r == 1 { "open" } else { "upcoming" },
+                    "lines": if r == 1 {
+                        json!([
+                            {"target": "KDEN", "metric": "temp_high", "lower": -2.0, "upper": 2.0, "window_hours": 24},
+                            {"target": "KJFK", "metric": "temp_low", "lower": -1.5, "upper": 1.5, "window_hours": 24},
+                        ])
+                    } else {
+                        json!([])
+                    },
+                    "picks": [],
+                })
+            })
+            .collect();
+        Json(json!({
+            "event_id": id,
+            "streak": streak,
+            "rounds": rounds,
+            "standings": [],
+        }))
+    }
+
+    async fn streak_me(State(state): State<Shared>, Path(id): Path<Uuid>) -> Json<Value> {
+        let state = state.lock().unwrap();
+        let streak = crate::client::competitions::StreakConfig::default();
+        let my_entry_ids: Vec<Uuid> = state.entries.iter().map(|(ticket, _)| *ticket).collect();
+        let rounds: Vec<Value> = (1..=streak.total_rounds)
+            .map(|r| {
+                let picks: Vec<Value> = state
+                    .streak_picks
+                    .iter()
+                    .filter(|p| p["round_number"].as_u64() == Some(u64::from(r)))
+                    .cloned()
+                    .collect();
+                json!({
+                    "round_number": r,
+                    "status": if r == 1 { "open" } else { "upcoming" },
+                    "lines": if r == 1 {
+                        json!([
+                            {"target": "KDEN", "metric": "temp_high", "lower": -2.0, "upper": 2.0, "window_hours": 24},
+                            {"target": "KJFK", "metric": "temp_low", "lower": -1.5, "upper": 1.5, "window_hours": 24},
+                        ])
+                    } else {
+                        json!([])
+                    },
+                    "picks": picks,
+                })
+            })
+            .collect();
+        Json(json!({
+            "event_id": id,
+            "streak": streak,
+            "rounds": rounds,
+            "standings": [],
+            "my_entry_ids": my_entry_ids,
+        }))
+    }
+
+    async fn streak_pick(
+        State(state): State<Shared>,
+        Path((_id, round)): Path<(Uuid, u32)>,
+        Json(body): Json<Value>,
+    ) -> (StatusCode, Json<Value>) {
+        let mut state = state.lock().unwrap();
+        let target = body["target"].as_str().unwrap_or_default();
+        if !matches!(target, "KDEN" | "KJFK") {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(json!({"error": format!("unknown station {target}")})),
+            );
+        }
+        let pick = json!({
+            "entry_id": body["entry_id"],
+            "round_number": round,
+            "target": target,
+            "metric": body["metric"],
+            "prediction": body["prediction"],
+            "outcome": "pending",
+            "margin_tenths": 0,
+        });
+        state.streak_picks.push(pick.clone());
+        (StatusCode::OK, Json(pick))
+    }
 }
 
 struct Run {
@@ -490,7 +587,9 @@ impl Run {
             .enumerate()
             .map(|(index, user)| {
                 let mut trace = EntryTrace::new(user);
-                trace.ticket_id = Some(Uuid::now_v7());
+                let ticket = Uuid::now_v7();
+                trace.ticket_id = Some(ticket);
+                trace.entry_id = Some(ticket);
                 trace.paid = true;
                 trace.entry_submitted = index < shape.players;
                 trace
@@ -735,4 +834,37 @@ async fn a_pool_waiting_for_fees_to_fall_is_waited_for() {
         .iter()
         .any(|name| name.contains("kickoff_failed")));
     assert!(run.mock.state.lock().unwrap().refund_lookups.is_empty());
+}
+
+#[tokio::test]
+async fn queued_streak_forms_pool_and_submits_round_1_picks() {
+    let mut cfg = ScenarioConfig {
+        queue_players: Some(5),
+        poll_interval_secs: 0,
+        state_timeout_secs: 2,
+        refund_timeout_secs: 2,
+        ..Default::default()
+    };
+    let planned = cfg.resolve_plan(QUEUED_STREAK).unwrap();
+    assert_eq!(planned.values_per_entry(), 1);
+    assert_eq!(
+        planned.streak,
+        Some(crate::client::competitions::StreakConfig::default())
+    );
+    cfg.streak = planned.streak;
+
+    let shape = QueueShape::of(QUEUED_STREAK, &cfg).unwrap().unwrap();
+    assert_eq!(shape.players, 5);
+    assert_eq!(shape.sizes(), Some(vec![5]));
+
+    let mut run = Run::new(QUEUED_STREAK, &[20]).await;
+    run.config.streak = planned.streak;
+    let (steps, result) = run.after_entries().await;
+    assert!(result.is_ok(), "{:?}", result.err());
+    assert!(
+        steps.names().contains(&"submit_streak_round_1_picks"),
+        "{:?}",
+        steps.names()
+    );
+    assert_eq!(run.mock.state.lock().unwrap().streak_picks.len(), 20);
 }
