@@ -267,3 +267,77 @@ mod tests {
         db3.close().await.unwrap();
     }
 }
+
+#[cfg(test)]
+mod fault_tests {
+    use super::*;
+    use crate::infra::db::{DatabasePoolConfig, DatabaseType};
+
+    fn event_id(byte: u8) -> EventId {
+        EventId::from_byte_array([byte; 32])
+    }
+
+    #[tokio::test]
+    async fn db_guard_enforces_replay_expiry_full_eviction_and_unavailable_on_closed_db() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = DBConnection::new(
+            dir.path().to_str().unwrap(),
+            "users",
+            DatabasePoolConfig::testing(),
+            DatabaseType::Users,
+        )
+        .await
+        .unwrap();
+        let guard = Nip98ReplayGuard::with_database(2, db.clone());
+        let now = time::OffsetDateTime::now_utc().unix_timestamp();
+
+        // 1. Expired event rejected before admitting.
+        assert_eq!(
+            guard
+                .claim_verified(event_id(1), now - MAX_EVENT_SKEW_SECS - 1, now)
+                .await,
+            Err(ReplayRejection::Expired)
+        );
+
+        // 2. Fill capacity with two live events.
+        assert_eq!(guard.claim_verified(event_id(10), now, now).await, Ok(()));
+        assert_eq!(
+            guard.claim_verified(event_id(11), now + 30, now).await,
+            Ok(())
+        );
+
+        // 3. Replaying an existing event returns Replayed.
+        assert_eq!(
+            guard.claim_verified(event_id(10), now, now).await,
+            Err(ReplayRejection::Replayed)
+        );
+
+        // 4. Third distinct live event hits capacity -> Full.
+        assert_eq!(
+            guard.claim_verified(event_id(12), now, now).await,
+            Err(ReplayRejection::Full)
+        );
+
+        // 5. Passing `now` past event 10's expiry evicts it, freeing a slot while keeping event 11.
+        let after_first_expiry = now + MAX_EVENT_SKEW_SECS + 1;
+        assert_eq!(
+            guard
+                .claim_verified(event_id(12), now + 30, after_first_expiry)
+                .await,
+            Ok(())
+        );
+        assert_eq!(
+            guard
+                .claim_verified(event_id(11), now + 30, after_first_expiry)
+                .await,
+            Err(ReplayRejection::Replayed)
+        );
+
+        // 6. Closed database fails closed with Unavailable.
+        db.close().await.unwrap();
+        assert_eq!(
+            guard.claim_verified(event_id(13), now, now).await,
+            Err(ReplayRejection::Unavailable)
+        );
+    }
+}

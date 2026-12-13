@@ -469,3 +469,310 @@ impl CompetitionStore {
         .rows_affected())
     }
 }
+
+#[cfg(test)]
+mod fault_tests {
+    use super::*;
+    use crate::{
+        config::KeymeldSettings,
+        infra::{
+            bitcoin::{
+                Bitcoin, BlockSummary, ForeignUtxo, PayoutOutputStatus, SendOptions, WalletBalance,
+                WalletUtxo,
+            },
+            bitcoin_mock::MockBitcoinClient,
+            db::{DBConnection, DatabasePoolConfig, DatabaseType},
+            keymeld::KeymeldService,
+            lightning_mock::MockLnClient,
+            lnurl_mock::MockLnurlPay,
+            oracle_mock::MockOracle,
+        },
+    };
+    use bitcoin::{
+        absolute::LockTime, transaction::Version, Address, Amount, Network, OutPoint, Psbt,
+        PublicKey, ScriptBuf, TxOut, Txid,
+    };
+    use dlctix::{bitcoin::FeeRate, secp::Scalar};
+    use std::collections::HashMap;
+    use std::time::Duration;
+
+    enum BroadcastFaultMode {
+        FailAndReturnTx(Transaction),
+        FailAndUnknown,
+    }
+
+    struct FaultBitcoin {
+        inner: MockBitcoinClient,
+        mode: BroadcastFaultMode,
+    }
+
+    #[async_trait::async_trait]
+    impl Bitcoin for FaultBitcoin {
+        fn get_network(&self) -> Network {
+            self.inner.get_network()
+        }
+        async fn sign_psbt_with_escrow_support(
+            &self,
+            psbt: &mut Psbt,
+        ) -> Result<bool, anyhow::Error> {
+            self.inner.sign_psbt_with_escrow_support(psbt).await
+        }
+        async fn finalize_psbt_with_escrow_support(
+            &self,
+            psbt: &mut Psbt,
+        ) -> Result<bool, anyhow::Error> {
+            self.inner.finalize_psbt_with_escrow_support(psbt).await
+        }
+        async fn build_psbt(
+            &self,
+            script_pubkey: ScriptBuf,
+            amount: Amount,
+            fee_rate: FeeRate,
+            selected_utxos: Vec<OutPoint>,
+            foreign_utxos: Vec<ForeignUtxo>,
+        ) -> Result<Psbt, anyhow::Error> {
+            self.inner
+                .build_psbt(
+                    script_pubkey,
+                    amount,
+                    fee_rate,
+                    selected_utxos,
+                    foreign_utxos,
+                )
+                .await
+        }
+        async fn get_spendable_utxo(&self, amount_sats: u64) -> Result<WalletUtxo, anyhow::Error> {
+            self.inner.get_spendable_utxo(amount_sats).await
+        }
+        async fn get_current_height(&self) -> Result<u32, anyhow::Error> {
+            self.inner.get_current_height().await
+        }
+        async fn get_confirmed_blockchain_time(&self, blocks: usize) -> Result<u64, anyhow::Error> {
+            self.inner.get_confirmed_blockchain_time(blocks).await
+        }
+        async fn get_estimated_fee_rates(&self) -> Result<HashMap<u16, f64>, anyhow::Error> {
+            self.inner.get_estimated_fee_rates().await
+        }
+        async fn estimate_fee(&self, conf_target: u16) -> Result<f64, anyhow::Error> {
+            self.inner.estimate_fee(conf_target).await
+        }
+        async fn payout_output_status(
+            &self,
+            outpoint: OutPoint,
+            output: TxOut,
+        ) -> Result<PayoutOutputStatus, anyhow::Error> {
+            self.inner.payout_output_status(outpoint, output).await
+        }
+        async fn get_tx_confirmation_height(
+            &self,
+            txid: &Txid,
+        ) -> Result<Option<u32>, anyhow::Error> {
+            self.inner.get_tx_confirmation_height(txid).await
+        }
+        async fn broadcast(&self, _transaction: &Transaction) -> Result<(), anyhow::Error> {
+            Err(anyhow::anyhow!("injected broadcast failure"))
+        }
+        async fn get_next_address(&self) -> Result<Address, anyhow::Error> {
+            self.inner.get_next_address().await
+        }
+        async fn get_public_key(&self) -> Result<PublicKey, anyhow::Error> {
+            self.inner.get_public_key().await
+        }
+        async fn get_derived_private_key(&self) -> Result<Scalar, anyhow::Error> {
+            self.inner.get_derived_private_key().await
+        }
+        async fn get_raw_transaction(&self, txid: &Txid) -> Result<Transaction, anyhow::Error> {
+            match &self.mode {
+                BroadcastFaultMode::FailAndReturnTx(tx) => Ok(tx.clone()),
+                BroadcastFaultMode::FailAndUnknown => self.inner.get_raw_transaction(txid).await,
+            }
+        }
+        async fn sign_psbt(&self, psbt: &mut Psbt) -> Result<bool, anyhow::Error> {
+            self.inner.sign_psbt(psbt).await
+        }
+        async fn reserve_psbt_inputs_until(
+            &self,
+            psbt: &Psbt,
+            deadline: u64,
+        ) -> Result<(), anyhow::Error> {
+            self.inner.reserve_psbt_inputs_until(psbt, deadline).await
+        }
+        async fn release_psbt_inputs(&self, psbt: &Psbt) -> Result<(), anyhow::Error> {
+            self.inner.release_psbt_inputs(psbt).await
+        }
+        async fn list_utxos(&self) -> Vec<WalletUtxo> {
+            self.inner.list_utxos().await
+        }
+        async fn sync(&self) -> Result<(), anyhow::Error> {
+            self.inner.sync().await
+        }
+        async fn get_balance(&self) -> Result<WalletBalance, anyhow::Error> {
+            self.inner.get_balance().await
+        }
+        async fn get_outputs(&self) -> Result<Vec<WalletUtxo>, anyhow::Error> {
+            self.inner.get_outputs().await
+        }
+        async fn send_to_address(
+            &self,
+            send_options: SendOptions,
+            selected_utxos: Vec<OutPoint>,
+        ) -> Result<Txid, anyhow::Error> {
+            self.inner
+                .send_to_address(send_options, selected_utxos)
+                .await
+        }
+        async fn block_headers(
+            &self,
+            start: u32,
+            count: u32,
+        ) -> Result<Vec<BlockSummary>, anyhow::Error> {
+            self.inner.block_headers(start, count).await
+        }
+    }
+
+    fn dummy_tx(sats: u64) -> Transaction {
+        Transaction {
+            version: Version::TWO,
+            lock_time: LockTime::ZERO,
+            input: vec![],
+            output: vec![TxOut {
+                value: Amount::from_sat(sats),
+                script_pubkey: ScriptBuf::new(),
+            }],
+        }
+    }
+
+    async fn coordinator_with_bitcoin(
+        dir: &std::path::Path,
+        bitcoin: Arc<dyn Bitcoin>,
+    ) -> (Coordinator, DBConnection) {
+        let database = DBConnection::new(
+            dir.to_str().unwrap(),
+            "competitions",
+            DatabasePoolConfig::testing(),
+            DatabaseType::Competitions,
+        )
+        .await
+        .unwrap();
+        let coordinator = Coordinator::new(
+            Arc::new(MockOracle::new([12; 32])),
+            CompetitionStore::new(database.clone()),
+            bitcoin,
+            Arc::new(MockLnClient::new()),
+            Arc::new(MockLnurlPay::new(Network::Regtest)),
+            Arc::new(
+                KeymeldService::new(KeymeldSettings::default(), Uuid::now_v7(), &[1; 32]).unwrap(),
+            ),
+            None,
+            72,
+            1,
+            "restore-fault-test".into(),
+            false,
+            1,
+        )
+        .await
+        .unwrap();
+        (coordinator, database)
+    }
+
+    #[tokio::test]
+    async fn reconciled_wait_blocks_until_finish() {
+        let reconciled = Reconciled::default();
+        assert!(!reconciled.is_finished());
+
+        let waiter = tokio::spawn(reconciled.clone().wait());
+        tokio::time::sleep(Duration::from_millis(30)).await;
+        assert!(!waiter.is_finished());
+
+        reconciled.finish();
+        assert!(reconciled.is_finished());
+        tokio::time::timeout(Duration::from_secs(1), waiter)
+            .await
+            .expect("waiter should wake after finish")
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn broadcast_or_known_handles_known_mismatched_and_unknown_faults() {
+        let tx = dummy_tx(50_000);
+        let other_tx = dummy_tx(60_000);
+
+        // 1. Broadcast fails, but get_raw_transaction returns exact tx -> Ok(())
+        {
+            let dir = tempfile::tempdir().unwrap();
+            let btc = Arc::new(FaultBitcoin {
+                inner: MockBitcoinClient::new(Network::Regtest),
+                mode: BroadcastFaultMode::FailAndReturnTx(tx.clone()),
+            });
+            let (coordinator, db) = coordinator_with_bitcoin(dir.path(), btc).await;
+            coordinator.broadcast_or_known(&tx).await.unwrap();
+            db.close().await.unwrap();
+        }
+
+        // 2. Broadcast fails and get_raw_transaction returns mismatched txid -> Err
+        {
+            let dir = tempfile::tempdir().unwrap();
+            let btc = Arc::new(FaultBitcoin {
+                inner: MockBitcoinClient::new(Network::Regtest),
+                mode: BroadcastFaultMode::FailAndReturnTx(other_tx),
+            });
+            let (coordinator, db) = coordinator_with_bitcoin(dir.path(), btc).await;
+            let err = coordinator.broadcast_or_known(&tx).await.unwrap_err();
+            assert!(err.to_string().contains("injected broadcast failure"));
+            db.close().await.unwrap();
+        }
+
+        // 3. Broadcast fails and get_raw_transaction returns Err -> propagates broadcast Err
+        {
+            let dir = tempfile::tempdir().unwrap();
+            let btc = Arc::new(FaultBitcoin {
+                inner: MockBitcoinClient::new(Network::Regtest),
+                mode: BroadcastFaultMode::FailAndUnknown,
+            });
+            let (coordinator, db) = coordinator_with_bitcoin(dir.path(), btc).await;
+            let err = coordinator.broadcast_or_known(&tx).await.unwrap_err();
+            assert!(err.to_string().contains("injected broadcast failure"));
+            db.close().await.unwrap();
+        }
+    }
+
+    #[tokio::test]
+    async fn reconcile_after_restore_fails_closed_when_db_closed_and_tracks_holds() {
+        let dir = tempfile::tempdir().unwrap();
+        let btc = Arc::new(MockBitcoinClient::new(Network::Regtest));
+        let (coordinator, db) = coordinator_with_bitcoin(dir.path(), btc).await;
+
+        // Clean empty DB reconciles with zero changes.
+        let summary = coordinator.reconcile_after_restore().await.unwrap();
+        assert_eq!(summary, RestoreReconciliation::default());
+
+        // Hold & release idempotency.
+        let entry_id = Uuid::now_v7();
+        assert!(coordinator
+            .competition_store
+            .hold_payout(entry_id, &"ab".repeat(32), 25_000, "unknown LND payment")
+            .await
+            .unwrap());
+        assert!(!coordinator
+            .competition_store
+            .hold_payout(entry_id, &"ab".repeat(32), 25_000, "duplicate")
+            .await
+            .unwrap());
+        assert!(coordinator
+            .competition_store
+            .payout_held(entry_id)
+            .await
+            .unwrap());
+        assert_eq!(coordinator.release_payout_hold(entry_id).await.unwrap(), 1);
+        assert!(!coordinator
+            .competition_store
+            .payout_held(entry_id)
+            .await
+            .unwrap());
+
+        // Closed DB fails closed and does not mark Reconciled finished.
+        db.close().await.unwrap();
+        assert!(coordinator.reconcile_after_restore().await.is_err());
+        assert!(!coordinator.reconciled().is_finished());
+    }
+}

@@ -5,9 +5,16 @@ use std::collections::BTreeMap;
 
 use base64::Engine;
 use bitcoin::Amount;
-use coordinator::domain::{
-    verify_payout_preimage, winner_payout_sats, CoordinatorFee, TicketCipher,
+use coordinator::config::NetworkFeeSettings;
+use coordinator::domain::leaderboard::progress::{
+    best_points_for, payout_order, pick_state, points, scored_points, showdown_points, standings,
+    Metric, PickState, Rule, Trend,
 };
+use coordinator::domain::{
+    network_fee_sats, verify_payout_preimage, winner_payout_sats, Competition, CoordinatorFee,
+    CreateEvent, NetworkFeeQuote, TicketCipher, TicketPrice,
+};
+use coordinator::infra::oracle::{ScoringRules, ValueOptions};
 use dlctix::{
     attestation_locking_point,
     secp::{Point, Scalar},
@@ -15,6 +22,7 @@ use dlctix::{
 };
 use proptest::prelude::*;
 use sha2::{Digest, Sha256};
+use time::OffsetDateTime;
 use uuid::Uuid;
 
 fn test_point(seed: u8) -> Point {
@@ -186,5 +194,203 @@ proptest! {
 
         // Non-winning player is rejected.
         prop_assert!(winner_payout_sats(&params, &outcome, &players[n].pubkey).is_err());
+    }
+
+    #[test]
+    fn progress_points_never_exceed_best_points_and_agree_with_pick_state(
+        metric_idx in 0usize..3,
+        pick_idx in 0usize..3,
+        rules_idx in 0usize..3,
+        captain in any::<bool>(),
+        forecast in -50.0f64..150.0,
+        observed in -50.0f64..150.0,
+        lower in -10.0f64..0.0,
+        upper in 0.0f64..10.0,
+    ) {
+        let metric = Metric::ALL[metric_idx];
+        let pick = [ValueOptions::Under, ValueOptions::Par, ValueOptions::Over][pick_idx].clone();
+        let rules = [ScoringRules::Fixed, ScoringRules::Lines, ScoringRules::Showdown][rules_idx];
+        let rule = match rules {
+            ScoringRules::Fixed => Some(Rule::Fixed),
+            ScoringRules::Lines | ScoringRules::Showdown => Some(Rule::Line { lower, upper }),
+        };
+
+        let scored = scored_points(rules, &pick, metric, rule, Some(forecast), Some(observed), captain);
+        let best = best_points_for(rules, &pick, rule, captain);
+        prop_assert!(scored <= best, "scored {scored} > best {best}");
+
+        // Plain points agree with pick_state on whether the pick is currently right.
+        let p = points(&pick, metric, rule, Some(forecast), Some(observed));
+        let st = pick_state(&pick, metric, rule, Some(forecast), Some(observed));
+        let right_now = matches!(st, PickState::LockedIn | PickState::OnTrack);
+        prop_assert_eq!(p > 0, right_now);
+
+        // Showdown captain doubling invariant and bonus bounds.
+        let sd_plain = showdown_points(&pick, rule, Some(forecast), Some(observed), false);
+        let sd_cap = showdown_points(&pick, rule, Some(forecast), Some(observed), true);
+        prop_assert_eq!(sd_cap, sd_plain * 2);
+        prop_assert!(sd_plain == 0 || (100..=150).contains(&sd_plain));
+    }
+
+    #[test]
+    fn pick_state_terminal_states_are_monotone_under_trend(
+        metric_idx in 0usize..3,
+        pick_idx in 0usize..3,
+        use_line in any::<bool>(),
+        forecast in -20.0f64..120.0,
+        obs1 in -20.0f64..120.0,
+        delta in 0.0f64..50.0,
+        lower in -5.0f64..0.0,
+        upper in 0.0f64..5.0,
+    ) {
+        let metric = Metric::ALL[metric_idx];
+        let pick = [ValueOptions::Under, ValueOptions::Par, ValueOptions::Over][pick_idx].clone();
+        let rule = if use_line {
+            Some(Rule::Line { lower, upper })
+        } else {
+            Some(Rule::Fixed)
+        };
+        let obs2 = match metric.trend() {
+            Trend::Rises => obs1 + delta,
+            Trend::Falls => obs1 - delta,
+        };
+        let s1 = pick_state(&pick, metric, rule, Some(forecast), Some(obs1));
+        let s2 = pick_state(&pick, metric, rule, Some(forecast), Some(obs2));
+
+        // Once LockedIn or Out, further movement in the metric's trend direction cannot undo it.
+        if s1 == PickState::LockedIn {
+            prop_assert_eq!(s2, PickState::LockedIn);
+        }
+        if s1 == PickState::Out {
+            prop_assert_eq!(s2, PickState::Out);
+        }
+    }
+
+    #[test]
+    fn standings_and_payout_order_satisfy_ranking_and_tiebreaker_invariants(
+        raw in prop::collection::vec((0u64..1_000, any::<u128>()), 0..20),
+    ) {
+        let scores: Vec<u64> = raw.iter().map(|(s, _)| *s).collect();
+        let st = standings(&scores);
+        prop_assert_eq!(st.len(), scores.len());
+        for i in 0..st.len() {
+            prop_assert!(st[i].rank >= 1 && st[i].rank <= st.len());
+            prop_assert_eq!(st[i].score, scores[i]);
+            for j in 0..st.len() {
+                if scores[i] == scores[j] {
+                    prop_assert_eq!(st[i].rank, st[j].rank);
+                } else if scores[i] > scores[j] {
+                    prop_assert!(st[i].rank < st[j].rank);
+                }
+            }
+        }
+
+        let keyed: Vec<(u64, Uuid)> = raw.iter().map(|&(s, id)| (s, Uuid::from_u128(id))).collect();
+        let order = payout_order(&keyed);
+        prop_assert_eq!(order.len(), keyed.len());
+        let mut sorted_idx = order.clone();
+        sorted_idx.sort_unstable();
+        prop_assert_eq!(sorted_idx, (0..keyed.len()).collect::<Vec<_>>());
+        for pair in order.windows(2) {
+            let (s_a, id_a) = keyed[pair[0]];
+            let (s_b, id_b) = keyed[pair[1]];
+            prop_assert!(s_a > s_b || (s_a == s_b && id_a <= id_b));
+        }
+    }
+
+    #[test]
+    fn network_fee_and_ticket_price_conserve_sums_and_monotonicity(
+        rate1 in 0.0f64..500.0,
+        rate_delta in 0.0f64..500.0,
+        mult1 in 100u64..=300,
+        mult_delta in 0u64..=200,
+        entry_fee in 1_000usize..=1_000_000,
+        coord_bps in 0u32..=2_000,
+        net_fee in 0u64..=100_000,
+        pause_bps in 0u64..=5_000,
+    ) {
+        let rate2 = rate1 + rate_delta;
+        let s1 = NetworkFeeSettings {
+            multiplier_percent: mult1,
+            ..NetworkFeeSettings::default()
+        };
+        let s2 = NetworkFeeSettings {
+            multiplier_percent: mult1 + mult_delta,
+            ..s1.clone()
+        };
+        let f_r1 = network_fee_sats(&s1, rate1).unwrap();
+        let f_r2 = network_fee_sats(&s1, rate2).unwrap();
+        let f_m2 = network_fee_sats(&s2, rate1).unwrap();
+        prop_assert!(f_r1 <= f_r2);
+        prop_assert!(f_r1 <= f_m2);
+
+        let disabled = NetworkFeeSettings {
+            enabled: false,
+            ..s1.clone()
+        };
+        prop_assert_eq!(network_fee_sats(&disabled, rate2).unwrap(), 0);
+
+        // TicketPrice sum conservation
+        let now = OffsetDateTime::now_utc();
+        let comp = Competition::new(&CreateEvent {
+            id: Uuid::now_v7(),
+            signing_date: now + time::Duration::hours(3),
+            start_observation_date: now + time::Duration::hours(1),
+            end_observation_date: now + time::Duration::hours(2),
+            locations: vec!["KDEN".into()],
+            number_of_values_per_entry: 3,
+            number_of_places_win: 1,
+            total_allowed_entries: 2,
+            entry_fee,
+            coordinator_fee: CoordinatorFee::from_basis_points(coord_bps).unwrap(),
+            total_competition_pool: entry_fee * 2,
+            relative_locktime_block_delta: Some(72),
+            unlisted: false,
+            scoring_rules: None,
+            scoring_fields: None,
+            max_entries_per_player: 1,
+            contract_options: None,
+        });
+        let price = TicketPrice::new(&comp, net_fee).unwrap();
+        prop_assert_eq!(
+            price.entry_fee_sats + price.coordinator_fee_sats + price.network_fee_sats,
+            price.ticket_price_sats
+        );
+        prop_assert_eq!(
+            price.escrow_fee_sats(),
+            price.coordinator_fee_sats + price.network_fee_sats
+        );
+
+        // NetworkFeeQuote::pauses monotonicity in fee and anti-monotonicity in entry_fee
+        let q_low = NetworkFeeQuote {
+            enabled: true,
+            network_fee_sats: f_r1,
+            sat_per_vb: rate1,
+            conf_target: 2,
+            pool_players: 5,
+            multiplier_percent: mult1,
+            pause_above_entry_bps: pause_bps,
+            arkade_unavailable: false,
+        };
+        let q_high = NetworkFeeQuote {
+            network_fee_sats: f_r2,
+            sat_per_vb: rate2,
+            ..q_low
+        };
+        if pause_bps == 0 {
+            prop_assert!(!q_low.pauses(entry_fee as u64));
+            prop_assert!(!q_high.pauses(entry_fee as u64));
+        }
+        if q_low.pauses(entry_fee as u64) {
+            prop_assert!(q_high.pauses(entry_fee as u64));
+        }
+        if q_low.pauses((entry_fee as u64).saturating_add(10_000)) {
+            prop_assert!(q_low.pauses(entry_fee as u64));
+        }
+        let q_off = NetworkFeeQuote {
+            enabled: false,
+            ..q_high
+        };
+        prop_assert!(!q_off.pauses(entry_fee as u64));
     }
 }

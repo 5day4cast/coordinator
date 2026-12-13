@@ -464,6 +464,16 @@ pub mod fixtures {
         discovery_tls_fixture_times(1).await
     }
 
+    /// Build a test `LnurlPayClient` trusting a caller-supplied root certificate store.
+    pub fn client_with_roots(
+        relay: SocketConnector,
+        roots: RootCertStore,
+    ) -> Result<LnurlPayClient> {
+        let mut client = LnurlPayClient::new(relay)?;
+        client.tls = Arc::new(tls_config(roots)?);
+        Ok(client)
+    }
+
     /// Serves LNURL discovery, and the callback too when an `invoice` is given.
     async fn payout_fixture(
         invoice: Option<String>,

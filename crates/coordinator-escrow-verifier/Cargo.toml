@@ -42,5 +42,6 @@ bytes = { version = "1", optional = true }
 [dev-dependencies]
 # Seals states as Keymeld does, to measure real receipts against the capacity model.
 miniz_oxide = "0.9.1"
+proptest.workspace = true
 rcgen = "0.13.2"
 secp256k1 = { version = "0.31", features = ["serde"] }
