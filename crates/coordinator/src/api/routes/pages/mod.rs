@@ -24,6 +24,8 @@ pub use visitors::*;
 #[cfg(test)]
 mod entries_tests;
 #[cfg(test)]
+mod history_tests;
+#[cfg(test)]
 mod hourly_tests;
 mod late_results;
 #[cfg(test)]

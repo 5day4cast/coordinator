@@ -30,13 +30,15 @@ use tokio_util::{sync::CancellationToken, task::TaskTracker};
 use uuid::Uuid;
 
 pub use phase::Phase;
-pub use progress::{Metric, PickState, Rule, Standing};
+pub use progress::{side, Metric, PickState, Rule, Standing};
 
 use crate::{
     domain::{Competition, CompetitionKind, Coordinator, EntryStatus, Error, UserEntry, UserInfo},
     infra::{
         oracle::{ScoringRules, ValueOptions},
-        oracle_weather::{EventReadings, OracleWeather, Reading, Station, StationObservations},
+        oracle_weather::{
+            EventReadings, OracleWeather, PastDay, Reading, Station, StationObservations,
+        },
         refresh_cache::{Cached, RefreshCache, RETRY_AFTER},
     },
 };
@@ -53,6 +55,8 @@ const UPCOMING_TTL: Duration = Duration::from_secs(10 * 60);
 /// An attested competition's weather is final.
 const SCORED_TTL: Duration = Duration::from_secs(60 * 60);
 const STATIONS_TTL: Duration = Duration::from_secs(60 * 60);
+/// A station's past results gain one day a day, a few hours after it ends.
+const PAST_DAYS_TTL: Duration = Duration::from_secs(60 * 60);
 /// How long forecasts computed ahead of the oracle are kept. New forecasts are issued through
 /// the day, and the oracle computes its own readings for an event within the hour.
 const EARLY_FORECASTS_TTL: time::Duration = time::Duration::HOUR;
@@ -336,6 +340,12 @@ impl Leaderboards {
         self.weather.stations(wait).await
     }
 
+    /// `station_id`'s forecasts and observations over its last 30 days, refreshed hourly. With
+    /// nothing cached yet, this waits up to `wait` for the first fetch.
+    pub async fn past_days(&self, station_id: String, wait: Duration) -> Cached<Vec<PastDay>> {
+        self.weather.past_days(station_id, wait).await
+    }
+
     async fn players(&self, entries: &[UserEntry]) -> HashMap<String, Player> {
         let mut players = HashMap::new();
         for entry in entries {
@@ -486,6 +496,7 @@ struct WeatherCache {
     coordinator: Option<Arc<Coordinator>>,
     weather: Arc<RefreshCache<Uuid, CompetitionWeather>>,
     stations: Arc<RefreshCache<(), Vec<Station>>>,
+    past_days: Arc<RefreshCache<String, Vec<PastDay>>>,
     /// Oracle weather requests in flight at once.
     oracle_requests: Arc<Semaphore>,
 }
@@ -501,6 +512,7 @@ impl WeatherCache {
             coordinator: None,
             weather: Arc::new(RefreshCache::new()),
             stations: Arc::new(RefreshCache::new()),
+            past_days: Arc::new(RefreshCache::new()),
             oracle_requests: Arc::new(Semaphore::new(ORACLE_REQUESTS)),
         })
     }
@@ -511,6 +523,7 @@ impl WeatherCache {
             coordinator: Some(coordinator),
             weather: Arc::new(RefreshCache::new()),
             stations: Arc::new(RefreshCache::new()),
+            past_days: Arc::new(RefreshCache::new()),
             oracle_requests: Arc::new(Semaphore::new(ORACLE_REQUESTS)),
         })
     }
@@ -545,6 +558,16 @@ impl WeatherCache {
         self.stations
             .get((), STATIONS_TTL, wait, move || async move {
                 oracle.stations().await
+            })
+            .await
+    }
+
+    async fn past_days(&self, station_id: String, wait: Duration) -> Cached<Vec<PastDay>> {
+        let oracle = self.oracle.clone();
+        let station = station_id.clone();
+        self.past_days
+            .get(station_id, PAST_DAYS_TTL, wait, move || async move {
+                oracle.past_days(&station).await
             })
             .await
     }

@@ -1310,9 +1310,9 @@ function closeEntries(event) {
   }
 }
 
-// A city's satellite loop and hourly forecast show and hide under its name, one at a time on the
-// page, since beside the entry panel each pops out into the same column. Either loads on its
-// first open, not with the form, and the video pauses while hidden.
+// A city's satellite loop, hourly forecast and past results show and hide under its name, one at a
+// time on the page, since beside the entry panel each pops out into the same column. Each loads on
+// its first open, not with the form, and the video pauses while hidden.
 function toggleStationLoop(button) {
   const figure = document.getElementById(button.getAttribute("aria-controls"));
   if (!figure) return;
@@ -1374,6 +1374,26 @@ function toggleSatelliteAbout(button) {
   button.setAttribute("aria-expanded", String(!about.hidden));
 }
 
+// The numbers of a city's past day, beside its pick's name: the day under the pointer, or the next
+// one the arrow keys reach.
+function showPastDay(day) {
+  if (!day) return;
+  const days = day.parentElement;
+  days.querySelector(".is-shown")?.classList.remove("is-shown");
+  day.classList.add("is-shown");
+  days.setAttribute("aria-valuenow", [...days.children].indexOf(day) + 1);
+  days.setAttribute("aria-valuetext", day.dataset.day);
+  days.closest(".history-pick").querySelector(".history-day").textContent = day.dataset.day;
+}
+
+function stepPastDay(event) {
+  const step = { ArrowLeft: -1, ArrowRight: 1 }[event.key];
+  if (!step || !event.target.matches?.(".history-days")) return;
+  event.preventDefault();
+  const days = [...event.target.querySelectorAll("[data-day]")];
+  showPastDay(days[days.findIndex((day) => day.matches(".is-shown")) + step]);
+}
+
 function clearPendingEntryOnLogout() {
   pendingEntry?.abortPayment?.();
   pendingEntry = null;
@@ -1415,6 +1435,10 @@ function setupEntryForm() {
       showPicksLeft(event.target.form);
     }
   });
+  document.addEventListener("pointerover", (event) => {
+    showPastDay(event.target.closest?.(".history-days [data-day]"));
+  });
+  document.addEventListener("keydown", stepPastDay);
   document.addEventListener("keydown", unpickWithSpace);
   // The paid notice comes and goes with a log-in or log-out.
   document.addEventListener("htmx:after:swap", labelPay);

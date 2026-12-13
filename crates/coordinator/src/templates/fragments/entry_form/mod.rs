@@ -4,8 +4,10 @@
 
 use maud::{html, Markup};
 
+mod history;
 mod satellite;
 
+pub use history::{history, history_id, history_url};
 pub use satellite::SatelliteLoop;
 
 use crate::domain::{
@@ -497,7 +499,7 @@ pub fn forecast_choices(
                         .iter()
                         .any(|pin| pin.station_id == station.station_id)
                         .then(|| hourly_url(competition_id, &station.station_id));
-                    (station_picks(station, hourly.as_deref(), showdown))
+                    (station_picks(competition_id, station, hourly.as_deref(), showdown))
                 }
             }
         },
@@ -582,15 +584,22 @@ pub fn payout_line(
 }
 
 /// A station's forecast panel: the city, then a row of picks for each forecast. The city's
-/// Satellite and Forecast buttons, on a strip between the two, open its region's loops and its
-/// hourly forecast (`hourly`, its address) under them, which load only then (`entry_form.js`).
-fn station_picks(station: &StationForecast, hourly: Option<&str>, showdown: bool) -> Markup {
+/// Satellite, Forecast and History buttons, on a strip between the two, open its region's loops,
+/// its hourly forecast (`hourly`, its address) and its past results under them, which load only
+/// then (`entry_form.js`).
+fn station_picks(
+    competition_id: &str,
+    station: &StationForecast,
+    hourly: Option<&str>,
+    showdown: bool,
+) -> Markup {
     let city = match &station.station_name {
         Some(name) => city_name(name),
         None => station.station_id.clone(),
     };
     let loop_id = format!("loop-{}", station.station_id);
     let forecast_id = format!("forecast-{}", station.station_id);
+    let history_panel = format!("history-{}", station.station_id);
     html! {
         fieldset class="station-picks" id=(format!("station-{}", station.station_id)) data-station=(station.station_id) {
             legend class="station-head" {
@@ -603,15 +612,14 @@ fn station_picks(station: &StationForecast, hourly: Option<&str>, showdown: bool
                     }
                 }
             }
-            @if station.satellite_loop.is_some() || hourly.is_some() {
-                div class="station-strip" {
-                    @if station.satellite_loop.is_some() {
-                        (loop_toggle(&loop_id, "Satellite", SATELLITE_ICON))
-                    }
-                    @if hourly.is_some() {
-                        (loop_toggle(&forecast_id, "Forecast", FORECAST_ICON))
-                    }
+            div class="station-strip" {
+                @if station.satellite_loop.is_some() {
+                    (loop_toggle(&loop_id, "Satellite", SATELLITE_ICON))
                 }
+                @if hourly.is_some() {
+                    (loop_toggle(&forecast_id, "Forecast", FORECAST_ICON))
+                }
+                (loop_toggle(&history_panel, "History", HISTORY_ICON))
             }
             @if let Some(url) = &station.satellite_loop {
                 (satellite::satellite_panel(&loop_id, url, &city))
@@ -623,6 +631,15 @@ fn station_picks(station: &StationForecast, hourly: Option<&str>, showdown: bool
                         p class="notice" role="status" {
                             span class="spinner" aria-hidden="true" {} " Loading hourly forecasts from NOAA…"
                         }
+                    }
+                }
+            }
+            figure class="station-loop station-history" id=(history_panel) hidden {
+                div id=(history_id(&station.station_id))
+                    hx-get=(history_url(competition_id, &station.station_id)) hx-trigger="fw:open once"
+                    hx-swap="outerHTML" "hx-status:500"="swap:outerHTML" {
+                    p class="notice" role="status" {
+                        span class="spinner" aria-hidden="true" {} " Loading past results…"
                     }
                 }
             }
@@ -638,6 +655,7 @@ fn station_picks(station: &StationForecast, hourly: Option<&str>, showdown: bool
 pub(crate) const SATELLITE_ICON: &str =
     "M12 8l4 4-4 4-4-4zM8.5 8.5L4 4M15.5 15.5L20 20M3 7l4-4M17 21l4-4\
     M5.5 14.5a4 4 0 0 0 4 4M2.5 15.5a6.5 6.5 0 0 0 6 6";
+pub(crate) const HISTORY_ICON: &str = "M4 12a8 8 0 1 0 2.6-5.9M4 4v4h4M12 8v4.5l3 1.8";
 pub(crate) const FORECAST_ICON: &str = "M7 18.5h9.5a4 4 0 0 0 .6-7.95A5.5 5.5 0 0 0 6.7 9.6 \
     4.5 4.5 0 0 0 7 18.5ZM15.5 3.5v1.2M20.2 5.4l-.9.9M21.8 10h-1.2";
 
@@ -1519,7 +1537,7 @@ mod tests {
             0,
         )
         .into_string();
-        assert!(!none.contains("station-loop"));
+        assert!(!none.contains("loop-KPWM"));
     }
 
     /// The Forecast button beside the city opens its hourly forecast, which loads only then. A
@@ -1549,8 +1567,8 @@ mod tests {
         assert!(!choices(vec![]).contains("station-forecast"));
     }
 
-    /// A city with one of the two has its one button across the strip, and a city with neither
-    /// has no strip.
+    /// Every city has History, which also loads only when opened. Satellite and Forecast join it
+    /// where there is something to show.
     #[test]
     fn a_city_s_strip_has_the_buttons_it_has_something_for() {
         use crate::templates::css_check::{rule, value};
@@ -1562,10 +1580,10 @@ mod tests {
             let stations = vec![station];
             let html = forecast_choices("c1", &Forecasts::Ready { stations, pins }, false, 0)
                 .into_string();
-            (
-                html.matches(r#"class="station-strip""#).count(),
-                html.matches(r#"class="station-loop-toggle""#).count(),
-            )
+            assert!(html.contains(
+                r#"hx-get="/competitions/c1/stations/KPWM/history" hx-trigger="fw:open once""#
+            ));
+            html.matches(r#"class="station-loop-toggle""#).count()
         };
         let pin = StationPin {
             station_id: "KPWM".into(),
@@ -1575,10 +1593,10 @@ mod tests {
             svg_x: 0.0,
             svg_y: 0.0,
         };
-        assert_eq!(strip(true, vec![pin.clone()]), (1, 2));
-        assert_eq!(strip(true, vec![]), (1, 1));
-        assert_eq!(strip(false, vec![pin]), (1, 1));
-        assert_eq!(strip(false, vec![]), (0, 0));
+        assert_eq!(strip(true, vec![pin.clone()]), 3);
+        assert_eq!(strip(true, vec![]), 2);
+        assert_eq!(strip(false, vec![pin]), 2);
+        assert_eq!(strip(false, vec![]), 1);
         assert_eq!(
             value(rule(CSS, ".station-strip"), "grid-auto-flow"),
             "column"

@@ -7,6 +7,8 @@
 //!   high and wind as maxima, the low as a minimum), as of the latest report, and that report's
 //!   time.
 //! - `GET /stations`: every station's name and location.
+//! - `GET /oracle/lines/history`: a station's forecast and observed value on each of its last 30
+//!   days, which the oracle fits its Par bands on.
 //! - `GET /stations/forecasts`: daily forecasts, to compute the baselines the oracle will use for
 //!   an event it has not stored readings for yet.
 //!
@@ -131,6 +133,16 @@ pub struct Station {
     pub elevation_m: Option<f64>,
     pub latitude: f64,
     pub longitude: f64,
+}
+
+/// One metric's forecast and observed value at a station over one past UTC day.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct PastDay {
+    pub metric: String,
+    #[serde(with = "time::serde::rfc3339")]
+    pub window_start: OffsetDateTime,
+    pub baseline: f64,
+    pub observed: f64,
 }
 
 /// The observations at one station over a window so far.
@@ -278,6 +290,15 @@ impl OracleWeather {
 
     pub async fn stations(&self) -> anyhow::Result<Vec<Station>> {
         self.get("/stations").await.context("stations")
+    }
+
+    /// `station`'s last 30 days, oldest first. A day without both values is left out.
+    pub async fn past_days(&self, station: &str) -> anyhow::Result<Vec<PastDay>> {
+        self.get(&format!(
+            "/oracle/lines/history?targets={station}&metrics=temp_high,temp_low,wind_speed"
+        ))
+        .await
+        .context("past days")
     }
 
     /// The forecasts the oracle will compare a window's observations with, computed as it does

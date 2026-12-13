@@ -53,9 +53,9 @@ use crate::{
         fragments::{
             entries_paused_banner,
             entry_form::{
-                entries_closed, entry_form, forecast_choices, forecasts_url, paid_notice,
-                payout_line, ticket_status, unpaid_notice, Forecasts, NetworkFee, PaidNotice,
-                PayoutDestination, TicketProgress,
+                entries_closed, entry_form, forecast_choices, forecasts_url, history, history_id,
+                history_url, paid_notice, payout_line, ticket_status, unpaid_notice, Forecasts,
+                NetworkFee, PaidNotice, PayoutDestination, TicketProgress,
             },
             hourly_forecast::{hourly_forecast, hourly_id, hourly_url, Area},
             leaderboard::{
@@ -1323,6 +1323,49 @@ pub async fn hourly_forecast_fragment(
             hours.fetched_at,
         ),
         None => placeholder_from("NOAA", &id, &url, what, pending(&cached), again.asked()),
+    };
+    fragment(content, Caching::Public)
+}
+
+/// A station's past results against a competition's ranges, which its picks' History button opens.
+pub async fn history_fragment(
+    State(state): State<Arc<AppState>>,
+    Path((competition_id, station_id)): Path<(Uuid, String)>,
+    Query(again): Query<Again>,
+) -> Response {
+    let url = history_url(&competition_id.to_string(), &station_id);
+    let id = history_id(&station_id);
+    let what = "past results";
+    let competition = match find_competition(&state, competition_id).await {
+        Ok(Some(competition)) => competition,
+        Ok(None) => return StatusCode::NOT_FOUND.into_response(),
+        Err(error) => {
+            error!("past results for {competition_id}: {error}");
+            return failed(&id, &url, what);
+        }
+    };
+    if !competition.event_submission.locations.contains(&station_id) {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    let (forecasts, past) = tokio::join!(
+        forecasts(&state, &competition, FIRST_READ_WAIT),
+        state
+            .leaderboards
+            .past_days(station_id.clone(), FIRST_READ_WAIT),
+    );
+    let waiting = |pending| placeholder(&id, &url, what, pending, again.asked());
+    let content = match (forecasts, past.value()) {
+        (Forecasts::Pending(pending), _) => waiting(pending),
+        (_, None) => waiting(pending(&past)),
+        (Forecasts::Ready { stations, .. }, Some(past)) => {
+            match stations
+                .iter()
+                .find(|station| station.station_id == station_id)
+            {
+                Some(station) => history(station, past),
+                None => return StatusCode::NOT_FOUND.into_response(),
+            }
+        }
     };
     fragment(content, Caching::Public)
 }
