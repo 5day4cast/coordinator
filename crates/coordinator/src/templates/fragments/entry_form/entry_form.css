@@ -549,7 +549,7 @@
   color: inherit;
 }
 
-/* The city's Satellite and Forecast buttons, in the orange of the strip under a map
+/* The city's Satellite, Forecast and History buttons, in the orange of the strip under a map
    (.station-map-key). The open one takes the map's blue. */
 .station-strip {
   clear: both;
@@ -810,6 +810,145 @@
 
 .satellite-night strong {
   color: var(--gold);
+}
+
+/* Three buttons share a phone's width. */
+@media screen and (max-width: 600px) {
+  .station-loop-toggle {
+    gap: 0.3rem;
+    padding: 0 0.2rem;
+    font-size: clamp(0.78rem, 3.6vw, 0.88rem);
+    letter-spacing: 0.07em;
+  }
+
+  .station-loop-toggle svg {
+    width: 18px;
+    height: 18px;
+  }
+}
+
+/* A city's past results: a lane for each side, a column for each day. A hit is tall and a miss
+   short, so they don't need their colours to be told apart. */
+.station-history {
+  background: var(--navy);
+  font-size: 0.8rem;
+}
+
+.history-head,
+.history-label,
+.history-sides span {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 0.5rem;
+}
+
+.history-head > b {
+  font-family: var(--font-display);
+  font-size: 1.15rem;
+  letter-spacing: 0.03em;
+  color: var(--gold);
+}
+
+.history-key {
+  display: flex;
+  gap: 0.7rem;
+  font-size: 0.72rem;
+  color: var(--dim);
+}
+
+.history-key span {
+  display: flex;
+  align-items: center;
+  gap: 0.3rem;
+}
+
+.history-key i {
+  width: 6px;
+}
+
+.history-pick {
+  margin-top: 0.6rem;
+}
+
+.history-label {
+  margin: 0 0 0.15rem;
+  white-space: nowrap;
+}
+
+/* Smaller on a narrow phone, so a day's numbers stay on one line. */
+.history-day {
+  font-size: clamp(0.6rem, 2.9vw, 0.72rem);
+  color: #c9d5f5;
+  font-variant-numeric: tabular-nums;
+}
+
+.history-lanes {
+  position: relative;
+}
+
+.history-sides span {
+  height: 20px;
+  align-items: center;
+  font-size: 0.7rem;
+  font-weight: 600;
+  color: var(--dim);
+}
+
+.history-sides b {
+  font-size: 0.8rem;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.history-sides .is-most,
+.history-sides .is-most b {
+  font-weight: 700;
+  color: var(--ink);
+}
+
+/* Between the sides' names and their shares. */
+.history-days {
+  position: absolute;
+  inset: 0 2.6rem 0 3.4rem;
+  display: flex;
+}
+
+.history-days > span {
+  flex: 1;
+  display: grid;
+  grid-template-rows: repeat(3, 20px);
+  align-items: center;
+  padding: 0 0.75px;
+}
+
+.history i {
+  display: block;
+  height: 5px;
+  border-radius: 1.5px;
+  background: var(--out);
+  opacity: 0.75;
+}
+
+.history i.is-hit {
+  height: 15px;
+  background: var(--win);
+  opacity: 1;
+}
+
+.history-days .is-shown .is-hit {
+  outline: 1.5px solid #fff;
+}
+
+.history-days:focus-visible {
+  outline: 2px solid var(--gold);
+  outline-offset: 2px;
+}
+
+.history-note {
+  margin: 0.5rem 0 0;
+  font-size: 0.72rem;
+  color: var(--dim);
 }
 
 /* Beside the entry panel, the loop pops out over the panel next to its city, so opening it

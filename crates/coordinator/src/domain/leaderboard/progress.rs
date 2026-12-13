@@ -100,7 +100,7 @@ pub enum ParRule {
 
 /// Which side of par the observation is on: `Greater` for Over, `Equal` for Par, `Less` for
 /// Under. `None` when there is no rule yet or either value is missing.
-fn side(
+pub fn side(
     rule: Option<Rule>,
     metric: Metric,
     forecast: Option<f64>,
