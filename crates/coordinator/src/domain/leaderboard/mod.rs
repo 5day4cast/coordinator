@@ -74,9 +74,19 @@ pub struct CompetitionWeather {
     /// Observations over the window so far, or `None` when that request failed.
     pub observations: Option<Vec<StationObservations>>,
     /// Forecasts computed the oracle's way while it has no readings of its own for the event:
-    /// until the coordinator creates the oracle's event, and up to an hour after. `None` when
-    /// the oracle has readings, or when computing them has failed so far.
-    early_forecasts: Option<EarlyForecasts>,
+    /// until the coordinator creates the oracle's event, and up to an hour after.
+    early_forecasts: EarlyForecastsState,
+}
+
+#[derive(Debug, Clone)]
+enum EarlyForecastsState {
+    /// Not applicable to this competition (e.g., Streak calibrates lines per round after kickoff).
+    NotApplicable,
+    /// Computing forecasts ahead of the oracle has failed so far (or is unneeded once event
+    /// readings are present).
+    Unavailable,
+    /// Forecasts computed ahead of the oracle.
+    Ready(EarlyForecasts),
 }
 
 #[derive(Debug, Clone)]
@@ -101,7 +111,7 @@ impl CompetitionWeather {
         Self {
             event,
             observations: None,
-            early_forecasts: None,
+            early_forecasts: EarlyForecastsState::Unavailable,
         }
     }
 
@@ -112,8 +122,10 @@ impl CompetitionWeather {
         if let Some(reading) = self.event.reading(station, metric.id()) {
             return reading.baseline;
         }
-        self.early_forecasts
-            .as_ref()?
+        let EarlyForecastsState::Ready(early) = &self.early_forecasts else {
+            return None;
+        };
+        early
             .readings
             .iter()
             .find(|reading| reading.target == station && reading.metric == metric.id())
@@ -136,9 +148,11 @@ impl CompetitionWeather {
     }
 
     /// Whether the forecasts are missing because computing them failed, rather than because
-    /// none have been issued. They are fetched again within [`RETRY_AFTER`].
+    /// none have been issued or the competition takes no upfront forecasts. They are fetched
+    /// again within [`RETRY_AFTER`].
     pub fn forecasts_unavailable(&self) -> bool {
-        self.event.readings.is_empty() && self.early_forecasts.is_none()
+        self.event.readings.is_empty()
+            && matches!(self.early_forecasts, EarlyForecastsState::Unavailable)
     }
 
     /// The value observed so far: the oracle's own reading once it has attested, otherwise the
@@ -468,10 +482,16 @@ fn takes_entries(competition: &Competition) -> bool {
 /// Whether the entry form of `competition` cannot be completed for want of forecasts: the last
 /// fetch of its weather failed, or fewer of its lines have a forecast to pick against than an
 /// entry needs picks. `None` while the first fetch is still on its way.
+///
+/// Streak competitions take no upfront picks at entry time (weekly picks open round by round
+/// after kickoff), so their entry form never waits on season-wide forecasts.
 pub fn entry_form_unavailable(
     competition: &Competition,
     weather: &Cached<CompetitionWeather>,
 ) -> Option<bool> {
+    if competition.event_submission.scoring_rules().is_streak() {
+        return Some(false);
+    }
     let Some(weather) = weather.value() else {
         return (!weather.refreshing).then_some(true);
     };
@@ -589,6 +609,7 @@ impl WeatherCache {
         let now = OffsetDateTime::now_utc();
         let start = competition.event_submission.start_observation_date;
         let end = competition.event_submission.end_observation_date;
+        let is_streak = competition.event_submission.scoring_rules().is_streak();
         let ttl = match self.weather.peek(&competition.id) {
             Some(cached) if cached.value.event.is_final() => SCORED_TTL,
             // A failure is not data: try again soon rather than show "unavailable" for long.
@@ -615,7 +636,10 @@ impl WeatherCache {
                 let _permit = requests.acquire_owned().await?;
                 let now = OffsetDateTime::now_utc();
                 let observed = async {
-                    if now < start {
+                    // Streak seasons span multiple weekly rounds (often longer than the oracle's
+                    // 31-day query cap) and are tracked per round via `/streak`, not season-wide
+                    // observations.
+                    if is_streak || now < start {
                         return Some(vec![]);
                     }
                     // The oracle scores observations from the start to just before the end.
@@ -658,20 +682,30 @@ impl WeatherCache {
                 });
                 // Until the oracle stores readings for the event, compute its forecasts the way
                 // it will. The query takes seconds, so keep the result a while, empty or not.
-                let early_forecasts = if !event.readings.is_empty() {
-                    None
+                // Streak competitions take no upfront picks and calibrate lines per round, so
+                // season-wide baseline forecasts are neither needed nor valid across long seasons.
+                let early_forecasts = if is_streak {
+                    EarlyForecastsState::NotApplicable
+                } else if !event.readings.is_empty() {
+                    EarlyForecastsState::Unavailable
                 } else {
-                    let kept = cached.and_then(|cached| cached.value.early_forecasts.clone());
+                    let kept = cached.and_then(|cached| match &cached.value.early_forecasts {
+                        EarlyForecastsState::Ready(early) => Some(early.clone()),
+                        _ => None,
+                    });
                     match kept {
-                        Some(kept) if !kept.due(start, now) => Some(kept),
+                        Some(kept) if !kept.due(start, now) => EarlyForecastsState::Ready(kept),
                         kept => match oracle.forecast_baselines(&stations, start, end).await {
-                            Ok(readings) => Some(EarlyForecasts {
+                            Ok(readings) => EarlyForecastsState::Ready(EarlyForecasts {
                                 readings,
                                 computed_at: now,
                             }),
                             Err(e) => {
                                 warn!("Forecasts for competition {id}: {e:#}");
-                                kept
+                                kept.map_or(
+                                    EarlyForecastsState::Unavailable,
+                                    EarlyForecastsState::Ready,
+                                )
                             }
                         },
                     }

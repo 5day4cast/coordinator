@@ -910,3 +910,117 @@ async fn pool_pages_timings() {
     coordinator.stop().await;
     oracle.abort();
 }
+
+/// A multi-month Streak competition's entry form renders without asking the oracle for
+/// season-wide forecasts or event weather.
+#[tokio::test]
+async fn streak_entry_form_renders_without_oracle_forecast_requests() {
+    let forecast_calls = Arc::new(AtomicUsize::new(0));
+    let observation_calls = Arc::new(AtomicUsize::new(0));
+    let event_calls = Arc::new(AtomicUsize::new(0));
+    let oracle_app = Router::new()
+        .route(
+            "/stations/forecasts",
+            get({
+                let calls = forecast_calls.clone();
+                move || async move {
+                    calls.fetch_add(1, Ordering::SeqCst);
+                    StatusCode::BAD_REQUEST
+                }
+            }),
+        )
+        .route(
+            "/stations/observations",
+            get({
+                let calls = observation_calls.clone();
+                move || async move {
+                    calls.fetch_add(1, Ordering::SeqCst);
+                    StatusCode::BAD_REQUEST
+                }
+            }),
+        )
+        .route(
+            "/oracle/events/{id}",
+            get({
+                let calls = event_calls.clone();
+                move || async move {
+                    calls.fetch_add(1, Ordering::SeqCst);
+                    StatusCode::NOT_FOUND
+                }
+            }),
+        )
+        .route("/stations", get(|| async { Json(json!([])) }));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let oracle_url = format!("http://{}", listener.local_addr().unwrap());
+    let oracle = tokio::spawn(async move { axum::serve(listener, oracle_app).await.unwrap() });
+
+    let coordinator = Coordinator::start(oracle_url).await;
+    let start = OffsetDateTime::now_utc() + time::Duration::hours(12);
+    let competition = Competition::new(&CreateEvent {
+        id: Uuid::now_v7(),
+        signing_date: start + time::Duration::days(84) + time::Duration::hours(3),
+        start_observation_date: start,
+        end_observation_date: start + time::Duration::days(84),
+        locations: vec!["KWYS".into(), "KLVM".into(), "KLGU".into()],
+        number_of_values_per_entry: 1,
+        number_of_places_win: 2,
+        total_allowed_entries: 20,
+        entry_fee: 5_000,
+        coordinator_fee: crate::domain::CoordinatorFee::whole_percent(3),
+        total_competition_pool: 100_000,
+        relative_locktime_block_delta: None,
+        unlisted: false,
+        scoring_rules: Some(crate::infra::oracle::ScoringRules::Streak),
+        scoring_fields: None,
+        max_entries_per_player: 1,
+        contract_options: None,
+        streak: Some(crate::infra::oracle::StreakConfig {
+            total_rounds: 12,
+            round_interval_secs: 604_800,
+            observation_window_secs: 86_400,
+            strikes_allowed: 1,
+            pick_mode: crate::infra::oracle::StreakPickMode::AvoidTail,
+        }),
+    });
+    let competition = coordinator
+        .state
+        .coordinator
+        .competition_store
+        .add_competition_with_tickets(competition, vec![])
+        .await
+        .unwrap();
+
+    let form = coordinator
+        .get(&format!("/competitions/{}/entry-form", competition.id))
+        .await;
+    assert!(form.contains("Weekly Streak / Survivor Pool"), "{form}");
+    assert!(
+        !form.contains("entryForecasts"),
+        "streak form omits forecast choices: {form}"
+    );
+    let fragment = coordinator
+        .get(&format!("/competitions/{}/entry-forecasts", competition.id))
+        .await;
+    assert!(
+        fragment.contains("data-streak-entry=\"true\""),
+        "{fragment}"
+    );
+
+    let weather = coordinator
+        .state
+        .leaderboards
+        .weather(&competition, Duration::from_secs(5))
+        .await;
+    let value = weather.value().expect("event readings fetched");
+    assert!(!value.forecasts_unavailable());
+    assert_eq!(
+        crate::domain::leaderboard::entry_form_unavailable(&competition, &weather),
+        Some(false)
+    );
+    assert!(event_calls.load(Ordering::SeqCst) >= 1);
+    assert_eq!(forecast_calls.load(Ordering::SeqCst), 0);
+    assert_eq!(observation_calls.load(Ordering::SeqCst), 0);
+
+    coordinator.stop().await;
+    oracle.abort();
+}
