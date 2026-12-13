@@ -33,7 +33,7 @@
 
         # Use latest stable Rust - older versions have issues with secp256k1-sys WASM builds
         rustToolchain = pkgs.rust-bin.stable.latest.default.override {
-          extensions = [ "rust-src" "rust-analyzer" ];
+          extensions = [ "rust-src" "rust-analyzer" "llvm-tools-preview" ];
           targets = [ "wasm32-unknown-unknown" ];
         };
 

@@ -394,3 +394,16 @@ mutants *args:
 # Run mutation testing scoped only to changes against `base` (default: master)
 mutants-diff base="master":
     env -u CARGO_TARGET_DIR cargo mutants --in-diff <(git diff {{base}}...HEAD) --test-tool nextest
+
+# Run Trupe-style LLVM coverage-guided batched mutation testing (pass e.g. `list`, `map`, `all`, `report`)
+[positional-arguments]
+mutants-batch *args:
+    python3 scripts/mutants/mutants.py "$@"
+
+# Run bounded libFuzzer smoke pass across every target (inside `nix develop .#fuzz`)
+fuzz-smoke runs="2000":
+    bash scripts/fuzz/fuzz.sh smoke --runs {{runs}}
+
+# Run the full local Order Up verification gate
+gate *args:
+    bash scripts/local-gate.sh {{args}}
