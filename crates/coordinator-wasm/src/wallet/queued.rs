@@ -13,7 +13,9 @@ use base64::{engine::general_purpose::STANDARD as BASE64, Engine};
 use coordinator_core::{
     keymeld::{
         ark,
-        oracle_statement::{LineTerms, ObservationTerms, ScoringRules},
+        oracle_statement::{
+            LineTerms, ObservationTerms, ScoringRules, StreakPickMode, StreakTerms,
+        },
         pools::PoolRules,
         queued::{self, QueuedEntryTerms},
         PayoutPolicy,
@@ -81,7 +83,18 @@ struct ReferenceEvent {
     scoring_rules: ScoringRules,
     #[serde(default)]
     lines: Vec<ReferenceLine>,
+    #[serde(default)]
+    streak: Option<ReferenceStreakConfig>,
     event_announcement: ReferenceAnnouncement,
+}
+
+#[derive(Deserialize)]
+struct ReferenceStreakConfig {
+    total_rounds: u32,
+    round_interval_secs: u64,
+    observation_window_secs: u64,
+    strikes_allowed: u32,
+    pick_mode: StreakPickMode,
 }
 
 #[derive(Deserialize)]
@@ -125,6 +138,22 @@ impl ReferenceEvent {
             scoring_rules: self.scoring_rules,
             lines,
         }
+    }
+
+    fn streak_terms(&self) -> Option<StreakTerms> {
+        let streak = self.streak.as_ref()?;
+        Some(StreakTerms {
+            source: self.source.clone(),
+            start_observation_date: self.start_observation_date.unix_timestamp(),
+            end_observation_date: self.end_observation_date.unix_timestamp(),
+            targets: self.locations.clone(),
+            scoring_fields: self.scoring_fields.clone(),
+            total_rounds: streak.total_rounds,
+            round_interval_secs: streak.round_interval_secs,
+            observation_window_secs: streak.observation_window_secs,
+            strikes_allowed: streak.strikes_allowed,
+            pick_mode: streak.pick_mode,
+        })
     }
 }
 
@@ -181,6 +210,11 @@ pub(super) fn validate_registration(
             .oracle_key()
             .is_ok_and(|terms_oracle| terms_oracle.serialize() == oracle)
         && terms.observation.same_as(&event.observation())
+        && match (&terms.streak, event.streak_terms()) {
+            (Some(terms_streak), Some(event_streak)) => terms_streak.same_as(&event_streak),
+            (None, None) => true,
+            _ => false,
+        }
         && terms.signing_date == event.signing_date.unix_timestamp()
         && event.event_announcement.expiry == Some(terms.expiry)
         // The places its larger pools pay, from the oracle's event. The terms state the place

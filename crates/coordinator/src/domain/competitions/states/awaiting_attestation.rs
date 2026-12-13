@@ -32,7 +32,27 @@ impl AwaitingAttestation {
     /// The oracle attests only after the observation window closes, so there is nothing to ask
     /// before then. A contract that expires sooner is checked at its expiry, to broadcast it.
     pub fn next_check(&self, now: OffsetDateTime, idle: std::time::Duration) -> OffsetDateTime {
-        let mut ready = self.competition.event_submission.end_observation_date;
+        let mut ready = if let Some(streak) = self.competition.event_submission.streak {
+            let start = self.competition.event_submission.start_observation_date;
+            let interval = time::Duration::seconds(streak.round_interval_secs as i64);
+            let settle_grace = time::Duration::hours(24);
+            let mut next = self.competition.event_submission.end_observation_date;
+            for round in 1..=streak.total_rounds {
+                let round_end = start + interval * round;
+                if now < round_end {
+                    next = round_end;
+                    break;
+                }
+                if now < round_end + settle_grace {
+                    // Within 24h after a round closed: poll on idle for early attestation.
+                    next = now;
+                    break;
+                }
+            }
+            next
+        } else {
+            self.competition.event_submission.end_observation_date
+        };
         let expiry = self
             .competition
             .signed_contract

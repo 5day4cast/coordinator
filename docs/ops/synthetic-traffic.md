@@ -8,7 +8,7 @@ Registration stays open until its deadline. The queue needs at least three compl
 
 The competition's existing payout rule gives the winner the whole pot below ten players. With ten through twenty players, it pays two places. Fee checks can require more than three players before a formed pool funds.
 
-Other scenarios remain available for manual runs or explicit schedules. Existing runs continue their payout and refund tracking when their lanes are removed. Two-place competitions require the matching coordinator and Keymeld capacity releases before this default is deployed.
+Other scenarios remain available for manual runs or explicit schedules, including `queued_streak` and `streak_lifecycle` for multi-round weekly Streak / Survivor pools (configurable per lane via `[scheduler.lanes.streak]` with `total_rounds`, `round_interval_secs`, `observation_window_secs`, and `strikes_allowed`; defaults to a 3-round, 48h-interval, 1-strike season where synthetic players submit empty upfront entries and then submit Round 1 `avoid_tail` picks once the pool reaches `awaiting_attestation`). Existing runs continue their payout and refund tracking when their lanes are removed. Two-place competitions require the matching coordinator and Keymeld capacity releases before this default is deployed.
 
 These scenarios can pay real entries from the configured node. The remote CLI asks for confirmation unless `--yes` is supplied.
 

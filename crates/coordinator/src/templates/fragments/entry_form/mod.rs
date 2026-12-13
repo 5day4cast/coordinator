@@ -224,6 +224,14 @@ pub fn entry_form(
 
             div class="entry-layout" {
                 div class="entry-main" {
+                    @if competition.scoring_rules.is_streak() {
+                        div class="notification is-info is-light" {
+                            p class="has-text-weight-semibold mb-1" { "Weekly Streak / Survivor Pool" }
+                            p {
+                                "No upfront picks needed. Join the pool now — once the season kicks off, come back each week to make 1 pick (Not Under or Not Over against that week's calibrated line). Miss a weekly window and you're out; longest streak wins the pot."
+                            }
+                        }
+                    }
                     // What the wallet checks the entry's terms against: what this form shows.
                     form id="entryForm" data-competition-id=(competition.id)
                          data-entry-fee=(competition.entry_fee)
@@ -237,12 +245,14 @@ pub fn entry_form(
                          data-kind=[queue.map(|_| "queued")]
                          data-pool-min-players=[queue.and_then(|queue| queue.min_players)]
                          data-pool-max-players=[queue.map(|queue| queue.max_players)] {
-                        (forecast_choices(
-                            &competition.id,
-                            forecasts,
-                            competition.scoring_rules == crate::infra::oracle::ScoringRules::Showdown,
-                            0,
-                        ))
+                        @if !competition.scoring_rules.is_streak() {
+                            (forecast_choices(
+                                &competition.id,
+                                forecasts,
+                                competition.scoring_rules == crate::infra::oracle::ScoringRules::Showdown,
+                                0,
+                            ))
+                        }
                     }
                     p class="how-to-pick" {
                         a href=(format!("/help?open=advanced&competition={}#advanced", competition.id))
@@ -345,6 +355,10 @@ fn scoring_line(competition: &CompetitionView) -> String {
     match competition.scoring_rules {
         ScoringRules::Showdown => {
             "Pick Under, In range or Over, and star one 2× Captain. Right picks score 10.0–15.0 points by margin or bullseye closeness (20.0–30.0 for your Captain); wrong picks score none."
+                .to_string()
+        }
+        ScoringRules::Streak => {
+            "Season-long weekly Streak / Survivor: pool buy-ins at kickoff, then make 1 pick each week (Not Under or Not Over against that week's calibrated line). Lose your strikes or miss a weekly window and you're out; longest streak (broken by margin) wins the pot."
                 .to_string()
         }
         ScoringRules::Lines => format!(

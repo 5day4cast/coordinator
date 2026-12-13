@@ -382,6 +382,7 @@ impl Fixture {
             scoring_fields: None,
             max_entries_per_player: 1,
             contract_options: None,
+            streak: None,
         });
         coordinator
             .competition_store
@@ -1094,6 +1095,7 @@ fn event(places: usize, players: usize) -> CreateEvent {
         scoring_fields: None,
         max_entries_per_player: 1,
         contract_options: None,
+        streak: None,
     }
 }
 
@@ -1396,6 +1398,7 @@ impl TicketFixture {
             scoring_fields: None,
             max_entries_per_player: 1,
             contract_options: None,
+            streak: None,
         });
         let event_id = competition.id;
         let store = &coordinator.competition_store;

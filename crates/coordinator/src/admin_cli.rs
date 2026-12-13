@@ -230,10 +230,20 @@ pub struct CreateArgs {
     #[arg(long)]
     pub unlisted: bool,
     /// How picks score: `showdown` (DFS Showdown on calibrated lines, 10.0–15.0 pts with 2×
-    /// Captain), `lines` (calibrated Par band, 10 pts a right pick), or `fixed` (exact Par 20,
-    /// Over or Under 10).
+    /// Captain), `streak` (multi-round weekly Streak / Survivor), `lines` (calibrated Par band,
+    /// 10 pts a right pick), or `fixed` (exact Par 20, Over or Under 10).
     #[arg(long, default_value = "showdown", value_parser = parse_scoring_rules)]
     pub scoring_rules: ScoringRules,
+    /// Number of rounds when `--scoring-rules streak` (2–52, default 12).
+    #[arg(long, default_value_t = 12)]
+    pub streak_rounds: u32,
+    /// Cadence between rounds in days when `--scoring-rules streak` (1–14, default 7).
+    #[arg(long, default_value_t = 7)]
+    pub streak_interval_days: u64,
+    /// Elimination strikes when `--scoring-rules streak` (1 = 1-Strike Survivor, 2 = 2-Strike
+    /// Mulligan, 0 = ESPN Streak Reset).
+    #[arg(long, default_value_t = 1)]
+    pub streak_strikes: u32,
     /// Make a single competition with a fixed seat count (--max-entries) instead. By default
     /// a competition queues entries without a seat count and splits them into pools when
     /// observation starts; each pool scores lines, so --max-entries and --scoring-rules apply to
@@ -346,13 +356,35 @@ impl CreateArgs {
             .entry_fee
             .checked_mul(self.max_entries)
             .ok_or_else(|| anyhow!("the pool (entry fee x max entries) is too large"))?;
+        let (end_observation_date, signing_date, number_of_values_per_entry, streak) =
+            if self.scoring_rules.is_streak() {
+                let round_interval_secs = self.streak_interval_days.saturating_mul(86_400);
+                let season_secs = i64::from(self.streak_rounds)
+                    .saturating_mul(i64::try_from(round_interval_secs).unwrap_or(i64::MAX));
+                let end = self.start + time::Duration::seconds(season_secs);
+                let signing = end + time::Duration::hours(3);
+                (
+                    end,
+                    signing,
+                    1usize,
+                    Some(crate::infra::oracle::StreakConfig {
+                        total_rounds: self.streak_rounds,
+                        round_interval_secs,
+                        observation_window_secs: 86_400,
+                        strikes_allowed: self.streak_strikes,
+                        pick_mode: crate::infra::oracle::StreakPickMode::AvoidTail,
+                    }),
+                )
+            } else {
+                (self.end, self.signing, self.values_per_entry, None)
+            };
         Ok(CreateEvent {
             id: self.id.unwrap_or_else(Uuid::now_v7),
-            signing_date: self.signing,
+            signing_date,
             start_observation_date: self.start,
-            end_observation_date: self.end,
+            end_observation_date,
             locations,
-            number_of_values_per_entry: self.values_per_entry,
+            number_of_values_per_entry,
             number_of_places_win: self.places_win,
             total_allowed_entries: self.max_entries,
             entry_fee: self.entry_fee,
@@ -364,6 +396,7 @@ impl CreateArgs {
             scoring_fields: None,
             max_entries_per_player: self.max_entries_per_player,
             contract_options: None,
+            streak,
         })
     }
 }
@@ -388,13 +421,14 @@ impl CreateArgs {
             max_entries_per_player: self.max_entries_per_player,
             number_of_places_win: self.places_win,
             scoring_rules: Some(self.scoring_rules),
+            streak: event.streak,
         })
     }
 }
 
 fn parse_scoring_rules(text: &str) -> Result<ScoringRules, String> {
     ScoringRules::parse(text)
-        .ok_or_else(|| format!("{text:?} is not `showdown`, `lines`, or `fixed`"))
+        .ok_or_else(|| format!("{text:?} is not `showdown`, `streak`, `lines`, or `fixed`"))
 }
 
 fn parse_coordinator_fee(text: &str) -> Result<CoordinatorFee, String> {

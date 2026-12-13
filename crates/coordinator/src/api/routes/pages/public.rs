@@ -1238,14 +1238,22 @@ pub async fn entry_forecasts_fragment(
     };
     let view = CompetitionView::new(&competition, now());
     let content = if view.can_enter {
-        let forecasts = forecasts(&state, &competition, FIRST_READ_WAIT).await;
-        forecast_choices(
-            &competition_id.to_string(),
-            &forecasts,
-            competition.event_submission.scoring_rules()
-                == crate::infra::oracle::ScoringRules::Showdown,
-            again.asked(),
-        )
+        if competition.event_submission.scoring_rules().is_streak() {
+            maud::html! {
+                div id="entryForecasts" data-streak-entry="true" class="notification is-info is-light" {
+                    p { "No upfront picks required for Streak — submit 1 pick each round after kickoff." }
+                }
+            }
+        } else {
+            let forecasts = forecasts(&state, &competition, FIRST_READ_WAIT).await;
+            forecast_choices(
+                &competition_id.to_string(),
+                &forecasts,
+                competition.event_submission.scoring_rules()
+                    == crate::infra::oracle::ScoringRules::Showdown,
+                again.asked(),
+            )
+        }
     } else {
         // A competition that filled while the form loaded says so, not that entries closed.
         entries_closed(&view)
@@ -1567,6 +1575,63 @@ pub async fn leaderboard_rows_fragment(
             return failed(ID, &url, WHAT);
         }
     };
+    if competition.event_submission.scoring_rules().is_streak() {
+        let now = now();
+        let view = competition_view(&state, &competition, now).await;
+        return match state.coordinator.get_streak_rounds(competition_id).await {
+            Ok(mut rounds) => {
+                // Redact open-round picks on public leaderboard so players cannot copy before lock.
+                for round in &mut rounds.rounds {
+                    if round.status == crate::infra::oracle::StreakRoundStatus::Open {
+                        round.picks.clear();
+                    }
+                }
+                let entries = state
+                    .coordinator
+                    .get_competition_paid_entries(competition_id)
+                    .await
+                    .unwrap_or_default();
+                let mut names = std::collections::HashMap::new();
+                for entry in entries {
+                    let lookup_key = PublicKey::from_hex(&entry.pubkey)
+                        .ok()
+                        .map(|key| npub(&key))
+                        .unwrap_or_else(|| entry.pubkey.clone());
+                    let display = state
+                        .users_info
+                        .get_display_name_by_pubkey(&lookup_key)
+                        .await
+                        .ok()
+                        .flatten()
+                        .filter(|s| !s.trim().is_empty());
+                    let display = match display {
+                        Some(name) => name,
+                        None => state
+                            .users_info
+                            .get_username_by_pubkey(&lookup_key)
+                            .await
+                            .ok()
+                            .flatten()
+                            .filter(|s| !s.trim().is_empty())
+                            .unwrap_or_else(|| {
+                                format!("{}…", &lookup_key[..lookup_key.len().min(12)])
+                            }),
+                    };
+                    names.insert(entry.entry_submission.id, display);
+                }
+                fragment(
+                    crate::templates::fragments::leaderboard::streak_board(
+                        &view, &rounds, &names, now,
+                    ),
+                    Caching::Public,
+                )
+            }
+            Err(error) => {
+                error!("streak rounds for {competition_id}: {error}");
+                failed(ID, &url, WHAT)
+            }
+        };
+    }
     let board = match state.leaderboards.get(&competition, FIRST_READ_WAIT).await {
         Ok(board) => board,
         Err(error) => {

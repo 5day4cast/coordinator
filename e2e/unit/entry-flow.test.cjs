@@ -1378,3 +1378,13 @@ test("showdown entry requires starring a Captain pick and submits it in the entr
   assert.equal(entries()[0].body.captain.target, "KPWM");
   assert.equal(entries()[0].body.captain.metric, "temp_high");
 });
+
+test("streak entry submits with empty upfront picks and no captain required", async () => {
+  const { sandbox, elements, entries } = payingPlayer({ paid: PAID });
+  elements.entryForm.dataset.scoringRules = "streak";
+  elements.entryForm.dataset.maxValues = "0";
+  await sandbox.submitEntry();
+  assert.equal(entries().length, 1);
+  assert.deepEqual(JSON.parse(JSON.stringify(entries()[0].body.expected_observations)), []);
+  assert.equal(entries()[0].body.captain, undefined);
+});

@@ -22,6 +22,7 @@ use uuid::Uuid;
 /// The scenarios synth runs, by the names runs are started with.
 pub const SCENARIOS: &[&str] = &[
     "full_lifecycle",
+    scenarios::user_behavior::STREAK_LIFECYCLE,
     "escrow_refund",
     "abandoned_unpaid",
     "paid_abandonment",
@@ -29,6 +30,7 @@ pub const SCENARIOS: &[&str] = &[
     "late_submission",
     scenarios::queued::QUEUED_SPLIT,
     scenarios::queued::QUEUED_ONE_POOL,
+    scenarios::queued::QUEUED_STREAK,
     scenarios::queued::QUEUED_TOO_FEW,
     scenarios::queued::QUEUED_LEFTOVER_REFUND,
     scenarios::stress::STRESS_FULL_POOL,
@@ -594,6 +596,9 @@ impl Runner {
                     "full_lifecycle" => {
                         scenarios::run_full_lifecycle(&self.client, &self.db, &config).await
                     }
+                    scenarios::user_behavior::STREAK_LIFECYCLE => {
+                        scenarios::run_streak_lifecycle(&self.client, &self.db, &config).await
+                    }
                     "escrow_refund" => {
                         scenarios::run_escrow_refund(&self.client, &self.db, &config).await
                     }
@@ -614,6 +619,9 @@ impl Runner {
                     }
                     scenarios::queued::QUEUED_ONE_POOL => {
                         scenarios::run_queued_one_pool(&self.client, &self.db, &config).await
+                    }
+                    scenarios::queued::QUEUED_STREAK => {
+                        scenarios::run_queued_streak(&self.client, &self.db, &config).await
                     }
                     scenarios::queued::QUEUED_TOO_FEW => {
                         scenarios::run_queued_too_few(&self.client, &self.db, &config).await
@@ -1315,6 +1323,7 @@ mod tests {
             picks_per_entry: None,
             max_entries: None,
             places: None,
+            streak: None,
         };
         let base = ScenarioConfig::default();
         lane.validate(&base).unwrap();
@@ -1563,6 +1572,7 @@ mod tests {
             picks_per_entry: None,
             max_entries: None,
             places: None,
+            streak: None,
         };
         let base = ScenarioConfig::default();
         let (started, mut starts) = mpsc::unbounded_channel();
@@ -1599,6 +1609,7 @@ mod tests {
             picks_per_entry: None,
             max_entries: Some(20),
             places: Some(2),
+            streak: None,
         }
     }
 

@@ -1,4 +1,4 @@
-use crate::client::competitions::CreateCompetition;
+use crate::client::competitions::{CreateCompetition, StreakRoundLine, StreakRoundPickRequest};
 use crate::client::entries::{
     AddEntry, ApiRejection, CaptainPick, TicketRegistration, TicketStatus, ValueOption,
     WeatherChoices,
@@ -65,6 +65,8 @@ pub(super) async fn create_single(
         coordinator_fee_percentage: COORDINATOR_FEE_BASIS_POINTS / 100,
         total_competition_pool: config.entry_fee * seats,
         unlisted,
+        scoring_rules: config.streak.map(|_| "streak".to_owned()),
+        streak: config.streak,
     };
 
     let resp = client.create_competition(&competition).await?;
@@ -364,23 +366,37 @@ pub(super) async fn register_entry(
         ),
         None => (None, None, None, None),
     };
-    let expected_observations = generate_predictions(
-        &config.stations,
-        config.seed,
-        user_index,
-        config.window_shape(),
-        config.values_per_entry(),
-    );
-    let is_showdown = match consent.and_then(|c| c.is_showdown) {
-        Some(showdown) => showdown,
-        None => client
-            .get_competition(competition_id)
-            .await
-            .context("Failed to read competition scoring rules before submitting entry")?
-            .event_submission
-            .get("scoring_rules")
-            .and_then(serde_json::Value::as_str)
-            .is_some_and(|rules| rules == "showdown"),
+    let (is_showdown, is_streak) = match (
+        consent.and_then(|c| c.is_showdown),
+        consent.and_then(|c| c.is_streak),
+    ) {
+        (Some(showdown), Some(streak)) => (showdown, streak),
+        _ => {
+            if config.streak.is_some() {
+                (false, true)
+            } else {
+                let comp = client
+                    .get_competition(competition_id)
+                    .await
+                    .context("Failed to read competition scoring rules before submitting entry")?;
+                let rules = comp
+                    .event_submission
+                    .get("scoring_rules")
+                    .and_then(serde_json::Value::as_str);
+                (rules == Some("showdown"), rules == Some("streak"))
+            }
+        }
+    };
+    let expected_observations = if is_streak {
+        Vec::new()
+    } else {
+        generate_predictions(
+            &config.stations,
+            config.seed,
+            user_index,
+            config.window_shape(),
+            config.values_per_entry(),
+        )
     };
     let captain = if is_showdown {
         pick_captain(&expected_observations, config.seed, user_index)
@@ -706,6 +722,165 @@ fn pick_captain(
         .wrapping_mul(2654435761) as usize)
         % picks.len();
     Some(picks[idx].clone())
+}
+
+/// Deterministic `avoid_tail` Streak round pick (`not_under` or `not_over`) over the round's
+/// calibrated lines, varying across users and rounds so synthetic pools exercise diverse picks.
+pub(super) fn pick_streak_round(
+    lines: &[StreakRoundLine],
+    seed: Option<u64>,
+    user_index: usize,
+    round_number: u32,
+) -> Option<(String, String, &'static str)> {
+    if lines.is_empty() {
+        return None;
+    }
+    let hash = seed
+        .unwrap_or(0)
+        .wrapping_add((user_index as u64).wrapping_mul(2_654_435_761))
+        .wrapping_add(u64::from(round_number).wrapping_mul(40_503));
+    let line = &lines[(hash as usize) % lines.len()];
+    let prediction = if (hash >> 8) & 1 == 0 {
+        "not_under"
+    } else {
+        "not_over"
+    };
+    Some((line.target.clone(), line.metric.clone(), prediction))
+}
+
+/// Exercises the weekly Streak pick flow once a Streak competition (or pool) reaches
+/// `awaiting_attestation`: verifies the open round's lines, submits Round `round_number` picks
+/// for each synth entry in that competition, verifies authenticated `/streak/me` reveals the
+/// caller's pick while public `/streak` redacts open-round picks, and checks invalid station
+/// rejection.
+pub(super) async fn submit_streak_round_picks(
+    client: &CoordinatorClient,
+    users: &[SynthUser],
+    competition_id: &Uuid,
+    config: &ScenarioConfig,
+    traces: &[EntryTrace],
+    round_number: u32,
+) -> Result<usize> {
+    let public = client.get_streak_rounds(competition_id).await?;
+    let expected_rounds = config.streak.map_or(0, |s| s.total_rounds);
+    anyhow::ensure!(
+        expected_rounds == 0 || public.rounds.len() == expected_rounds as usize,
+        "streak competition {competition_id} returned {} rounds, expected {expected_rounds}",
+        public.rounds.len()
+    );
+    let round = public
+        .rounds
+        .iter()
+        .find(|r| r.round_number == round_number)
+        .with_context(|| format!("round {round_number} missing for streak {competition_id}"))?;
+    anyhow::ensure!(
+        round.status == "open",
+        "streak round {round_number} status is {:?}, expected \"open\"",
+        round.status
+    );
+    anyhow::ensure!(
+        !round.lines.is_empty(),
+        "streak round {round_number} has no calibrated lines"
+    );
+    anyhow::ensure!(
+        round.picks.is_empty(),
+        "public /streak leaked {} open-round picks before lock",
+        round.picks.len()
+    );
+
+    let mut submitted = 0usize;
+    let mut first_checker: Option<(&SynthUser, Uuid, String, String, &'static str)> = None;
+    for (idx, trace) in traces.iter().filter(|t| t.entry_submitted).enumerate() {
+        let Some(entry_id) = trace.entry_id else {
+            continue;
+        };
+        let Some(user) = users.iter().find(|u| u.name == trace.user) else {
+            continue;
+        };
+        let (target, metric, prediction) =
+            pick_streak_round(&round.lines, config.seed, idx, round_number)
+                .context("round lines became empty")?;
+        let resp = client
+            .submit_streak_pick(
+                &user.nostr_keys,
+                competition_id,
+                round_number,
+                &StreakRoundPickRequest {
+                    entry_id,
+                    target: target.clone(),
+                    metric: metric.clone(),
+                    prediction: prediction.to_owned(),
+                },
+            )
+            .await
+            .with_context(|| format!("{} failed to submit round {round_number} pick", user.name))?;
+        anyhow::ensure!(
+            resp.entry_id == entry_id
+                && resp.round_number == round_number
+                && resp.target == target
+                && resp.metric == metric
+                && resp.prediction == prediction,
+            "submitted streak pick response did not match request"
+        );
+        if first_checker.is_none() {
+            first_checker = Some((user, entry_id, target, metric, prediction));
+        }
+        submitted += 1;
+    }
+    anyhow::ensure!(submitted > 0, "no synth entries submitted a streak pick");
+
+    // Verify authenticated `/streak/me` shows the player's own open-round pick while public
+    // `/streak` keeps open-round picks hidden, and invalid station picks are rejected.
+    if let Some((user, entry_id, target, metric, prediction)) = first_checker {
+        let mine = client
+            .get_my_streak_rounds(&user.nostr_keys, competition_id)
+            .await?;
+        anyhow::ensure!(
+            mine.my_entry_ids.contains(&entry_id),
+            "/streak/me omitted caller's entry {entry_id}"
+        );
+        let my_round = mine
+            .rounds
+            .rounds
+            .iter()
+            .find(|r| r.round_number == round_number)
+            .context("/streak/me omitted active round")?;
+        anyhow::ensure!(
+            my_round.picks.iter().any(|p| p.entry_id == entry_id
+                && p.target == target
+                && p.metric == metric
+                && p.prediction == prediction),
+            "/streak/me omitted caller's open-round pick"
+        );
+        let public_after = client.get_streak_rounds(competition_id).await?;
+        let public_round = public_after
+            .rounds
+            .iter()
+            .find(|r| r.round_number == round_number)
+            .context("public /streak omitted active round")?;
+        anyhow::ensure!(
+            public_round.picks.is_empty(),
+            "public /streak leaked open-round picks after submission"
+        );
+        let rejected = client
+            .submit_streak_pick(
+                &user.nostr_keys,
+                competition_id,
+                round_number,
+                &StreakRoundPickRequest {
+                    entry_id,
+                    target: "XXXX".into(),
+                    metric: "temp_high".into(),
+                    prediction: "not_under".into(),
+                },
+            )
+            .await;
+        anyhow::ensure!(
+            rejected.is_err(),
+            "streak pick with unknown station XXXX was unexpectedly accepted"
+        );
+    }
+    Ok(submitted)
 }
 
 #[cfg(test)]

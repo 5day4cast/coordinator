@@ -184,6 +184,7 @@ mod tests {
             scoring_fields: None,
             max_entries_per_player: 1,
             contract_options: None,
+            streak: None,
         })
     }
 

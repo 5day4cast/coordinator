@@ -439,6 +439,7 @@ proptest! {
             stake_sats,
             relative_locktime_block_delta: 72,
             max_fee_rate: FeeRate::from_sat_per_vb_u32(10),
+            streak: None,
         };
         prop_assert!(terms.validate().is_ok());
 

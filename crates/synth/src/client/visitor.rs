@@ -42,6 +42,8 @@ pub enum EntryForm {
     /// The page says the competition is full: every seat is paid for or held for an unpaid
     /// invoice. Nobody can enter it, as nobody should.
     Full,
+    /// A Streak competition takes no upfront picks at entry; picks are submitted round-by-round.
+    Streak,
 }
 
 /// Whether a visitor can make every pick on a competition's entry form.
@@ -64,7 +66,9 @@ impl EntryForm {
         let before = parts.next().unwrap_or_default();
         let lines: Vec<&str> = parts.collect();
         if lines.is_empty() {
-            return if before.contains("This competition is full") {
+            return if before.contains("data-streak-entry=\"true\"") {
+                EntryForm::Streak
+            } else if before.contains("This competition is full") {
                 EntryForm::Full
             } else if before.contains("Entries have closed") {
                 EntryForm::Closed
@@ -142,7 +146,7 @@ impl EntryForm {
             }
             EntryForm::Closed => FormCheck::blocked("the entry form says entries have closed"),
             // It filled after the list said it had room: no problem for a visitor.
-            EntryForm::Full => FormCheck::default(),
+            EntryForm::Full | EntryForm::Streak => FormCheck::default(),
         }
     }
 
@@ -348,6 +352,13 @@ mod tests {
         assert_eq!(EntryForm::read(full), EntryForm::Full);
         assert!(!EntryForm::read(full).may_recover());
         assert_eq!(EntryForm::read(full).check(&[]).blocked, None);
+        let streak = "<div id=\"entryForecasts\" data-streak-entry=\"true\"><p>No upfront picks required</p></div>";
+        assert_eq!(EntryForm::read(streak), EntryForm::Streak);
+        assert!(!EntryForm::read(streak).may_recover());
+        assert_eq!(
+            EntryForm::read(streak).check(&stations(&["KDEN"])).blocked,
+            None
+        );
         assert!(matches!(EntryForm::read(""), EntryForm::Unavailable(_)));
     }
 

@@ -161,6 +161,7 @@ fn queued_terms() -> QueuedTerms {
         stake_sats: 20_000,
         relative_locktime_block_delta: 72,
         max_fee_rate: FeeRate::from_sat_per_vb_u32(2),
+        streak: None,
     }
 }
 

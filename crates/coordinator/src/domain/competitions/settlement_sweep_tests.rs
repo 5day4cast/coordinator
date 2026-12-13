@@ -525,6 +525,7 @@ impl UnpaidWinners {
             scoring_fields: None,
             max_entries_per_player: 1,
             contract_options: None,
+            streak: None,
         });
         coordinator
             .competition_store
@@ -1180,6 +1181,7 @@ fn attested(contract: &SignedContract) -> Competition {
         scoring_fields: None,
         max_entries_per_player: 1,
         contract_options: None,
+        streak: None,
     });
     competition.event_announcement = Some(contract.params().event.clone());
     competition.attestation = Some(Scalar::from_slice(&[10; 32]).unwrap().into());
@@ -1953,6 +1955,7 @@ fn an_entry_is_owed_what_the_settled_outcome_pays() {
         scoring_fields: None,
         max_entries_per_player: 1,
         contract_options: None,
+        streak: None,
     });
     competition.contract_parameters = Some(ContractParameters {
         market_maker: MarketMaker {

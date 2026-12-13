@@ -19,7 +19,9 @@ use crate::{
         MAX_QUEUED_NAME_BYTES, MAX_QUEUED_SCORING_FIELDS, MAX_QUEUED_TARGETS,
         MAX_TWO_PLACE_PLAYERS,
     },
-    oracle_statement::{ObservationTerms, Outcomes, SignedStatement, Terms},
+    oracle_statement::{
+        ObservationTerms, Outcomes, ScoringRules, SignedStatement, StreakTerms, Terms,
+    },
     payout::{ContractAuthorization, MAX_CONTRACT_BYTES},
     pools::{self, PoolRules},
     SessionId,
@@ -100,6 +102,11 @@ pub struct QueuedTerms {
     pub stake_sats: u64,
     pub relative_locktime_block_delta: u16,
     pub max_fee_rate: FeeRate,
+    /// For Streak / Survivor queued competitions, the multi-round season schedule and rules.
+    /// Absent (and omitted from the digest) for single-window competitions so existing terms
+    /// keep their exact digest.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub streak: Option<Box<StreakTerms>>,
 }
 
 impl QueuedTerms {
@@ -146,7 +153,38 @@ impl QueuedTerms {
             .checked_mul(self.pool_rules.max_players() as u64)
             .filter(|total| Amount::from_sat(*total) <= Amount::MAX_MONEY)
             .ok_or_else(|| terms_error("a full pool's funding value overflows"))?;
-        check_observation_size(&self.observation)
+        check_observation_size(&self.observation)?;
+        match (&self.streak, self.observation.scoring_rules) {
+            (Some(streak), ScoringRules::Streak) => {
+                if streak.start_observation_date != self.observation.start_observation_date
+                    || streak.end_observation_date != self.observation.end_observation_date
+                    || streak.source != self.observation.source
+                    || streak.targets != self.observation.targets
+                    || streak.scoring_fields != self.observation.scoring_fields
+                {
+                    return Err(terms_error(
+                        "streak terms disagree with observation summary",
+                    ));
+                }
+                if streak.total_rounds < 2
+                    || streak.round_interval_secs == 0
+                    || streak.observation_window_secs == 0
+                    || streak.observation_window_secs > streak.round_interval_secs
+                {
+                    return Err(terms_error("invalid streak schedule parameters"));
+                }
+            }
+            (Some(_), _) => {
+                return Err(terms_error(
+                    "streak terms are only valid with streak scoring rules",
+                ));
+            }
+            (None, ScoringRules::Streak) => {
+                return Err(terms_error("streak scoring rules require streak terms"));
+            }
+            (None, _) => {}
+        }
+        Ok(())
     }
 
     /// The places a pool of `players` pays under these terms.
@@ -475,9 +513,18 @@ pub fn pool_authorization(
     if core.signing_date != terms.signing_date || core.expiry != terms.expiry {
         return Err(statement_error("signing date or expiry"));
     }
-    let Terms::Observation(observation) = &core.terms;
-    if !observation.same_as(&terms.observation) {
-        return Err(statement_error("observation terms or lines"));
+    match (&core.terms, &terms.streak) {
+        (Terms::Observation(observation), None) => {
+            if !observation.same_as(&terms.observation) {
+                return Err(statement_error("observation terms or lines"));
+            }
+        }
+        (Terms::Streak(streak), Some(expected)) => {
+            if !streak.same_as(expected) {
+                return Err(statement_error("streak terms"));
+            }
+        }
+        _ => return Err(statement_error("statement terms kind mismatch")),
     }
     let Outcomes::Ranking(ranking) = &core.outcomes;
     let mut sorted = members.to_vec();

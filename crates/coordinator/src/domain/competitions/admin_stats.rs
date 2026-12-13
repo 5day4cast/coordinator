@@ -385,6 +385,7 @@ fn actual_side(
 fn rules_label(rules: ScoringRules) -> &'static str {
     match rules {
         ScoringRules::Showdown => "Showdown",
+        ScoringRules::Streak => "Streak",
         ScoringRules::Lines => "Lines",
         ScoringRules::Fixed => "Fixed",
     }
@@ -398,7 +399,7 @@ fn rule_for(
 ) -> Option<Rule> {
     match rules {
         ScoringRules::Fixed => Some(Rule::Fixed),
-        ScoringRules::Lines | ScoringRules::Showdown => snap
+        ScoringRules::Lines | ScoringRules::Showdown | ScoringRules::Streak => snap
             .lines
             .iter()
             .find(|l| l.target == station && l.metric == metric.id())
@@ -498,7 +499,9 @@ pub fn build_stats_report(
                 record_actual_outcome(&mut overall, &actual);
                 match rules {
                     ScoringRules::Showdown => record_actual_outcome(&mut showdown_counts, &actual),
-                    ScoringRules::Lines => record_actual_outcome(&mut lines_counts, &actual),
+                    ScoringRules::Lines | ScoringRules::Streak => {
+                        record_actual_outcome(&mut lines_counts, &actual)
+                    }
                     ScoringRules::Fixed => record_actual_outcome(&mut fixed_counts, &actual),
                 }
                 if let Some(mc) = metric_counts.get_mut(&metric) {
@@ -567,7 +570,7 @@ pub fn build_stats_report(
                     ScoringRules::Showdown => {
                         record_side_pick(&mut showdown_counts, pick, actual.as_ref())
                     }
-                    ScoringRules::Lines => {
+                    ScoringRules::Lines | ScoringRules::Streak => {
                         record_side_pick(&mut lines_counts, pick, actual.as_ref())
                     }
                     ScoringRules::Fixed => {
@@ -990,6 +993,7 @@ mod tests {
             scoring_fields: None,
             max_entries_per_player: 1,
             contract_options: None,
+            streak: None,
         });
         c.attestation = Some(dlctix::secp::Scalar::one().into());
         c

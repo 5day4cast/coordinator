@@ -13,7 +13,11 @@ use dlctix::{
 use itertools::Itertools;
 use uuid::Uuid;
 
-use super::oracle::{AddEventEntries, Error, Event, Oracle, OracleEventTerms, OracleLine};
+use super::oracle::{
+    AddEventEntries, Error, Event, EventRoundsResponse, Oracle, OracleEventTerms, OracleLine,
+    StreakPickOutcome, StreakRoundPick, StreakRoundStatus, StreakRoundView, StreakStanding,
+    SubmitStreakPick,
+};
 use crate::domain::CreateEvent;
 
 #[derive(Debug, Clone)]
@@ -48,6 +52,8 @@ struct MockEvent {
     attestation: Option<MaybeScalar>,
     /// For a `lines` event, the lines frozen when it was created.
     lines: Vec<OracleLine>,
+    /// Submitted Streak picks keyed by `(round_number, entry_id)`.
+    streak_picks: HashMap<(u32, Uuid), StreakRoundPick>,
 }
 
 /// The metrics the mock scores, as NOAA's oracle does.
@@ -200,7 +206,11 @@ impl MockOracle {
                 number_of_places_win: event.config.number_of_places_win as u32,
                 entry_ids,
             }),
-            terms: Terms::Observation(terms.observation()?),
+            terms: if let Some(streak) = terms.streak_terms() {
+                Terms::Streak(streak)
+            } else {
+                Terms::Observation(terms.observation()?)
+            },
         };
         let digest = statement
             .digest()
@@ -237,6 +247,7 @@ impl MockOracle {
                 .map(|field| field.to_string())
                 .collect(),
             scoring_rules: Some(config.scoring_rules()),
+            streak: config.streak,
             lines: event.lines.clone(),
             statement: None,
         };
@@ -258,6 +269,7 @@ impl MockOracle {
             entries: vec![],
             attestation: None,
             lines,
+            streak_picks: HashMap::new(),
         };
         self.events.write().unwrap().insert(id, event);
         Ok(Event {
@@ -390,6 +402,126 @@ impl Oracle for MockOracle {
         event.entries.push(event_entries);
         Ok(())
     }
+
+    async fn get_event_rounds(&self, event_id: &Uuid) -> Result<EventRoundsResponse, Error> {
+        let events = self.events.read().unwrap();
+        let event = events
+            .get(event_id)
+            .ok_or_else(|| Error::NotFound(format!("Event {} not found", event_id)))?;
+        let streak = event
+            .config
+            .streak
+            .ok_or_else(|| Error::BadRequest("event is not a streak event".into()))?;
+        let now = time::OffsetDateTime::now_utc();
+        let interval = time::Duration::seconds(streak.round_interval_secs as i64);
+        let obs_len = time::Duration::seconds(streak.observation_window_secs as i64);
+        let entry_ids: Vec<Uuid> = event
+            .entries
+            .iter()
+            .flat_map(|s| s.entries.iter().map(|e| e.id))
+            .collect();
+        let standings = entry_ids
+            .into_iter()
+            .map(|entry_id| StreakStanding {
+                entry_id,
+                alive: true,
+                strikes: 0,
+                current_streak: 0,
+                current_margin: 0,
+                best_streak: 0,
+                best_margin: 0,
+                eliminated_round: None,
+                elimination_reason: None,
+            })
+            .collect();
+        let rounds: Vec<StreakRoundView> = (1..=streak.total_rounds)
+            .map(|r| {
+                let open_at = event.config.start_observation_date + interval * (r - 1);
+                let end_observation_date = event.config.start_observation_date + interval * r;
+                let start_observation_date = end_observation_date - obs_len;
+                let status = if now < open_at {
+                    StreakRoundStatus::Upcoming
+                } else if now < start_observation_date {
+                    StreakRoundStatus::Open
+                } else {
+                    StreakRoundStatus::Locked
+                };
+                let mut picks: Vec<StreakRoundPick> = event
+                    .streak_picks
+                    .iter()
+                    .filter(|((rn, _), _)| *rn == r)
+                    .map(|(_, p)| p.clone())
+                    .collect();
+                picks.sort_by_key(|p| p.entry_id);
+                StreakRoundView {
+                    round_number: r,
+                    status,
+                    open_at,
+                    start_observation_date,
+                    end_observation_date,
+                    settled_at: None,
+                    lines: if r == 1 || now >= open_at {
+                        event.lines.clone()
+                    } else {
+                        vec![]
+                    },
+                    readings: vec![],
+                    picks,
+                }
+            })
+            .collect();
+        let current_round = if event.attestation.is_some() {
+            None
+        } else {
+            rounds
+                .iter()
+                .find(|r| r.settled_at.is_none())
+                .map(|r| r.round_number)
+        };
+        Ok(EventRoundsResponse {
+            event_id: *event_id,
+            streak,
+            current_round,
+            standings,
+            rounds,
+        })
+    }
+
+    async fn submit_streak_pick(
+        &self,
+        event_id: &Uuid,
+        round_number: u32,
+        pick: SubmitStreakPick,
+    ) -> Result<StreakRoundPick, Error> {
+        let mut events = self.events.write().unwrap();
+        let event = events
+            .get_mut(event_id)
+            .ok_or_else(|| Error::NotFound(format!("Event {} not found", event_id)))?;
+        let streak = event
+            .config
+            .streak
+            .ok_or_else(|| Error::BadRequest("event is not a streak event".into()))?;
+        if round_number == 0 || round_number > streak.total_rounds {
+            return Err(Error::BadRequest(format!("invalid round {round_number}")));
+        }
+        if !event.config.locations.contains(&pick.target) {
+            return Err(Error::BadRequest(format!("unknown target {}", pick.target)));
+        }
+        let saved = StreakRoundPick {
+            round_number,
+            entry_id: pick.entry_id,
+            target: pick.target,
+            metric: pick.metric,
+            prediction: pick.prediction,
+            submitted_at: time::OffsetDateTime::now_utc(),
+            outcome: StreakPickOutcome::Pending,
+            margin_tenths: 0,
+        };
+        event
+            .streak_picks
+            .insert((round_number, pick.entry_id), saved.clone());
+        Ok(saved)
+    }
 }
 
 #[cfg(test)]
@@ -416,6 +548,7 @@ mod tests {
             scoring_fields: None,
             max_entries_per_player: 1,
             contract_options: None,
+            streak: None,
         }
     }
 

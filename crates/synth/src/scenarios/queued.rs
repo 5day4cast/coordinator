@@ -51,6 +51,7 @@ use coordinator_core::keymeld::{
 
 pub const QUEUED_SPLIT: &str = "queued_split";
 pub const QUEUED_ONE_POOL: &str = "queued_one_pool";
+pub const QUEUED_STREAK: &str = "queued_streak";
 pub const QUEUED_TOO_FEW: &str = "queued_too_few";
 pub const QUEUED_LEFTOVER_REFUND: &str = "queued_leftover_refund";
 
@@ -67,6 +68,7 @@ pub fn is_queued(scenario: &str) -> bool {
     [
         QUEUED_SPLIT,
         QUEUED_ONE_POOL,
+        QUEUED_STREAK,
         QUEUED_TOO_FEW,
         QUEUED_LEFTOVER_REFUND,
     ]
@@ -112,10 +114,10 @@ impl QueueShape {
             return Ok(None);
         }
         let max = Self::max_pool(scenario, config);
-        let one_pool = scenario == QUEUED_ONE_POOL;
+        let one_pool = matches!(scenario, QUEUED_ONE_POOL | QUEUED_STREAK);
         let (min, default_players, abandoned) = match scenario {
             QUEUED_SPLIT => (2, 27, 0),
-            QUEUED_ONE_POOL => (DEFAULT_MIN_PLAYERS, DEFAULT_SEATS.min(max), 0),
+            QUEUED_ONE_POOL | QUEUED_STREAK => (DEFAULT_MIN_PLAYERS, DEFAULT_SEATS.min(max), 0),
             QUEUED_TOO_FEW => (3, 2, 0),
             _ => (2, 3, 1),
         };
@@ -152,7 +154,7 @@ impl QueueShape {
                 players > max,
                 "{scenario} needs more players than a pool holds ({max})"
             ),
-            QUEUED_ONE_POOL => ensure!(
+            QUEUED_ONE_POOL | QUEUED_STREAK => ensure!(
                 (min..=max).contains(&players) && max_entries.is_none_or(|cap| cap as usize <= max),
                 "{scenario} needs {min} to {max} players, and an entry cap of at most {max}, for \
                  one pool"
@@ -174,7 +176,7 @@ impl QueueShape {
     pub fn max_pool(scenario: &str, config: &ScenarioConfig) -> usize {
         config
             .max_pool_players
-            .unwrap_or(if scenario == QUEUED_ONE_POOL {
+            .unwrap_or(if matches!(scenario, QUEUED_ONE_POOL | QUEUED_STREAK) {
                 DEFAULT_SEATS
             } else {
                 MAX_POOL_PLAYERS
@@ -222,6 +224,8 @@ pub(super) async fn create_queue(
         max_pool_size: shape.rules.max_players(),
         max_entries: shape.max_entries,
         number_of_places_win: shape.places as usize,
+        scoring_rules: config.streak.map(|_| "streak".to_owned()),
+        streak: config.streak,
     };
     let created = client.create_queued_competition(&queue).await?;
     ensure!(
@@ -351,7 +355,40 @@ pub(super) async fn after_entries(
         "placed": placed.len(),
     }));
     steps.push(step);
-    follow_pools(client, users, config, traces, &pools, &placed, steps).await?;
+    let active_pools = follow_pools(client, users, config, traces, &pools, &placed, steps).await?;
+    if config.streak.is_some() && !active_pools.is_empty() {
+        let (mut step, total_picks) = run_step("submit_streak_round_1_picks", || async {
+            let mut total = 0usize;
+            for pool in &active_pools {
+                let pool_traces: Vec<EntryTrace> = traces
+                    .iter()
+                    .filter(|t| {
+                        t.entry_submitted
+                            && t.ticket_id
+                                .is_some_and(|id| placed.get(&id) == Some(&pool.competition_id))
+                    })
+                    .cloned()
+                    .collect();
+                total += super::full_lifecycle::submit_streak_round_picks(
+                    client,
+                    users,
+                    &pool.competition_id,
+                    config,
+                    &pool_traces,
+                    1,
+                )
+                .await?;
+            }
+            Ok(total)
+        })
+        .await?;
+        step.details = Some(serde_json::json!({
+            "round": 1,
+            "pools": active_pools.len(),
+            "picks_submitted": total_picks,
+        }));
+        steps.push(step);
+    }
 
     // A paid ticket without an entry stays on the queue, which refunds it.
     let leftover: Vec<EntryTrace> = traces
@@ -384,7 +421,7 @@ async fn follow_pools(
     pools: &[PoolSummary],
     placed: &BTreeMap<Uuid, Uuid>,
     steps: &mut Steps,
-) -> std::result::Result<(), Box<StepResult>> {
+) -> std::result::Result<Vec<PoolSummary>, Box<StepResult>> {
     let mut active = pools.to_vec();
     for state in POOL_STATES {
         while !active.is_empty() {
@@ -445,7 +482,7 @@ async fn follow_pools(
             }
         }
     }
-    Ok(())
+    Ok(active)
 }
 
 fn ensure_step(

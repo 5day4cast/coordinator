@@ -1,8 +1,79 @@
+use super::auth::create_auth_header;
 use super::CoordinatorClient;
 use anyhow::{Context, Result};
+use nostr::Keys;
 use serde::{Deserialize, Serialize};
 use time::OffsetDateTime;
 use uuid::Uuid;
+
+/// Multi-round schedule and elimination settings for Streak / Survivor competitions.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct StreakConfig {
+    pub total_rounds: u32,
+    pub round_interval_secs: u64,
+    pub observation_window_secs: u64,
+    #[serde(default = "default_streak_strikes")]
+    pub strikes_allowed: u32,
+    #[serde(default = "default_streak_pick_mode")]
+    pub pick_mode: StreakPickMode,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StreakPickMode {
+    #[default]
+    AvoidTail,
+}
+
+fn default_streak_strikes() -> u32 {
+    1
+}
+
+fn default_streak_pick_mode() -> StreakPickMode {
+    StreakPickMode::AvoidTail
+}
+
+impl Default for StreakConfig {
+    fn default() -> Self {
+        Self {
+            // Compact multi-round season for synthetic traffic: 3 rounds, 48h per round
+            // (24h pick window + 24h observation window), 1-strike survivor.
+            total_rounds: 3,
+            round_interval_secs: 2 * 86_400,
+            observation_window_secs: 86_400,
+            strikes_allowed: 1,
+            pick_mode: StreakPickMode::AvoidTail,
+        }
+    }
+}
+
+impl StreakConfig {
+    pub fn validate(&self) -> Result<()> {
+        anyhow::ensure!(
+            (2..=52).contains(&self.total_rounds),
+            "streak.total_rounds must be between 2 and 52"
+        );
+        anyhow::ensure!(
+            (43_200..=1_209_600).contains(&self.round_interval_secs),
+            "streak.round_interval_secs must be between 12 hours and 14 days"
+        );
+        anyhow::ensure!(
+            self.observation_window_secs > 0
+                && self.observation_window_secs <= self.round_interval_secs,
+            "streak.observation_window_secs must be positive and no longer than round_interval_secs"
+        );
+        anyhow::ensure!(
+            self.strikes_allowed <= 3,
+            "streak.strikes_allowed must be at most 3"
+        );
+        Ok(())
+    }
+
+    pub fn season_duration_secs(&self) -> i64 {
+        i64::from(self.total_rounds) * (self.round_interval_secs as i64)
+    }
+}
 
 /// The network fee a ticket issued now would carry, as the coordinator quotes it.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Deserialize)]
@@ -61,6 +132,10 @@ pub struct CreateCompetition {
     /// Keep the competition's oracle event off the oracle's public list. Set for the test
     /// competitions synth makes.
     pub unlisted: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub scoring_rules: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub streak: Option<StreakConfig>,
 }
 
 /// Request body for a queued competition: entries without a seat count, split into pools of
@@ -89,6 +164,10 @@ pub struct CreateQueuedCompetition {
     pub max_entries: Option<u32>,
     /// The places a pool of ten or more pays: 1, or 2 in pools of at most 20.
     pub number_of_places_win: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub scoring_rules: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub streak: Option<StreakConfig>,
 }
 
 /// What a `competitions` row is: a single competition, a queue, or one of a queue's pools.
@@ -358,6 +437,13 @@ impl CompetitionResponse {
                     .collect()
             })
             .unwrap_or_default()
+    }
+
+    pub fn is_streak(&self) -> bool {
+        self.event_submission
+            .get("scoring_rules")
+            .and_then(serde_json::Value::as_str)
+            .is_some_and(|rules| rules == "streak")
     }
 
     /// When its entries close: when its observations start.
@@ -671,4 +757,153 @@ impl CoordinatorClient {
             .await
             .context("Failed to parse competition response")
     }
+
+    /// Public Streak rounds and standings for a competition (open-round picks are redacted).
+    pub async fn get_streak_rounds(&self, id: &Uuid) -> Result<StreakRoundsResponse> {
+        let url = format!("{}/api/v1/competitions/{}/streak", self.base_url(), id);
+        let resp = super::retry_transport(3, || async {
+            anyhow::Ok(self.http().get(&url).send().await?)
+        })
+        .await
+        .context("Failed to fetch streak rounds")?;
+
+        if !resp.status().is_success() {
+            let status = resp.status();
+            let body = resp.text().await.unwrap_or_default();
+            anyhow::bail!("Get streak rounds failed ({}): {}", status, body);
+        }
+
+        resp.json()
+            .await
+            .context("Failed to parse streak rounds response")
+    }
+
+    /// Authenticated Streak rounds view including the caller's own open-round picks.
+    pub async fn get_my_streak_rounds(&self, keys: &Keys, id: &Uuid) -> Result<StreakMyView> {
+        let url = format!("{}/api/v1/competitions/{}/streak/me", self.base_url(), id);
+        let resp = super::retry_transport(3, || async {
+            let auth = create_auth_header(keys, "GET", &url, None).await?;
+            anyhow::Ok(
+                self.http()
+                    .get(&url)
+                    .header("Authorization", auth)
+                    .send()
+                    .await?,
+            )
+        })
+        .await
+        .context("Failed to fetch authenticated streak rounds")?;
+
+        if !resp.status().is_success() {
+            let status = resp.status();
+            let body = resp.text().await.unwrap_or_default();
+            anyhow::bail!("Get my streak rounds failed ({}): {}", status, body);
+        }
+
+        resp.json()
+            .await
+            .context("Failed to parse authenticated streak rounds response")
+    }
+
+    /// Submit or update a player's weekly Streak pick for an open round.
+    pub async fn submit_streak_pick(
+        &self,
+        keys: &Keys,
+        competition_id: &Uuid,
+        round_number: u32,
+        req: &StreakRoundPickRequest,
+    ) -> Result<StreakRoundPick> {
+        let url = format!(
+            "{}/api/v1/competitions/{}/streak/rounds/{}/pick",
+            self.base_url(),
+            competition_id,
+            round_number
+        );
+        let body = serde_json::to_vec(req)?;
+        let auth = create_auth_header(keys, "POST", &url, Some(&body)).await?;
+        let resp = self
+            .http()
+            .post(&url)
+            .header("Authorization", auth)
+            .header("Content-Type", "application/json")
+            .body(body)
+            .send()
+            .await
+            .context("Failed to submit streak round pick")?;
+
+        if !resp.status().is_success() {
+            let status = resp.status();
+            let text = resp.text().await.unwrap_or_default();
+            anyhow::bail!("Submit streak pick failed ({}): {}", status, text);
+        }
+
+        resp.json()
+            .await
+            .context("Failed to parse streak round pick response")
+    }
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct StreakRoundPickRequest {
+    pub entry_id: Uuid,
+    pub target: String,
+    pub metric: String,
+    pub prediction: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct StreakRoundLine {
+    pub target: String,
+    pub metric: String,
+    pub lower: f64,
+    pub upper: f64,
+    pub window_hours: i64,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct StreakRoundPick {
+    pub entry_id: Uuid,
+    pub round_number: u32,
+    pub target: String,
+    pub metric: String,
+    pub prediction: String,
+    pub outcome: String,
+    pub margin_tenths: u64,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct StreakRoundView {
+    pub round_number: u32,
+    pub status: String,
+    #[serde(default)]
+    pub lines: Vec<StreakRoundLine>,
+    #[serde(default)]
+    pub picks: Vec<StreakRoundPick>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct StreakStanding {
+    pub entry_id: Uuid,
+    pub alive: bool,
+    pub strikes: u32,
+    pub current_streak: u32,
+    pub best_streak: u32,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct StreakRoundsResponse {
+    pub event_id: Uuid,
+    pub streak: StreakConfig,
+    #[serde(default)]
+    pub rounds: Vec<StreakRoundView>,
+    #[serde(default)]
+    pub standings: Vec<StreakStanding>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct StreakMyView {
+    #[serde(flatten)]
+    pub rounds: StreakRoundsResponse,
+    #[serde(default)]
+    pub my_entry_ids: Vec<Uuid>,
 }

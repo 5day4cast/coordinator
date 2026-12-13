@@ -32,7 +32,7 @@ use uuid::Uuid;
 use super::{ContractOptions, CoordinatorFee, CreateEvent};
 use crate::infra::{
     bitcoin::BlockSummary,
-    oracle::{OracleEventTerms, ScoringRules},
+    oracle::{OracleEventTerms, ScoringRules, StreakConfig},
 };
 
 /// Players a pool needs unless the admin asks for more.
@@ -191,9 +191,12 @@ pub struct CreateQueuedCompetition {
     /// 20. One if unset.
     #[serde(default = "one_place")]
     pub number_of_places_win: usize,
-    /// Scoring rules for every pool (`showdown` by default; `lines` also supported).
+    /// Scoring rules for every pool (`showdown` by default; `lines` and `streak` also supported).
     #[serde(default)]
     pub scoring_rules: Option<ScoringRules>,
+    /// Multi-round schedule and elimination settings when `scoring_rules` is `streak`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub streak: Option<StreakConfig>,
 }
 
 fn one_entry_per_player() -> u32 {
@@ -247,7 +250,9 @@ impl CreateQueuedCompetition {
     pub fn reference_event(&self) -> Result<CreateEvent, String> {
         let scoring_rules = self.scoring_rules.unwrap_or(ScoringRules::Showdown);
         if !scoring_rules.uses_lines() {
-            return Err("queued competitions require showdown or lines scoring rules".into());
+            return Err(
+                "queued competitions require showdown, streak, or lines scoring rules".into(),
+            );
         }
         let entries = self.max_pool_size;
         let total_competition_pool = self
@@ -260,7 +265,11 @@ impl CreateQueuedCompetition {
             start_observation_date: self.start_observation_date,
             end_observation_date: self.end_observation_date,
             locations: self.locations.clone(),
-            number_of_values_per_entry: self.number_of_values_per_entry,
+            number_of_values_per_entry: if scoring_rules.is_streak() {
+                1
+            } else {
+                self.number_of_values_per_entry
+            },
             number_of_places_win: self.number_of_places_win,
             total_allowed_entries: entries,
             entry_fee: self.entry_fee,
@@ -275,6 +284,7 @@ impl CreateQueuedCompetition {
             // Pools copy it, so every pool's contract is built with the options new competitions
             // use.
             contract_options: Some(ContractOptions::NEW),
+            streak: self.streak,
         };
         // Pools copy the reference event, so every pool scores the metrics its window holds.
         event.fix_window_metrics()?;
@@ -348,9 +358,12 @@ pub fn build_terms(
     }
     let observation: ObservationTerms =
         reference.observation().map_err(|error| error.to_string())?;
-    if !observation.scoring_rules.uses_lines() || observation.lines.is_empty() {
+    if !observation.scoring_rules.uses_lines()
+        || (!observation.scoring_rules.is_streak() && observation.lines.is_empty())
+    {
         return Err("the oracle did not freeze lines for the reference event".into());
     }
+    let streak = reference.streak_terms().map(Box::new);
     let expiry = reference
         .event
         .event_announcement
@@ -372,6 +385,7 @@ pub fn build_terms(
         stake_sats: inputs.stake_sats,
         relative_locktime_block_delta: inputs.relative_locktime_block_delta,
         max_fee_rate: inputs.max_fee_rate,
+        streak,
     };
     terms.validate().map_err(|error| error.to_string())?;
     Ok(terms)

@@ -1384,6 +1384,18 @@ pub fn app(app_state: Arc<AppState>, api: &APISettings) -> Result<Router, anyhow
             get(crate::api::routes::get_payout_terms),
         )
         .route(
+            "/api/v1/competitions/{competition_id}/streak",
+            get(crate::api::routes::get_competition_streak),
+        )
+        .route(
+            "/api/v1/competitions/{competition_id}/streak/me",
+            get(crate::api::routes::get_competition_streak_me),
+        )
+        .route(
+            "/api/v1/competitions/{competition_id}/streak/rounds/{round_number}/pick",
+            post(crate::api::routes::submit_streak_pick),
+        )
+        .route(
             "/api/v1/competitions/{competition_id}/ticket",
             post(request_competition_ticket),
         )
@@ -3530,6 +3542,7 @@ mod startup_tests {
             scoring_fields: None,
             max_entries_per_player: 1,
             contract_options: None,
+            streak: None,
         };
         let id = client.create(&event).await.unwrap();
         assert_eq!(id, event.id);

@@ -212,7 +212,9 @@ pub fn scored_points(
         crate::infra::oracle::ScoringRules::Showdown => {
             showdown_points(pick, rule, forecast, observed, captain)
         }
-        crate::infra::oracle::ScoringRules::Fixed | crate::infra::oracle::ScoringRules::Lines => {
+        crate::infra::oracle::ScoringRules::Fixed
+        | crate::infra::oracle::ScoringRules::Lines
+        | crate::infra::oracle::ScoringRules::Streak => {
             points(pick, metric, rule, forecast, observed)
         }
     }
@@ -234,9 +236,9 @@ pub fn best_points_for(
                 max
             }
         }
-        crate::infra::oracle::ScoringRules::Fixed | crate::infra::oracle::ScoringRules::Lines => {
-            best_points(pick, rule)
-        }
+        crate::infra::oracle::ScoringRules::Fixed
+        | crate::infra::oracle::ScoringRules::Lines
+        | crate::infra::oracle::ScoringRules::Streak => best_points(pick, rule),
     }
 }
 

@@ -468,6 +468,7 @@ impl TryFrom<String> for ValueOptions {
 /// - `Showdown`: DFS Showdown against the event's frozen lines. Each right pick earns 10.0–15.0
 ///   points (stored as integer tenths, 100–150) by margin or Par bullseye closeness, with one
 ///   required 2× Captain pick per entry.
+/// - `streak`: multi-round weekly Streak / Survivor against per-round frozen lines.
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum ScoringRules {
@@ -475,6 +476,7 @@ pub enum ScoringRules {
     Fixed,
     Lines,
     Showdown,
+    Streak,
 }
 
 impl ScoringRules {
@@ -483,27 +485,229 @@ impl ScoringRules {
             Self::Fixed => "fixed",
             Self::Lines => "lines",
             Self::Showdown => "showdown",
+            Self::Streak => "streak",
         }
     }
 
     pub fn parse(text: &str) -> Option<Self> {
-        [Self::Fixed, Self::Lines, Self::Showdown]
+        [Self::Fixed, Self::Lines, Self::Showdown, Self::Streak]
             .into_iter()
             .find(|rules| rules.as_str() == text.trim())
     }
 
     /// Whether this scoring rule freezes and scores against per-station Par lines.
     pub fn uses_lines(self) -> bool {
-        matches!(self, Self::Lines | Self::Showdown)
+        matches!(self, Self::Lines | Self::Showdown | Self::Streak)
     }
 
-    /// Format a `base_score` for display (`63.4` for Showdown, `50` otherwise).
+    /// Whether this scoring rule runs multi-round weekly Streak / Survivor picks.
+    pub fn is_streak(self) -> bool {
+        matches!(self, Self::Streak)
+    }
+
+    /// Format a `base_score` for display (`63.4` for Showdown, `4w (+12.5)` for Streak,
+    /// `50` otherwise).
     pub fn format_points(self, points: u64) -> String {
         match self {
             Self::Showdown => format!("{}.{}", points / 10, points % 10),
+            Self::Streak => {
+                const ALIVE_BONUS: u64 = 10_000_000;
+                const MARGIN_SCALE: u64 = 10_000;
+                let packed = points % ALIVE_BONUS;
+                let streak = packed / MARGIN_SCALE;
+                let margin = packed % MARGIN_SCALE;
+                if margin == 0 {
+                    format!("{streak}w")
+                } else {
+                    format!("{streak}w (+{}.{})", margin / 10, margin % 10)
+                }
+            }
             Self::Fixed | Self::Lines => points.to_string(),
         }
     }
+}
+
+/// How each weekly Streak pick is judged against the round's calibrated line band.
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum StreakPickMode {
+    #[default]
+    AvoidTail,
+}
+
+impl StreakPickMode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::AvoidTail => "avoid_tail",
+        }
+    }
+
+    pub fn parse(text: &str) -> Option<Self> {
+        [Self::AvoidTail]
+            .into_iter()
+            .find(|mode| mode.as_str() == text.trim())
+    }
+}
+
+/// Weekly pick direction in a Streak / Survivor round.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum StreakPrediction {
+    NotUnder,
+    NotOver,
+}
+
+impl StreakPrediction {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::NotUnder => "not_under",
+            Self::NotOver => "not_over",
+        }
+    }
+
+    pub fn parse(text: &str) -> Option<Self> {
+        [Self::NotUnder, Self::NotOver]
+            .into_iter()
+            .find(|p| p.as_str() == text.trim())
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::NotUnder => "Not Under (Par / Over)",
+            Self::NotOver => "Not Over (Par / Under)",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum StreakPickOutcome {
+    #[default]
+    Pending,
+    Win,
+    Loss,
+    Push,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum StreakEliminationReason {
+    Loss,
+    MissedPick,
+}
+
+/// Configurable season parameters for a Streak / Survivor competition.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+pub struct StreakConfig {
+    pub total_rounds: u32,
+    pub round_interval_secs: u64,
+    pub observation_window_secs: u64,
+    #[serde(default = "default_streak_strikes")]
+    pub strikes_allowed: u32,
+    #[serde(default)]
+    pub pick_mode: StreakPickMode,
+}
+
+fn default_streak_strikes() -> u32 {
+    1
+}
+
+impl StreakConfig {
+    pub fn mode_label(&self) -> &'static str {
+        match self.strikes_allowed {
+            0 => "ESPN Reset",
+            1 => "1-Strike Survivor",
+            2 => "2-Strike Mulligan",
+            _ => "Multi-Strike Survivor",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum StreakRoundStatus {
+    Upcoming,
+    Open,
+    Locked,
+    Settled,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct SubmitStreakPick {
+    pub entry_id: Uuid,
+    pub target: String,
+    pub metric: String,
+    pub prediction: StreakPrediction,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct StreakRoundPick {
+    pub round_number: u32,
+    pub entry_id: Uuid,
+    pub target: String,
+    pub metric: String,
+    pub prediction: StreakPrediction,
+    #[serde(with = "time::serde::rfc3339")]
+    pub submitted_at: time::OffsetDateTime,
+    pub outcome: StreakPickOutcome,
+    pub margin_tenths: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct StreakStanding {
+    pub entry_id: Uuid,
+    pub alive: bool,
+    pub strikes: u32,
+    pub current_streak: u32,
+    pub current_margin: u64,
+    pub best_streak: u32,
+    pub best_margin: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub eliminated_round: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub elimination_reason: Option<StreakEliminationReason>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct StreakReading {
+    pub target: String,
+    pub metric: String,
+    pub baseline: Option<f64>,
+    pub observed: Option<f64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct StreakRoundView {
+    pub round_number: u32,
+    pub status: StreakRoundStatus,
+    #[serde(with = "time::serde::rfc3339")]
+    pub open_at: time::OffsetDateTime,
+    #[serde(with = "time::serde::rfc3339")]
+    pub start_observation_date: time::OffsetDateTime,
+    #[serde(with = "time::serde::rfc3339")]
+    pub end_observation_date: time::OffsetDateTime,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        with = "time::serde::rfc3339::option"
+    )]
+    pub settled_at: Option<time::OffsetDateTime>,
+    #[serde(default)]
+    pub lines: Vec<OracleLine>,
+    #[serde(default)]
+    pub readings: Vec<StreakReading>,
+    #[serde(default)]
+    pub picks: Vec<StreakRoundPick>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct EventRoundsResponse {
+    pub event_id: Uuid,
+    pub streak: StreakConfig,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub current_round: Option<u32>,
+    pub standings: Vec<StreakStanding>,
+    pub rounds: Vec<StreakRoundView>,
 }
 
 /// The oracle's key from `GET /oracle/pubkey`: base64 of the compressed SEC1 key.
@@ -544,6 +748,9 @@ pub struct OracleEventTerms {
     /// Oracles before 2.4.0 do not report it.
     #[serde(default)]
     pub scoring_rules: Option<ScoringRules>,
+    /// Multi-round schedule and elimination settings for `streak` events.
+    #[serde(default)]
+    pub streak: Option<StreakConfig>,
     /// For `lines` events, the lines frozen when the event was created.
     #[serde(default)]
     pub lines: Vec<OracleLine>,
@@ -554,7 +761,7 @@ pub struct OracleEventTerms {
 }
 
 /// A line an event scores one target and metric against, as the oracle reports it.
-#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct OracleLine {
     pub target: String,
     pub metric: String,
@@ -574,21 +781,26 @@ impl OracleEventTerms {
             ScoringRules::Fixed => statement::ScoringRules::Fixed,
             ScoringRules::Lines => statement::ScoringRules::Lines,
             ScoringRules::Showdown => statement::ScoringRules::Showdown,
+            ScoringRules::Streak => statement::ScoringRules::Streak,
         };
-        let mut lines = self
-            .lines
-            .iter()
-            .map(|line| {
-                Ok(LineTerms {
-                    target: line.target.clone(),
-                    metric: line.metric.clone(),
-                    lower: line.lower,
-                    upper: line.upper,
-                    window_hours: u32::try_from(line.window_hours)
-                        .map_err(|_| Error::Request("a line's window is out of range".into()))?,
+        let mut lines = if scoring_rules.is_streak() {
+            Vec::new()
+        } else {
+            self.lines
+                .iter()
+                .map(|line| {
+                    Ok(LineTerms {
+                        target: line.target.clone(),
+                        metric: line.metric.clone(),
+                        lower: line.lower,
+                        upper: line.upper,
+                        window_hours: u32::try_from(line.window_hours).map_err(|_| {
+                            Error::Request("a line's window is out of range".into())
+                        })?,
+                    })
                 })
-            })
-            .collect::<Result<Vec<_>, Error>>()?;
+                .collect::<Result<Vec<_>, Error>>()?
+        };
         lines.sort_by(|a, b| (&a.target, &a.metric).cmp(&(&b.target, &b.metric)));
         Ok(statement::ObservationTerms {
             source: self.source.clone(),
@@ -599,6 +811,26 @@ impl OracleEventTerms {
             number_of_values_per_entry: self.number_of_values_per_entry,
             scoring_rules,
             lines,
+        })
+    }
+
+    pub fn streak_terms(&self) -> Option<coordinator_escrow::oracle_statement::StreakTerms> {
+        let streak = self.streak?;
+        Some(coordinator_escrow::oracle_statement::StreakTerms {
+            source: self.source.clone(),
+            start_observation_date: self.start_observation_date.unix_timestamp(),
+            end_observation_date: self.end_observation_date.unix_timestamp(),
+            targets: self.locations.clone(),
+            scoring_fields: self.scoring_fields.clone(),
+            total_rounds: streak.total_rounds,
+            round_interval_secs: streak.round_interval_secs,
+            observation_window_secs: streak.observation_window_secs,
+            strikes_allowed: streak.strikes_allowed,
+            pick_mode: match streak.pick_mode {
+                StreakPickMode::AvoidTail => {
+                    coordinator_escrow::oracle_statement::StreakPickMode::AvoidTail
+                }
+            },
         })
     }
 }
@@ -622,6 +854,15 @@ pub trait Oracle: Send + Sync {
     /// The oracle's signing key.
     async fn public_key(&self) -> Result<dlctix::musig2::secp256k1::PublicKey, Error>;
     async fn submit_entries(&self, event_entries: AddEventEntries) -> Result<(), Error>;
+    /// Round schedule, frozen per-round lines, picks, readings, and standings for a Streak event.
+    async fn get_event_rounds(&self, event_id: &Uuid) -> Result<EventRoundsResponse, Error>;
+    /// Submits or updates one entry's pick for `round_number` of a Streak event.
+    async fn submit_streak_pick(
+        &self,
+        event_id: &Uuid,
+        round_number: u32,
+        pick: SubmitStreakPick,
+    ) -> Result<StreakRoundPick, Error>;
 }
 
 impl OracleClient {
@@ -875,6 +1116,44 @@ impl Oracle for OracleClient {
         .await
         .map(|_| ())
     }
+
+    async fn get_event_rounds(&self, id: &Uuid) -> Result<EventRoundsResponse, Error> {
+        let url = self
+            .base_url
+            .join(&format!("/oracle/events/{}/rounds", id))
+            .map_err(|e| Error::Request(e.to_string()))?;
+        self.send_authenticated_request::<EventRoundsResponse>(
+            Method::GET,
+            url,
+            None,
+            format!("streak rounds for event {} not found", id),
+        )
+        .await
+    }
+
+    async fn submit_streak_pick(
+        &self,
+        id: &Uuid,
+        round_number: u32,
+        pick: SubmitStreakPick,
+    ) -> Result<StreakRoundPick, Error> {
+        let url = self
+            .base_url
+            .join(&format!(
+                "/oracle/events/{}/rounds/{}/picks",
+                id, round_number
+            ))
+            .map_err(|e| Error::Request(e.to_string()))?;
+        let body = serde_json::to_vec(&pick)
+            .map_err(|e| Error::Request(format!("Failed to serialize streak pick: {}", e)))?;
+        self.send_authenticated_request::<StreakRoundPick>(
+            Method::POST,
+            url,
+            Some(body),
+            format!("event {} round {} not found", id, round_number),
+        )
+        .await
+    }
 }
 
 #[cfg(test)]
@@ -919,6 +1198,7 @@ mod tests {
             scoring_fields: None,
             max_entries_per_player: 1,
             contract_options: None,
+            streak: None,
         }
     }
 

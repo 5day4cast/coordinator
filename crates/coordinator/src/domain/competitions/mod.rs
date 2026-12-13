@@ -52,7 +52,7 @@ use crate::infra::{
         parse_optional_blob_json, parse_optional_datetime, parse_optional_sqlite_datetime,
         parse_required_blob_json, parse_required_datetime,
     },
-    oracle::{AddEventEntry, ScoringRules, WeatherChoices},
+    oracle::{AddEventEntry, ScoringRules, StreakConfig, WeatherChoices},
 };
 use anyhow::anyhow;
 pub use ark_kickoff::*;
@@ -710,6 +710,9 @@ pub struct CreateEvent {
     /// [`Self::contract_options`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub contract_options: Option<ContractOptions>,
+    /// Multi-round schedule and elimination settings when `scoring_rules` is `streak`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub streak: Option<StreakConfig>,
 }
 
 /// Unless a competition says otherwise, each player enters it once.
@@ -733,6 +736,13 @@ impl CreateEvent {
 
     /// The shape of the observation window, or `None` for one NOAA Oracle cannot attest.
     pub fn window_shape(&self) -> Option<WindowShape> {
+        if let Some(streak) = self.streak {
+            let round1_end =
+                self.start_observation_date + Duration::seconds(streak.round_interval_secs as i64);
+            let round1_start =
+                round1_end - Duration::seconds(streak.observation_window_secs as i64);
+            return WindowShape::of(round1_start, round1_end);
+        }
         WindowShape::of(self.start_observation_date, self.end_observation_date)
     }
 
@@ -880,6 +890,41 @@ impl CreateEvent {
                 "number_of_values_per_entry must be between 1 and the location count times the metrics scored",
             );
         }
+        if self.scoring_rules().is_streak() {
+            let Some(streak) = self.streak else {
+                return Err("streak scoring rules require a streak configuration");
+            };
+            if !(2..=52).contains(&streak.total_rounds) {
+                return Err("streak total_rounds must be between 2 and 52");
+            }
+            if !(43_200..=1_209_600).contains(&streak.round_interval_secs) {
+                return Err("streak round_interval_secs must be between 12 hours and 14 days");
+            }
+            if streak.observation_window_secs == 0
+                || streak.observation_window_secs > streak.round_interval_secs
+            {
+                return Err(
+                    "streak observation_window_secs must be positive and no longer than round_interval_secs",
+                );
+            }
+            if streak.strikes_allowed > 3 {
+                return Err("streak strikes_allowed must be at most 3");
+            }
+            let expected = i64::from(streak.total_rounds)
+                .checked_mul(i64::try_from(streak.round_interval_secs).unwrap_or(i64::MAX));
+            if expected
+                != Some((self.end_observation_date - self.start_observation_date).whole_seconds())
+            {
+                return Err(
+                    "streak end_observation_date - start_observation_date must equal total_rounds * round_interval_secs",
+                );
+            }
+            if self.number_of_values_per_entry != 1 {
+                return Err("streak competitions must have number_of_values_per_entry = 1");
+            }
+        } else if self.streak.is_some() {
+            return Err("streak configuration is only valid with streak scoring rules");
+        }
         Ok(())
     }
 }
@@ -908,6 +953,7 @@ mod oracle_event_validation_tests {
             scoring_fields: None,
             max_entries_per_player: 1,
             contract_options: None,
+            streak: None,
         }
     }
 

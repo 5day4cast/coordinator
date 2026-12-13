@@ -60,6 +60,43 @@ pub struct RankingOutcomes {
 pub enum Terms {
     /// Predictions scored against values observed over a window, such as NOAA weather
     Observation(ObservationTerms),
+    /// Multi-round weekly Streak / Survivor competition scored against per-round calibrated lines
+    Streak(StreakTerms),
+}
+
+/// How each weekly Streak pick is judged against the round's calibrated line band.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StreakPickMode {
+    #[default]
+    AvoidTail,
+}
+
+impl StreakPickMode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::AvoidTail => "avoid_tail",
+        }
+    }
+}
+
+/// The terms of a multi-round Streak / Survivor event.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct StreakTerms {
+    pub source: String,
+    /// Season kickoff / Round 1 open timestamp, UNIX seconds
+    pub start_observation_date: i64,
+    /// Final round observation end timestamp, UNIX seconds
+    pub end_observation_date: i64,
+    /// What the source observes: NOAA station ids for `noaa_weather`
+    pub targets: Vec<String>,
+    pub scoring_fields: Vec<String>,
+    pub total_rounds: u32,
+    pub round_interval_secs: u64,
+    pub observation_window_secs: u64,
+    pub strikes_allowed: u32,
+    pub pick_mode: StreakPickMode,
 }
 
 /// The terms of an event scored against observed values.
@@ -88,6 +125,7 @@ pub enum ScoringRules {
     Fixed,
     Lines,
     Showdown,
+    Streak,
 }
 
 impl ScoringRules {
@@ -96,11 +134,16 @@ impl ScoringRules {
             Self::Fixed => "fixed",
             Self::Lines => "lines",
             Self::Showdown => "showdown",
+            Self::Streak => "streak",
         }
     }
 
     pub fn uses_lines(self) -> bool {
-        matches!(self, Self::Lines | Self::Showdown)
+        matches!(self, Self::Lines | Self::Showdown | Self::Streak)
+    }
+
+    pub fn is_streak(self) -> bool {
+        matches!(self, Self::Streak)
     }
 }
 
@@ -185,6 +228,10 @@ impl Statement {
                 put_string(&mut message, "observation")?;
                 terms.encode(&mut message)?;
             }
+            Terms::Streak(terms) => {
+                put_string(&mut message, "streak")?;
+                terms.encode(&mut message)?;
+            }
         }
         Ok(message)
     }
@@ -223,6 +270,27 @@ impl ObservationTerms {
 
     /// Whether two sets of terms are the same, bit for bit. Lines compare as the exact doubles an
     /// event scores against, so `-0.0` and `0.0` differ, as they do in the signed bytes.
+    pub fn same_as(&self, other: &Self) -> bool {
+        let (mut mine, mut theirs) = (Vec::new(), Vec::new());
+        self.encode(&mut mine).is_ok() && other.encode(&mut theirs).is_ok() && mine == theirs
+    }
+}
+
+impl StreakTerms {
+    fn encode(&self, message: &mut Vec<u8>) -> Result<(), StatementError> {
+        put_string(message, &self.source)?;
+        message.extend_from_slice(&self.start_observation_date.to_be_bytes());
+        message.extend_from_slice(&self.end_observation_date.to_be_bytes());
+        put_strings(message, &self.targets)?;
+        put_strings(message, &self.scoring_fields)?;
+        message.extend_from_slice(&self.total_rounds.to_be_bytes());
+        message.extend_from_slice(&self.round_interval_secs.to_be_bytes());
+        message.extend_from_slice(&self.observation_window_secs.to_be_bytes());
+        message.extend_from_slice(&self.strikes_allowed.to_be_bytes());
+        put_string(message, self.pick_mode.as_str())?;
+        Ok(())
+    }
+
     pub fn same_as(&self, other: &Self) -> bool {
         let (mut mine, mut theirs) = (Vec::new(), Vec::new());
         self.encode(&mut mine).is_ok() && other.encode(&mut theirs).is_ok() && mine == theirs
@@ -383,7 +451,9 @@ pub(crate) mod tests {
 
         // Precision preservation must not make changed terms acceptable.
         let mut changed = relayed;
-        let Terms::Observation(terms) = &mut changed.statement.terms;
+        let Terms::Observation(terms) = &mut changed.statement.terms else {
+            panic!("expected observation terms");
+        };
         terms.lines[0].upper = f64::from_bits(terms.lines[0].upper.to_bits() + 1);
         assert_eq!(changed.verify(&oracle), Err(StatementError::BadSignature));
     }
@@ -464,7 +534,9 @@ pub(crate) mod tests {
 
     #[test]
     fn terms_compare_bit_for_bit() {
-        let Terms::Observation(terms) = statement().terms;
+        let Terms::Observation(terms) = statement().terms else {
+            panic!("expected observation terms");
+        };
         let mut zero = terms.clone();
         zero.lines[0].upper = 0.0;
         let mut negative_zero = terms.clone();
@@ -478,5 +550,58 @@ pub(crate) mod tests {
         showdown.scoring_rules = ScoringRules::Showdown;
         assert!(!terms.same_as(&showdown));
         assert!(showdown.same_as(&showdown.clone()));
+    }
+
+    #[test]
+    fn streak_statement_roundtrips_and_commits_to_fields() {
+        let start = 1_790_000_000;
+        let round_interval = 7 * 86_400;
+        let total_rounds = 12;
+        let end = start + (total_rounds as i64) * (round_interval as i64);
+        let stmt = Statement {
+            event_id: Uuid::from_str("01926f3a-0000-7000-8000-0000000000bb").unwrap(),
+            signing_date: end + 3 * 3600,
+            expiry: (end + 3 * 3600 + 86_400) as u32,
+            nonce_point: Point::from_hex(
+                "02c6047f9441ed7d6d3045406e95c07cd85c778e4b8cef3ca7abac09b95c709ee5",
+            )
+            .unwrap(),
+            outcomes: Outcomes::Ranking(RankingOutcomes {
+                number_of_places_win: 1,
+                entry_ids: (1..=3)
+                    .map(|entry| Uuid::from_u128(0x01926f3a_0000_7000_8000_000000000000 | entry))
+                    .collect(),
+            }),
+            terms: Terms::Streak(StreakTerms {
+                source: "noaa_weather".into(),
+                start_observation_date: start,
+                end_observation_date: end,
+                targets: vec!["KORD".into(), "KSAW".into()],
+                scoring_fields: vec!["temp_high".into(), "temp_low".into(), "wind_speed".into()],
+                total_rounds,
+                round_interval_secs: round_interval,
+                observation_window_secs: 86_400,
+                strikes_allowed: 1,
+                pick_mode: StreakPickMode::AvoidTail,
+            }),
+        };
+        let signed = sign(stmt.clone(), [7; 32]);
+        let pubkey = Keypair::from_secret_key(
+            &Secp256k1::new(),
+            &SecretKey::from_byte_array([7; 32]).unwrap(),
+        )
+        .x_only_public_key()
+        .0;
+        assert_eq!(signed.verify(&pubkey), Ok(()));
+        let json = serde_json::to_value(&signed).unwrap();
+        assert_eq!(json["statement"]["terms"]["kind"], "streak");
+        let parsed: SignedStatement = serde_json::from_value(json).unwrap();
+        assert_eq!(parsed, signed);
+        assert_ne!(stmt.digest().unwrap(), statement().digest().unwrap());
+        assert_eq!(stmt.message().unwrap().len(), 247);
+        assert_eq!(
+            hex::encode(stmt.digest().unwrap()),
+            "f7e2005827337e41b0d99f092863d3b013749aad703e458d137438c2ceaafbd4"
+        );
     }
 }

@@ -65,7 +65,10 @@ use crate::{
         },
         lightning::Ln,
         lnurl::{LightningAddress, LnurlError, LnurlPay},
-        oracle::{AddEventEntries, AddEventEntry, Error as OracleError, Event, Oracle},
+        oracle::{
+            AddEventEntries, AddEventEntry, Error as OracleError, Event, EventRoundsResponse,
+            Oracle, StreakPrediction, StreakRoundPick, SubmitStreakPick,
+        },
     },
 };
 use anyhow::anyhow;
@@ -3697,6 +3700,109 @@ impl Coordinator {
             .map_err(|e| anyhow!("failed to add coordinator metadata: {}", e))
     }
 
+    /// Returns all paid entries in `competition_id` (used for Streak standings display).
+    pub async fn get_competition_paid_entries(
+        &self,
+        competition_id: Uuid,
+    ) -> Result<Vec<UserEntry>, Error> {
+        self.competition_store
+            .get_competition_entries(competition_id, vec![EntryStatus::Paid])
+            .await
+            .map_err(Into::into)
+    }
+
+    /// Returns a player's paid entries in `competition_id` (used for Streak weekly pick views).
+    pub async fn get_competition_entries_for_user(
+        &self,
+        competition_id: Uuid,
+        user_pubkey: &str,
+    ) -> Result<Vec<UserEntry>, Error> {
+        let entries = self
+            .competition_store
+            .get_competition_entries(competition_id, vec![EntryStatus::Paid])
+            .await?;
+        Ok(entries
+            .into_iter()
+            .filter(|e| e.pubkey == user_pubkey)
+            .collect())
+    }
+
+    /// Fetches the multi-round schedule, frozen lines, picks, readings, and standings for a
+    /// Streak competition from the oracle.
+    pub async fn get_streak_rounds(
+        &self,
+        competition_id: Uuid,
+    ) -> Result<EventRoundsResponse, Error> {
+        let competition = self
+            .competition_store
+            .get_competition(competition_id)
+            .await?;
+        if !competition.event_submission.scoring_rules().is_streak() {
+            return Err(Error::BadRequest(
+                "This competition does not use Streak scoring rules".into(),
+            ));
+        }
+        self.oracle_client
+            .get_event_rounds(&competition_id)
+            .await
+            .map_err(Into::into)
+    }
+
+    /// Submits or updates an authenticated player's weekly pick for a Streak competition round.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn submit_streak_pick(
+        &self,
+        competition_id: Uuid,
+        round_number: u32,
+        user_pubkey: &str,
+        entry_id: Uuid,
+        target: String,
+        metric: String,
+        prediction: StreakPrediction,
+    ) -> Result<StreakRoundPick, Error> {
+        let competition = self
+            .competition_store
+            .get_competition(competition_id)
+            .await?;
+        if !competition.event_submission.scoring_rules().is_streak() {
+            return Err(Error::BadRequest(
+                "This competition does not use Streak scoring rules".into(),
+            ));
+        }
+        if competition.entries_submitted_at.is_none() {
+            return Err(Error::BadRequest(
+                "Weekly picks open once the season kicks off and entries are locked".into(),
+            ));
+        }
+        let entries = self
+            .competition_store
+            .get_competition_entries(competition_id, vec![EntryStatus::Paid])
+            .await?;
+        let owned = entries
+            .iter()
+            .find(|e| {
+                e.pubkey == user_pubkey && (e.id == entry_id || e.entry_submission.id == entry_id)
+            })
+            .ok_or_else(|| {
+                Error::NotFound(format!(
+                    "Entry {} not found for your account in competition {}",
+                    entry_id, competition_id
+                ))
+            })?;
+        let pick = SubmitStreakPick {
+            entry_id: owned.entry_submission.id,
+            target,
+            metric,
+            prediction,
+        };
+        let saved = self
+            .oracle_client
+            .submit_streak_pick(&competition_id, round_number, pick)
+            .await?;
+        self.wake_competition(competition_id);
+        Ok(saved)
+    }
+
     pub async fn create_competition(
         &self,
         mut create_event: CreateEvent,
@@ -6024,6 +6130,16 @@ async fn validate_entry(entry: AddEventEntry, competition: Competition) -> Resul
         )));
     }
 
+    if competition.event_submission.scoring_rules().is_streak() {
+        if !entry.expected_observations.is_empty() || entry.captain.is_some() {
+            return Err(Error::BadRequest(
+                "Streak competitions take weekly picks after kickoff; leave upfront picks empty"
+                    .into(),
+            ));
+        }
+        return Ok(());
+    }
+
     let metrics = competition.event_submission.metrics();
     let mut choice_count = 0;
     for weather_choice in &entry.expected_observations {
@@ -6109,7 +6225,9 @@ async fn validate_entry(entry: AddEventEntry, competition: Competition) -> Resul
                 )));
             }
         }
-        crate::infra::oracle::ScoringRules::Lines | crate::infra::oracle::ScoringRules::Fixed => {
+        crate::infra::oracle::ScoringRules::Lines
+        | crate::infra::oracle::ScoringRules::Fixed
+        | crate::infra::oracle::ScoringRules::Streak => {
             if entry.captain.is_some() {
                 return Err(Error::BadRequest(
                     "Captain picks are only supported for Showdown competitions".into(),
@@ -6145,6 +6263,7 @@ mod oracle_payout_order_tests {
             scoring_fields: None,
             max_entries_per_player: 1,
             contract_options: None,
+            streak: None,
         });
         let entry_ids = [Uuid::now_v7(), Uuid::now_v7(), Uuid::now_v7()];
         let tickets = [Uuid::now_v7(), Uuid::now_v7(), Uuid::now_v7()];
@@ -6229,6 +6348,7 @@ mod funding_lifecycle_tests {
             scoring_fields: None,
             max_entries_per_player: 1,
             contract_options: None,
+            streak: None,
         });
         assert_eq!(
             competition.funding_reservation_deadline(now).unwrap(),
@@ -6717,6 +6837,7 @@ mod required_pick_tests {
             scoring_fields: None,
             max_entries_per_player: 1,
             contract_options: None,
+            streak: None,
         };
         let choice = |station: &str| WeatherChoices {
             stations: station.into(),
@@ -6775,8 +6896,59 @@ mod required_pick_tests {
             .await
             .is_ok());
         entry.expected_observations.clear();
-        assert!(validate_entry(entry, Competition::new(&event))
+        assert!(validate_entry(entry.clone(), Competition::new(&event))
             .await
             .is_err());
+
+        // Streak competitions require empty upfront picks and reject upfront picks.
+        let mut streak_event = event.clone();
+        let interval = 7 * 86_400u64;
+        let rounds = 12u32;
+        streak_event.scoring_rules = Some(crate::infra::oracle::ScoringRules::Streak);
+        streak_event.number_of_values_per_entry = 1;
+        streak_event.end_observation_date = streak_event.start_observation_date
+            + time::Duration::seconds((rounds as i64) * (interval as i64));
+        streak_event.signing_date = streak_event.end_observation_date + time::Duration::hours(3);
+        streak_event.streak = Some(crate::infra::oracle::StreakConfig {
+            total_rounds: rounds,
+            round_interval_secs: interval,
+            observation_window_secs: 86_400,
+            strikes_allowed: 1,
+            pick_mode: crate::infra::oracle::StreakPickMode::AvoidTail,
+        });
+        assert!(streak_event.validate_oracle_settings().is_ok());
+        assert!(validate_entry(entry, Competition::new(&streak_event))
+            .await
+            .is_ok());
+        let non_empty = AddEventEntry {
+            id: Uuid::now_v7(),
+            event_id: streak_event.id,
+            expected_observations: vec![WeatherChoices {
+                stations: "KORD".into(),
+                temp_high: Some(ValueOptions::Over),
+                temp_low: None,
+                wind_speed: None,
+            }],
+            captain: None,
+        };
+        assert!(validate_entry(non_empty, Competition::new(&streak_event))
+            .await
+            .is_err());
+
+        // AwaitingAttestation wakes right after Round 1 ends (for early attestation) instead of
+        // sleeping all 12 weeks until end_observation_date.
+        let streak_comp = Competition::new(&streak_event);
+        let awaiting =
+            crate::domain::competitions::states::AwaitingAttestation::from_competition(streak_comp);
+        let round1_end =
+            streak_event.start_observation_date + time::Duration::seconds(interval as i64);
+        let check = awaiting.next_check(
+            streak_event.start_observation_date + time::Duration::hours(1),
+            std::time::Duration::from_secs(15),
+        );
+        assert_eq!(check, round1_end);
+        let after_r1 = round1_end + time::Duration::minutes(10);
+        let check_after = awaiting.next_check(after_r1, std::time::Duration::from_secs(15));
+        assert_eq!(check_after, after_r1 + time::Duration::seconds(15));
     }
 }
