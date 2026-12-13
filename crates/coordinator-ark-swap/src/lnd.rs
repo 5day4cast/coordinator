@@ -153,15 +153,6 @@ impl Lnd {
         payment_hash: [u8; 32],
         seen: SeenState,
     ) -> anyhow::Result<()> {
-        #[derive(Deserialize)]
-        struct Update {
-            result: Option<Invoice>,
-            error: Option<serde_json::Value>,
-        }
-        #[derive(Deserialize)]
-        struct Invoice {
-            state: InvoiceState,
-        }
         let response = self
             .client
             .get(format!(
@@ -180,21 +171,8 @@ impl Lnd {
             pending.extend_from_slice(&chunk);
             while let Some(end) = pending.iter().position(|byte| *byte == b'\n') {
                 let line: Vec<u8> = pending.drain(..=end).collect();
-                if line.len() > MAX_STREAM_LINE_BYTES {
-                    return Err(anyhow!(
-                        "LND invoice stream line exceeded {MAX_STREAM_LINE_BYTES} bytes"
-                    ));
-                }
-                if line.iter().all(u8::is_ascii_whitespace) {
-                    continue;
-                }
-                let update: Update =
-                    serde_json::from_slice(&line).context("read an invoice stream update")?;
-                if let Some(error) = update.error {
-                    return Err(anyhow!("LND invoice stream error: {error}"));
-                }
-                if let Some(invoice) = update.result {
-                    seen.record(invoice.state);
+                if let Some(state) = parse_invoice_stream_line(&line)? {
+                    seen.record(state);
                 }
             }
             if pending.len() > MAX_STREAM_LINE_BYTES {
@@ -203,15 +181,10 @@ impl Lnd {
                 ));
             }
         }
-        if !pending.iter().all(u8::is_ascii_whitespace) {
-            let update: Update =
-                serde_json::from_slice(&pending).context("read truncated invoice stream tail")?;
-            if let Some(error) = update.error {
-                return Err(anyhow!("LND invoice stream error: {error}"));
-            }
-            if let Some(invoice) = update.result {
-                seen.record(invoice.state);
-            }
+        if let Some(state) = parse_invoice_stream_line(&pending)
+            .context("LND returned a truncated invoice stream tail")?
+        {
+            seen.record(state);
         }
         Ok(())
     }
@@ -254,6 +227,32 @@ impl InvoiceSource for Lnd {
     async fn follow_invoice(&self, payment_hash: [u8; 32], seen: SeenState) -> anyhow::Result<()> {
         Lnd::follow_invoice(self, payment_hash, seen).await
     }
+}
+
+/// Parse a single NDJSON line from LND's `SubscribeSingleInvoice` stream.
+pub fn parse_invoice_stream_line(line: &[u8]) -> anyhow::Result<Option<InvoiceState>> {
+    #[derive(Deserialize)]
+    struct Update {
+        result: Option<Invoice>,
+        error: Option<serde_json::Value>,
+    }
+    #[derive(Deserialize)]
+    struct Invoice {
+        state: InvoiceState,
+    }
+    if line.len() > MAX_STREAM_LINE_BYTES {
+        return Err(anyhow!(
+            "LND invoice stream line exceeded {MAX_STREAM_LINE_BYTES} bytes"
+        ));
+    }
+    if line.iter().all(u8::is_ascii_whitespace) {
+        return Ok(None);
+    }
+    let update: Update = serde_json::from_slice(line).context("read an invoice stream update")?;
+    if let Some(error) = update.error {
+        return Err(anyhow!("LND invoice stream error: {error}"));
+    }
+    Ok(update.result.map(|invoice| invoice.state))
 }
 
 async fn checked(response: reqwest::Response, what: &str) -> anyhow::Result<reqwest::Response> {

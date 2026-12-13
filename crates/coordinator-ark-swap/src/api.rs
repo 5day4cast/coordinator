@@ -90,10 +90,10 @@ async fn indexer_stats(State(state): State<AppState>) -> Json<serde_json::Value>
     }))
 }
 
-#[derive(Default, Deserialize)]
+#[derive(Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct IndexerPermit {
-    priority: Option<String>,
+pub struct IndexerPermit {
+    pub priority: Option<String>,
 }
 
 async fn indexer_permit(
@@ -164,14 +164,14 @@ fn constant_time_eq(left: &[u8], right: &[u8]) -> bool {
             == 0
 }
 
-#[derive(Deserialize)]
+#[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct CreateSwap {
-    escrow_address: String,
-    amount_sat: u64,
+pub struct CreateSwap {
+    pub escrow_address: String,
+    pub amount_sat: u64,
     /// Hex. The invoice pays to its SHA256; the service makes one if absent.
     #[serde(default)]
-    preimage: Option<String>,
+    pub preimage: Option<String>,
 }
 
 async fn create_swap(
@@ -217,15 +217,15 @@ fn create_failure_status(error: &anyhow::Error) -> StatusCode {
     }
 }
 
-#[derive(Deserialize)]
+#[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct FindSwap {
+pub struct FindSwap {
     /// Hex. The hash of the invoice the swap issued.
     #[serde(default)]
-    payment_hash: Option<String>,
+    pub payment_hash: Option<String>,
     /// List the swaps that paid an escrow without recording its output.
     #[serde(default)]
-    without_escrow_vtxo: bool,
+    pub without_escrow_vtxo: bool,
 }
 
 async fn find_swap(State(state): State<AppState>, Query(query): Query<FindSwap>) -> Response {
@@ -263,16 +263,16 @@ async fn get_swap(State(state): State<AppState>, Path(id): Path<Uuid>) -> Respon
     }
 }
 
-#[derive(Deserialize)]
+#[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct MintRefund {
+pub struct MintRefund {
     /// Hex. The invoice the swap service pays, which the swap's claim leaf commits to.
-    payment_hash: String,
-    amount_sat: u64,
+    pub payment_hash: String,
+    pub amount_sat: u64,
     /// Hex x-only. The player's entry key, which reclaims the swap after the deadline.
-    player_key: String,
+    pub player_key: String,
     /// UNIX seconds. After this the player may take the swap back.
-    deadline: u32,
+    pub deadline: u32,
 }
 
 async fn mint_refund(
@@ -306,11 +306,11 @@ async fn mint_refund(
     }
 }
 
-#[derive(Deserialize)]
+#[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct RefundPaid {
+pub struct RefundPaid {
     /// Hex. What paying the player's invoice revealed, and what claims the swap.
-    preimage: String,
+    pub preimage: String,
 }
 
 async fn refund_paid(

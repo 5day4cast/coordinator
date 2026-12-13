@@ -65,4 +65,5 @@ libc = "0.2"
 
 [dev-dependencies]
 nostr = { version = "0.44.8", default-features = false, features = ["std", "nip44"] }
+proptest = { workspace = true }
 rand = { workspace = true }

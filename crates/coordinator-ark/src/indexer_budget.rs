@@ -16,6 +16,10 @@ pub struct RemoteIndexerBudget {
 
 impl RemoteIndexerBudget {
     pub fn new(swap_url: &str, token: &str) -> anyhow::Result<Self> {
+        Self::with_timeout(swap_url, token, Duration::from_secs(5))
+    }
+
+    pub fn with_timeout(swap_url: &str, token: &str, timeout: Duration) -> anyhow::Result<Self> {
         anyhow::ensure!(!token.is_empty(), "the swapd budget token is empty");
         let mut authorization = HeaderValue::from_str(&format!("Bearer {token}"))?;
         authorization.set_sensitive(true);
@@ -23,7 +27,7 @@ impl RemoteIndexerBudget {
         headers.insert(AUTHORIZATION, authorization);
         Ok(Self {
             client: reqwest::Client::builder()
-                .timeout(Duration::from_secs(5))
+                .timeout(timeout)
                 .redirect(reqwest::redirect::Policy::none())
                 .default_headers(headers)
                 .build()?,

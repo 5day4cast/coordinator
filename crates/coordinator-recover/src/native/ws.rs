@@ -94,6 +94,9 @@ impl WebSocket {
     async fn read_headers(&mut self) -> Result<String, String> {
         loop {
             if let Some(end) = self.buffer.windows(4).position(|w| w == b"\r\n\r\n") {
+                if end > MAX_HEADERS {
+                    return Err("the relay's handshake response is too long".into());
+                }
                 let headers = String::from_utf8_lossy(&self.buffer[..end]).into_owned();
                 self.buffer.drain(..end + 4);
                 return Ok(headers);

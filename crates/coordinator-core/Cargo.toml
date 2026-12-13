@@ -28,3 +28,4 @@ hex = { workspace = true, optional = true }
 [dev-dependencies]
 tokio.workspace = true
 axum.workspace = true
+proptest.workspace = true

@@ -16,9 +16,12 @@ members = ["."]
 
 [dependencies]
 bitcoin = { version = "0.32", default-features = false, features = ["std", "secp-recovery"] }
+coordinator-ark = { path = "../crates/coordinator-ark" }
 coordinator-ark-escrow = { path = "../crates/coordinator-ark-escrow" }
 coordinator-ark-swap = { path = "../crates/coordinator-ark-swap" }
-coordinator-escrow = { path = "../crates/coordinator-escrow" }
+coordinator-core = { path = "../crates/coordinator-core" }
+coordinator-escrow = { path = "../crates/coordinator-escrow", features = ["networking"] }
+coordinator-escrow-verifier = { path = "../crates/coordinator-escrow-verifier", features = ["lnurl"] }
 coordinator-payout-witness = { path = "../crates/coordinator-payout-witness" }
 coordinator-recover = { path = "../crates/coordinator-recover", default-features = false }
 dlctix = "0.2.2"
@@ -82,6 +85,27 @@ bench = false
 [[bin]]
 name = "payout_witness_jsonl"
 path = "fuzz_targets/payout_witness_jsonl.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "lnurl_relay_and_verifier"
+path = "fuzz_targets/lnurl_relay_and_verifier.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "coordinator_core_and_ark"
+path = "fuzz_targets/coordinator_core_and_ark.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "ark_swap_wire_and_lnd"
+path = "fuzz_targets/ark_swap_wire_and_lnd.rs"
 test = false
 doc = false
 bench = false

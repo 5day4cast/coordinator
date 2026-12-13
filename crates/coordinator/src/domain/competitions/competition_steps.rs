@@ -1390,4 +1390,63 @@ mod tests {
         let failed = oracle_step_failed(status, error, now, now);
         assert_eq!(failed.state_name(), "failed");
     }
+
+    #[tokio::test]
+    async fn lease_loss_rejects_stale_fenced_update_and_preserves_state() {
+        let directory = tempfile::tempdir().unwrap();
+        let (coordinator, database) = test_coordinator(directory.path()).await;
+        let store = &coordinator.competition_store;
+        let now = OffsetDateTime::now_utc();
+
+        // A failed competition past `FAILED_EXPIRY`: advancing it writes
+        // `cancelled_at = Some(now)` via `save_leased` -> `update_competition_fenced`.
+        let mut expired = open_competition();
+        expired.failed_at = Some(now - FAILED_EXPIRY - time::Duration::minutes(1));
+        store
+            .add_competition_with_tickets(expired.clone(), vec![])
+            .await
+            .unwrap();
+        store
+            .update_competitions(vec![expired.clone()])
+            .await
+            .unwrap();
+
+        let resource = Lease::competition_resource(expired.id);
+        let stale_lease = store
+            .acquire_lease(&resource, "holder-a", std::time::Duration::from_secs(30))
+            .await
+            .unwrap()
+            .expect("holder-a acquires lease");
+        store.release_lease(&stale_lease).await.unwrap();
+
+        let current_lease = store
+            .acquire_lease(&resource, "holder-b", std::time::Duration::from_secs(30))
+            .await
+            .unwrap()
+            .expect("holder-b acquires lease with higher fencing token");
+        assert!(current_lease.token > stale_lease.token);
+
+        // Stale holder attempts to advance & persist: fenced update must fail with LeaseLost.
+        let err = coordinator
+            .advance_competition(expired.id, &stale_lease, &Pacing::default())
+            .await
+            .unwrap_err();
+        assert!(matches!(err, StepError::LeaseLost), "{err:?}");
+        let unchanged = store.get_competition(expired.id).await.unwrap();
+        assert!(
+            unchanged.cancelled_at.is_none(),
+            "stale lease must not mutate competition state"
+        );
+
+        // Current lease holder advances and persists cleanly.
+        let step = coordinator
+            .advance_competition(expired.id, &current_lease, &Pacing::default())
+            .await
+            .unwrap();
+        assert!(matches!(step, Step::Finished));
+        let cancelled = store.get_competition(expired.id).await.unwrap();
+        assert!(cancelled.cancelled_at.is_some());
+
+        database.close().await.unwrap();
+    }
 }
