@@ -1,7 +1,8 @@
 use std::sync::Arc;
 
 use super::{NewUsernameUser, User, UserStore};
-use crate::{api::routes::RegisterPayload, domain::Error};
+use crate::domain::Error;
+use coordinator_core::RegisterPayload;
 
 pub struct UserInfo {
     user_store: Arc<UserStore>,

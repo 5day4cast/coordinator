@@ -2,8 +2,9 @@ use serde::{Deserialize, Serialize};
 use sqlx::{sqlite::SqliteRow, FromRow, Row};
 use time::OffsetDateTime;
 
+use coordinator_core::RegisterPayload;
+
 use crate::{
-    api::routes::RegisterPayload,
     domain::Error,
     infra::db::{parse_required_datetime, DBConnection},
 };

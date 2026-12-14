@@ -12,8 +12,9 @@ use serde::{Deserialize, Serialize};
 use sqlx::Row;
 use time::{format_description::well_known::Rfc3339, OffsetDateTime, UtcOffset};
 
+use coordinator_core::satellite::{live_loop_options, loop_hours, LiveLoopOption};
+
 use crate::{
-    api::satellite::{live_loop_options, loop_hours, LiveLoopOption},
     domain::Error,
     infra::{db::DBConnection, satellite_manifest::SatelliteManifest},
 };

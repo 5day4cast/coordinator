@@ -3,8 +3,8 @@ use super::{
     admin_monitoring::{AdminMonitoring, CAPABILITIES_TTL, PAGE_TTL, PAGE_WAIT},
     refresh_cache::Cached,
 };
-use crate::api::request_context::ParentRequestId;
 use anyhow::{ensure, Context};
+use coordinator_core::request_context::ParentRequestId;
 use futures::{stream, StreamExt};
 use serde::Deserialize;
 use std::{collections::BTreeMap, sync::Arc, time::Duration};

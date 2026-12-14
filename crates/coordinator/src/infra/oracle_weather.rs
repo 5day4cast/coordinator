@@ -21,8 +21,8 @@ use std::{
     time::Duration,
 };
 
-use crate::api::request_context::ParentRequestId;
 use anyhow::Context;
+use coordinator_core::request_context::ParentRequestId;
 use log::warn;
 use serde::{Deserialize, Serialize};
 use time::{

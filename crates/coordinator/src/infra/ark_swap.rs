@@ -7,7 +7,7 @@ use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-use crate::api::request_context::ParentRequestId;
+use coordinator_core::request_context::ParentRequestId;
 
 /// Where a swap is, as `ark-swapd` reports it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

@@ -1,8 +1,8 @@
 //! Optional, bounded Grafana reads. Credentials and queries stay on the server.
 use std::{io::Read, sync::Arc, time::Duration};
 
-use crate::api::request_context::ParentRequestId;
 use anyhow::{ensure, Context};
+use coordinator_core::request_context::ParentRequestId;
 use futures::{stream, StreamExt};
 use maud::{html, Markup};
 use serde::{Deserialize, Serialize};

@@ -12,13 +12,13 @@ default = []
 e2e-testing = []
 
 [package.metadata.cargo-machete]
-ignored = ["blake2", "coordinator-core", "h2", "hex", "libsqlite3-sys", "lightningcss", "openssl", "oxc"]
+ignored = ["blake2", "h2", "hex", "libsqlite3-sys", "lightningcss", "openssl", "oxc"]
 
 [dependencies]
 coordinator-ark.workspace = true
 coordinator-ark-escrow.workspace = true
 coordinator-escrow.workspace = true
-coordinator-core = { workspace = true, features = ["keymeld"] }
+coordinator-core = { workspace = true, features = ["keymeld", "server"] }
 
 # Web
 axum.workspace = true

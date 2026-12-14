@@ -8,7 +8,7 @@ use axum::{
 use axum::{http::HeaderMap, response::Response};
 use bitcoin::PublicKey;
 use dlctix::{
-    musig2::{AggNonce, PartialSignature, PubNonce},
+    musig2::{AggNonce, PubNonce},
     SigMap,
 };
 use list_response::ListQuery;
@@ -482,11 +482,7 @@ pub async fn get_aggregate_nonces(
         })
 }
 
-#[derive(Debug, Clone, Deserialize)]
-pub struct FinalSignatures {
-    pub funding_psbt_base64: String,
-    pub partial_signatures: SigMap<PartialSignature>,
-}
+pub use coordinator_core::FinalSignatures;
 
 pub async fn submit_final_signatures(
     State(state): State<Arc<AppState>>,

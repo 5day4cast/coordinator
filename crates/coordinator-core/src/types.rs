@@ -137,3 +137,25 @@ pub struct PayoutRegistrationRequest {
     pub allow_invoice_fallback: bool,
     pub release_entry_key_after_payment: bool,
 }
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RegisterPayload {
+    pub encrypted_bitcoin_private_key: String,
+    pub network: String,
+    /// LUD-16 address winnings are paid to.
+    pub lightning_address: String,
+    /// The name this account's own Nostr profile carries, read by the page from
+    /// `ui_settings.profile_relays` (`shared/nostr_profile.js`). A Nostr-extension
+    /// account has no username to be known by, so this is the name it arrives
+    /// with. Best effort: a name this site cannot accept, or one another account
+    /// already holds, is dropped and never fails the sign-up.
+    #[serde(default)]
+    pub display_name: Option<String>,
+}
+
+#[cfg(feature = "server")]
+#[derive(Debug, Clone, Deserialize)]
+pub struct FinalSignatures {
+    pub funding_psbt_base64: String,
+    pub partial_signatures: dlctix::SigMap<dlctix::musig2::PartialSignature>,
+}

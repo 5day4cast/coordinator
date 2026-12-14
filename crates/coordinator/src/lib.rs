@@ -3,6 +3,8 @@ pub mod api;
 pub mod config;
 pub mod domain;
 pub mod infra;
+#[cfg(test)]
+mod layer_boundary_tests;
 pub mod metrics;
 pub mod satellite_sync;
 pub mod startup;
