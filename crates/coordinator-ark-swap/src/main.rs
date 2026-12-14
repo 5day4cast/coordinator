@@ -180,19 +180,21 @@ async fn run_service(
         Err(error) => log::warn!("initial wallet reading deferred: {error:#}"),
     }
 
-    // A one-time inventory uses the same shared indexer budget as wallet reads.
-    // Neither an unavailable indexer nor an exhausted budget should block startup.
-    match tokio::time::timeout(Duration::from_secs(3), swapper.wallet.pending_inputs()).await {
-        Ok(Ok((count, sats))) => {
-            log::info!("Ark wallet pending inputs: {count} totaling {sats} sat")
-        }
-        Ok(Err(error)) => log::warn!("pending Ark input inventory unavailable: {error:#}"),
-        Err(_) => log::warn!("pending Ark input inventory timed out"),
-    }
-
     let listener = tokio::net::TcpListener::bind(config.listen).await?;
 
     let (stop, stopped) = tokio::sync::watch::channel(false);
+
+    // A busy indexer must not delay startup or use the quota reserved for payments.
+    let inventory_task = {
+        let swapper = swapper.clone();
+        let mut stopped = stopped.clone();
+        tokio::spawn(async move {
+            tokio::select! {
+                _ = stopped.changed() => {}
+                _ = report_pending_inputs(|| swapper.wallet.pending_inputs()) => {}
+            }
+        })
+    };
 
     let seal_task = {
         let store = swapper.store.clone();
@@ -290,7 +292,11 @@ async fn run_service(
         }
     }
     let _ = lease_stop.send(true);
-    for (name, result) in [("lease", lease_task.await), ("seal", seal_task.await)] {
+    for (name, result) in [
+        ("lease", lease_task.await),
+        ("seal", seal_task.await),
+        ("inventory", inventory_task.await),
+    ] {
         if let Err(error) = result {
             let error = anyhow::Error::new(error).context(format!("{name} task failed"));
             if first_error.is_none() {
@@ -304,5 +310,73 @@ async fn run_service(
     match first_error {
         Some(error) => Err(error),
         None => Ok(()),
+    }
+}
+
+/// Report one complete snapshot. A service restart preserves the shared request budget,
+/// so wait a full window before each retry. Never run this loop around a wallet spend.
+async fn report_pending_inputs<F, Fut>(mut read: F)
+where
+    F: FnMut() -> Fut,
+    Fut: std::future::Future<Output = anyhow::Result<(usize, u64)>>,
+{
+    use coordinator_ark_swap::indexer_budget::WINDOW_MS;
+    for attempt in 1..=6 {
+        if attempt > 1 {
+            tokio::time::sleep(Duration::from_millis(WINDOW_MS as u64)).await;
+        }
+        match tokio::time::timeout(Duration::from_secs(3), read()).await {
+            Ok(Ok((count, sats))) => {
+                log::info!("Ark wallet pending inputs: {count} totaling {sats} sat");
+                return;
+            }
+            Ok(Err(error)) => log::warn!(
+                "pending Ark input inventory unavailable on attempt {attempt}: {error:#}"
+            ),
+            Err(_) => log::warn!("pending Ark input inventory timed out on attempt {attempt}"),
+        }
+    }
+    log::warn!("pending Ark input inventory remains unknown after six attempts");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use coordinator_ark_swap::indexer_budget::WINDOW_MS;
+    use tokio::time::Instant;
+
+    #[tokio::test(start_paused = true)]
+    async fn deferred_inventory_waits_a_window_and_stops_on_success() {
+        let mut attempts = Vec::new();
+        report_pending_inputs(|| {
+            attempts.push(Instant::now());
+            std::future::ready(if attempts.len() == 1 {
+                Err(anyhow::anyhow!("background quota exhausted"))
+            } else {
+                Ok((0, 0))
+            })
+        })
+        .await;
+        assert_eq!(attempts.len(), 2);
+        assert_eq!(
+            attempts[1] - attempts[0],
+            Duration::from_millis(WINDOW_MS as u64)
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn hung_inventory_exhausts_a_bounded_number_of_attempts() {
+        let mut attempts = 0;
+        let start = Instant::now();
+        report_pending_inputs(|| {
+            attempts += 1;
+            std::future::pending()
+        })
+        .await;
+        assert_eq!(attempts, 6);
+        assert_eq!(
+            start.elapsed(),
+            5 * Duration::from_millis(WINDOW_MS as u64) + Duration::from_secs(18)
+        );
     }
 }

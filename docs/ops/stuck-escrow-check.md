@@ -20,11 +20,13 @@ text timestamps.
 
 ## Check for unfinished wallet payments
 
-At startup, ark-swapd logs `Ark wallet pending inputs` with the count and total value of distinct inputs that Arkade reports as pending.
+After startup, ark-swapd logs `Ark wallet pending inputs` with the count and total value of distinct inputs that Arkade reports as pending.
 For up to 20 pending transactions, the log includes the input total and a fingerprint.
 Match the fingerprint to earlier submission errors using the first 24 hexadecimal characters of SHA-256 over the lowercase transaction ID text without a newline.
 Verify the full transaction before acting. The input total includes any escrow payment as well as change.
-An unavailable or timed-out inventory means the balance is unknown.
+The background check stops after the first successful read.
+If a read fails or times out, it waits one full indexer budget window (four minutes) before retrying, up to six attempts in total.
+Until the summary appears, the pending balance is unknown.
 A pending input can include change that the wallet cannot spend until finalization.
 
 Before retrying a payment, reconcile its transaction with the swap state, the escrow output and the Lightning invoice.
