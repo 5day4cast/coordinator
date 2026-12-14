@@ -6,6 +6,7 @@
 //! renders at `/competitions/{id}/entry-forecasts`, and reads it as the page shows it. The
 //! coordinator leaves a line without a forecast unless the oracle has one for every day of the
 //! competition's window, and a line without one has no pick anyone can make.
+//! Streak skips forecasts, so check the actual signup button on the entry page.
 
 use std::time::Duration;
 
@@ -174,6 +175,26 @@ fn attribute<'a>(html: &'a str, name: &str) -> Option<&'a str> {
     Some(&value[..value.find('"')?])
 }
 
+fn streak_signup_state(page: &str) -> EntryForm {
+    let ready = page
+        .split("<button ")
+        .skip(1)
+        .filter_map(|button| button.split_once('>'))
+        .any(|(attrs, body)| {
+            attribute(attrs, "id") == Some("submitEntry")
+                && attribute(attrs, "aria-disabled") == Some("false")
+                && !attrs
+                    .split_whitespace()
+                    .any(|word| word == "disabled" || word.starts_with("disabled="))
+                && body.trim_start().starts_with("Join Streak")
+        });
+    if ready && page.contains(r#"data-scoring-rules="streak""#) {
+        EntryForm::Streak
+    } else {
+        EntryForm::Unavailable("the Streak entry page has no enabled Join Streak button".into())
+    }
+}
+
 impl CoordinatorClient {
     /// The forecasts fragment of a competition's entry form; `asked` is how many times the page
     /// has asked for it by itself.
@@ -202,12 +223,30 @@ impl CoordinatorClient {
             .context("Failed to read the entry form's forecasts")
     }
 
+    async fn streak_signup(&self, competition_id: &Uuid) -> Result<EntryForm> {
+        let url = format!(
+            "{}/competitions/{competition_id}/entry-form",
+            self.base_url()
+        );
+        let page = super::retry_transport(3, || async {
+            anyhow::Ok(self.http().get(&url).send().await?)
+        })
+        .await?
+        .error_for_status()?
+        .text()
+        .await?;
+        Ok(streak_signup_state(&page))
+    }
+
     /// Load a competition's entry form as a visitor's page does: while the coordinator says the
     /// forecasts are still loading, the page asks again every two seconds, fifteen times at most.
     pub async fn entry_form(&self, competition_id: &Uuid) -> Result<EntryForm> {
         let mut asked = 0;
         loop {
             let form = EntryForm::read(&self.entry_forecasts(competition_id, asked).await?);
+            if form == EntryForm::Streak {
+                return self.streak_signup(competition_id).await;
+            }
             if form != EntryForm::Loading || asked >= MAX_ASKS {
                 return Ok(form);
             }
@@ -360,6 +399,40 @@ mod tests {
             None
         );
         assert!(matches!(EntryForm::read(""), EntryForm::Unavailable(_)));
+    }
+
+    #[tokio::test]
+    async fn streak_checks_the_join_button_even_when_the_forecast_fragment_is_ready() {
+        let page = r#"<form data-scoring-rules="streak"></form><button type="button" id="submitEntry" aria-disabled="false">Join Streak · 5,300 sats</button>"#;
+        assert_eq!(streak_signup_state(page), EntryForm::Streak);
+        for blocked in [
+            page.replace("false", "true"),
+            page.replace("aria-disabled", "disabled aria-disabled"),
+            page.replace("Join Streak", "Lock in 1 pick"),
+        ] {
+            assert!(matches!(
+                streak_signup_state(&blocked),
+                EntryForm::Unavailable(_)
+            ));
+        }
+        let router = Router::new()
+            .route(
+                "/competitions/{id}/entry-forecasts",
+                get(|| async { r#"<div data-streak-entry="true"></div>"# }),
+            )
+            .route(
+                "/competitions/{id}/entry-form",
+                get(move || async move { page.replace("false", "true") }),
+            );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+        let client = CoordinatorClient::new(&url, None);
+        assert!(matches!(
+            client.entry_form(&Uuid::now_v7()).await.unwrap(),
+            EntryForm::Unavailable(_)
+        ));
+        server.abort();
     }
 
     /// The page asks again while the forecasts load, and the check reads what it then shows.
