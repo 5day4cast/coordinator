@@ -5,12 +5,33 @@ use crate::infra::keymeld::KeymeldError;
 use coordinator_core::PayoutRegistrationRequest;
 use coordinator_escrow::{
     authorization::PayoutPolicy,
-    payout::{validate_invoice, ContractAuthorization, ContractCommitment},
+    payout::{
+        max_attested_owed_sats, validate_invoice, ContractAuthorization, ContractCommitment,
+        PayoutError,
+    },
     payout_protocol::{
         PayoutContractBoundResponse, PayoutMethod, PayoutPreparedResponse, PreparePayoutRequest,
         ReleasePayoutRequest,
     },
 };
+
+/// Mirror the verifier's automatic expiry restriction before creating or retrying a claim.
+/// A missing attested share also prevents the verifier from proving the bound.
+fn automatic_payout_allowed(
+    params: &ContractParameters,
+    outcome: &Outcome,
+    player: &dlctix::secp::Point,
+    owed_sats: u64,
+) -> Result<bool, PayoutError> {
+    if *outcome != Outcome::Expiry {
+        return Ok(true);
+    }
+    match max_attested_owed_sats(params, &player.serialize()) {
+        Ok(maximum) => Ok(maximum <= owed_sats),
+        Err(PayoutError::NotAWinner) => Ok(false),
+        Err(error) => Err(error),
+    }
+}
 
 const TICKET_AUTHORIZATION_CONFLICT: &str =
     "Your ticket was already requested with a different entry key or payout choice; that \
@@ -702,9 +723,14 @@ impl Coordinator {
                 continue;
             };
             let policy: PayoutPolicy = serde_json::from_str(&json)?;
-            if policy.automatic_lightning_address.is_none()
-                || winner_payout_sats(params, &outcome, &entry.ephemeral_pubkey.parse()?).is_err()
-            {
+            if policy.automatic_lightning_address.is_none() {
+                continue;
+            }
+            let player = entry.ephemeral_pubkey.parse()?;
+            let Ok(owed) = winner_payout_sats(params, &outcome, &player) else {
+                continue;
+            };
+            if !automatic_payout_allowed(params, &outcome, &player, owed)? {
                 continue;
             }
             // Every claim has the enclave prepare the release again, and it does so a bounded
@@ -867,7 +893,22 @@ impl Coordinator {
             .contract_parameters
             .as_ref()
             .ok_or_else(|| anyhow!("Missing contract parameters"))?;
-        let owed = winner_payout_sats(params, &outcome, &entry.ephemeral_pubkey.parse()?)?;
+        let player = entry.ephemeral_pubkey.parse()?;
+        let owed = winner_payout_sats(params, &outcome, &player)?;
+        let method = serde_json::from_str(&job.request_json)?;
+        // Older workers queued every expiry refund. Retire only unsent automatic claims.
+        // Jobs with an outbox payment have already taken the reconciliation path above.
+        if matches!(method, PayoutMethod::Automatic)
+            && !automatic_payout_allowed(params, &outcome, &player, owed)?
+        {
+            self.competition_store
+                .fail_payout_job_with_reason(
+                    job.id,
+                    "Expiry requires a player-authorized invoice or on-chain settlement".into(),
+                )
+                .await?;
+            return Ok(());
+        }
         if self.competition_store.payout_held(entry.id).await? {
             warn!(
                 "Skipping payout job {} for entry {}: Lightning payout is held",
@@ -893,7 +934,7 @@ impl Coordinator {
                     binding_receipt: binding.binding_receipt,
                     contract_signatures: serde_json::to_string(contract.all_signatures())?,
                     attestation: attestation.map(|scalar| hex::encode(scalar.serialize())),
-                    method: serde_json::from_str(&job.request_json)?,
+                    method,
                     ark_funding,
                 },
             )

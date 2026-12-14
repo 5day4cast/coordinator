@@ -74,6 +74,12 @@ An unknown payment result keeps the existing invoice locked.
 Only a definitive failure permits another live payment for that entry.
 A global payment-hash index prevents one Lightning payment from satisfying two entries.
 
+For an expiry refund, the coordinator and enclave require a verified share for the player in every attested outcome before allowing automatic payment.
+No such share may exceed the refund.
+If either check fails, the coordinator skips automatic payment and retires any unprepared automatic job on its next retry.
+The player can still authorize an invoice if their policy permits it and the payment window remains open, or claim on chain.
+Existing payment outbox items continue through reconciliation.
+
 Preparation retries use the persisted claim ID.
 A paid claim retries escrow release without requesting another invoice or sending another payment.
 Invoice expiry does not invalidate recovery of an already successful payment.

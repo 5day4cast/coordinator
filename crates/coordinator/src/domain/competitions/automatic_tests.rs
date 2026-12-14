@@ -358,6 +358,10 @@ struct Fixture {
 
 impl Fixture {
     async fn new() -> Self {
+        Self::with_expiry(false).await
+    }
+
+    async fn with_expiry(expired: bool) -> Self {
         let directory = tempfile::tempdir().unwrap();
         let database = Self::open(&directory).await;
         let escrow = Arc::new(Escrow::new());
@@ -393,7 +397,15 @@ impl Fixture {
         let loser = Uuid::now_v7();
         let tickets = [Uuid::now_v7(), Uuid::now_v7()];
         let session = session(tickets.map(UserId::from));
-        let params = parameters(coordinator.private_key);
+        let mut params = parameters(coordinator.private_key);
+        if expired {
+            params.event.expiry = Some((now.unix_timestamp() - 60) as u32);
+            params
+                .outcome_payouts
+                .insert(Outcome::Expiry, PayoutWeights::from([(0, 1), (1, 1)]));
+            competition.expiry_broadcasted_at = Some(now);
+            competition.outcome_broadcasted_at = Some(now);
+        }
         let bound_contract = ContractCommitment {
             contract_parameters: params.clone(),
             funding_outpoint: OutPoint::null(),
@@ -401,7 +413,9 @@ impl Fixture {
         *escrow.contract_digest.lock().unwrap() =
             coordinator_escrow::payout::contract_digest(&bound_contract).unwrap();
         competition.event_announcement = Some(params.event.clone());
-        competition.attestation = Some(Scalar::from_slice(&[10; 32]).unwrap().into());
+        if !expired {
+            competition.attestation = Some(Scalar::from_slice(&[10; 32]).unwrap().into());
+        }
         competition.contract_parameters = Some(params.clone());
         competition.funding_outpoint = Some(OutPoint::null());
         competition.signed_contract = Some(sign(params, coordinator.private_key));
@@ -772,6 +786,51 @@ fn session(players: [UserId; 2]) -> DlcKeygenSession {
         aggregate_key: vec![],
         outcome_subset_ids: BTreeMap::new(),
     }
+}
+
+#[tokio::test]
+async fn expiry_retires_old_automatic_claim_without_rescheduling_or_sending() {
+    let f = Fixture::with_expiry(true).await;
+    let store = &f.coordinator.competition_store;
+    let old = store
+        .create_payout_job(
+            f.winner,
+            serde_json::to_string(&PayoutMethod::Automatic).unwrap(),
+        )
+        .await
+        .unwrap();
+    f.tick().await;
+    f.tick().await;
+    let reason: String = sqlx::query_scalar(
+        "SELECT last_error FROM payout_jobs WHERE id = ? AND failed_at IS NOT NULL AND payout_id IS NULL AND prepared_json IS NULL",
+    ).bind(old.to_string()).fetch_one(f.database.read()).await.unwrap();
+    assert!(reason.contains("player-authorized invoice"));
+    assert_eq!(store.payout_claims_used(f.winner).await.unwrap(), 1);
+    assert_eq!(store.payout_claims_used(f.loser).await.unwrap(), 0);
+    assert_eq!(f.escrow.prepare_calls.load(Ordering::SeqCst), 0);
+    f.assert_no_secrets().await;
+    let info = f
+        .coordinator
+        .payout_authorization_info("offline-owner", f.event_id, f.winner)
+        .await
+        .unwrap();
+    assert!(info.allow_invoice_fallback);
+    assert_eq!(info.amount_msat, 50_000_000);
+}
+
+#[test]
+fn automatic_expiry_requires_a_bound_for_every_attested_outcome() {
+    let params = parameters(Scalar::from_slice(&[11; 32]).unwrap());
+    let player = &params.players[0].pubkey;
+    assert!(automatic_payout_allowed(&params, &Outcome::Expiry, player, 100_000).unwrap());
+    assert!(!automatic_payout_allowed(&params, &Outcome::Expiry, player, 99_999).unwrap());
+    assert!(!automatic_payout_allowed(
+        &params,
+        &Outcome::Expiry,
+        &params.players[1].pubkey,
+        100_000
+    )
+    .unwrap());
 }
 
 #[tokio::test]

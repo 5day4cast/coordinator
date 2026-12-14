@@ -478,6 +478,26 @@ pub fn owed_sats(
         .filter(|amount| *amount > 0)
         .ok_or(PayoutError::NotAWinner)
 }
+
+/// Highest satoshi payout owed to `participant_pubkey` across all attested outcomes of `params`.
+/// Returns `NotAWinner` if any attested outcome omits this player. Automatic expiry
+/// requires a verified share for every outcome, as in the enclave settlement check.
+pub fn max_attested_owed_sats(
+    params: &ContractParameters,
+    participant_pubkey: &[u8],
+) -> Result<u64, PayoutError> {
+    let mut max_owed = 0u64;
+    for outcome in params.outcome_payouts.keys() {
+        if matches!(outcome, Outcome::Attestation(_)) {
+            let owed = owed_sats(params, outcome, participant_pubkey)?;
+            if owed > max_owed {
+                max_owed = owed;
+            }
+        }
+    }
+    Ok(max_owed)
+}
+
 #[cfg(test)]
 #[path = "payout_tests.rs"]
 pub(crate) mod tests;
