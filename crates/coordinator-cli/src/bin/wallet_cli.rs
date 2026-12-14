@@ -232,3 +232,87 @@ async fn main() -> Result<()> {
 
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use clap::CommandFactory;
+
+    #[test]
+    fn wallet_cli_metadata_and_subcommands_parse() {
+        let cmd = Cli::command();
+        assert_eq!(cmd.get_name(), "wallet-cli");
+        assert_eq!(
+            cmd.get_about().map(|s| s.to_string()).as_deref(),
+            Some("Bitcoin wallet CLI")
+        );
+
+        let address =
+            Cli::try_parse_from(["wallet-cli", "--config", "wallet.toml", "address"]).unwrap();
+        assert_eq!(address.config.as_deref(), Some("wallet.toml"));
+        assert!(matches!(address.command, Commands::Address));
+
+        let balance = Cli::try_parse_from(["wallet-cli", "--level", "debug", "balance"]).unwrap();
+        let cli_settings: CliSettings = balance.clone().into();
+        assert_eq!(cli_settings.level.as_deref(), Some("debug"));
+        assert!(matches!(balance.command, Commands::Balance));
+
+        let mut settings = WalletSettings::default();
+        settings.apply_cli_overrides(&cli_settings);
+        assert_eq!(settings.level.as_deref(), Some("debug"));
+
+        assert!(matches!(
+            Cli::try_parse_from(["wallet-cli", "sync"]).unwrap().command,
+            Commands::Sync
+        ));
+        assert!(matches!(
+            Cli::try_parse_from(["wallet-cli", "list-utxos"])
+                .unwrap()
+                .command,
+            Commands::ListUtxos
+        ));
+
+        let send = Cli::try_parse_from([
+            "wallet-cli",
+            "send",
+            "--to",
+            "bcrt1qexample",
+            "--amount",
+            "10000",
+            "--max-fee",
+            "500",
+            "--from",
+            "bcrt1qsource",
+            "--utxo",
+            "0000000000000000000000000000000000000000000000000000000000000000:1",
+        ])
+        .unwrap();
+        match send.command {
+            Commands::Send(args) => {
+                assert_eq!(args.to, "bcrt1qexample");
+                assert_eq!(args.amount, 10_000);
+                assert_eq!(args.max_fee, Some(500));
+                assert_eq!(args.from.as_deref(), Some("bcrt1qsource"));
+                assert_eq!(args.utxo.as_deref().map(<[String]>::len), Some(1));
+            }
+            _ => panic!("expected send command"),
+        }
+
+        let sweep = Cli::try_parse_from([
+            "wallet-cli",
+            "sweep",
+            "--to",
+            "bcrt1qsweep",
+            "--max-fee",
+            "250",
+        ])
+        .unwrap();
+        match sweep.command {
+            Commands::Sweep(args) => {
+                assert_eq!(args.to, "bcrt1qsweep");
+                assert_eq!(args.max_fee, Some(250));
+            }
+            _ => panic!("expected sweep command"),
+        }
+    }
+}

@@ -19,11 +19,11 @@ build-release:
 
 # Build the coordinator binary only
 build-coordinator:
-    cargo build --bin coordinator
+    cargo build -p coordinator-cli --bin coordinator
 
 # Build the wallet CLI only
 build-wallet-cli:
-    cargo build --bin wallet-cli
+    cargo build -p coordinator-cli --bin wallet-cli
 
 # Build WASM module
 build-wasm:
@@ -160,19 +160,19 @@ admin-token:
 
 # Run the coordinator server
 run: admin-token
-    cargo run --bin coordinator
+    cargo run -p coordinator-cli --bin coordinator
 
 # Run coordinator with debug logging
 run-debug: admin-token
-    RUST_LOG=debug cargo run --bin coordinator
+    RUST_LOG=debug cargo run -p coordinator-cli --bin coordinator
 
 # Run coordinator with trace logging
 run-trace: admin-token
-    RUST_LOG=trace cargo run --bin coordinator
+    RUST_LOG=trace cargo run -p coordinator-cli --bin coordinator
 
 # Run the wallet CLI
 wallet *args:
-    cargo run --bin wallet-cli -- {{args}}
+    cargo run -p coordinator-cli --bin wallet-cli -- {{args}}
 
 # ============================================
 # E2E Testing (Rust integration tests)
@@ -236,11 +236,11 @@ e2e-mock-ui:
 
 # Run coordinator with e2e mock config (for manual testing)
 run-e2e-mock:
-    cargo run --bin coordinator -- --config ./config/e2e.toml
+    cargo run -p coordinator-cli --bin coordinator -- --config ./config/e2e.toml
 
 # Run coordinator with e2e mock config and debug logging
 run-e2e-mock-debug:
-    RUST_LOG=debug cargo run --bin coordinator -- --config ./config/e2e.toml
+    RUST_LOG=debug cargo run -p coordinator-cli --bin coordinator -- --config ./config/e2e.toml
 
 # ============================================
 # Utility Commands
