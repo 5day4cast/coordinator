@@ -488,6 +488,15 @@ impl CompetitionView {
             .collect()
     }
 
+    pub fn duration_label(&self) -> String {
+        let length = self.end - self.start;
+        let weeks = length.whole_weeks();
+        if self.scoring_rules.is_streak() && weeks > 0 && length == time::Duration::weeks(weeks) {
+            return format!("{weeks} {}", if weeks == 1 { "week" } else { "weeks" });
+        }
+        format::competition_duration(self.start, self.end)
+    }
+
     /// Its entry form while it takes entries, otherwise its leaderboard. A queue that became
     /// one pool goes straight to that pool's, which has the scores.
     pub fn url(&self) -> String {
@@ -1183,7 +1192,7 @@ fn featured_card(competition: &CompetitionView, lobby: &Lobby, now: OffsetDateTi
                     }
                     p class="featured-window" {
                         (format::zoned_time(competition.start, TimeStyle::Weekday)) " · "
-                        (format::competition_duration(competition.start, competition.end)) " · "
+                        (competition.duration_label()) " · "
                         @if competition.scoring_rules.is_streak() {
                             "1 pick per round"
                         } @else {
@@ -1332,10 +1341,7 @@ fn contest_card(competition: &CompetitionView, cities: &[&str], now: OffsetDateT
             None => format!("Prize pool {}", competition.pot()),
         });
     }
-    facts.push(format::competition_duration(
-        competition.start,
-        competition.end,
-    ));
+    facts.push(competition.duration_label());
     facts.push(match competition.queue {
         Queue::Queued(_) => competition.entries(),
         _ => format!("{} entries", competition.entries()),
@@ -1386,7 +1392,7 @@ fn contest_card(competition: &CompetitionView, cities: &[&str], now: OffsetDateT
                     }
                     span class="card-duration cell-duration" {
                         small { "Duration" }
-                        b { (format::competition_duration(competition.start, competition.end)) }
+                        b { (competition.duration_label()) }
                     }
                 }
                 @if let Some(name) = &competition.name {

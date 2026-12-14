@@ -714,12 +714,6 @@ function hidePicksMessage() {
 
 function showPicksLeft(form) {
   if (!document.getElementById("pickCount") || !form) return;
-  if (isStreakForm(form)) {
-    const countEl = document.getElementById("pickCount");
-    if (countEl) countEl.textContent = "Weekly picks open after kickoff";
-    document.getElementById("submitEntry")?.setAttribute("aria-disabled", "false");
-    return;
-  }
   syncCaptainToPicks(form);
   const need = parseInt(form.dataset.maxValues, 10) || 1;
   const made = Object.values(collectPicks(form)).reduce((n, station) => n + Object.keys(station).length, 0);
@@ -1260,7 +1254,9 @@ function showNetworkFee(fee, total) {
 
 // Pay's label, as the form renders it (`pay_label` in mod.rs): "Lock in 9 picks · 5,383 sats".
 function lockInLabel(total) {
-  const picks = parseInt(document.getElementById("entryForm")?.dataset.maxValues, 10) || 1;
+  const form = document.getElementById("entryForm");
+  if (isStreakForm(form)) return `Join Streak · ${formatSats(total)}`;
+  const picks = parseInt(form?.dataset.maxValues, 10) || 1;
   return `Lock in ${picks} ${picks === 1 ? "pick" : "picks"} · ${formatSats(total)}`;
 }
 

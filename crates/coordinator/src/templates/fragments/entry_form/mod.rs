@@ -141,7 +141,9 @@ pub fn entry_form(
     };
     // Settle-only mode says so in a banner at the top instead of beside the button.
     let banner = network_fee == NetworkFee::SettleOnly;
+    let streak = competition.scoring_rules.is_streak();
     let picks_allowed = competition.number_of_values_per_entry;
+    let blocked = paused.is_some() && paid.ticket.is_none();
     // A row is one metric at one station; a competition may take fewer picks than it has rows.
     let rows = (competition.locations.len() * competition.metrics.len()).max(picks_allowed);
     let queue = competition.queue.queued();
@@ -159,7 +161,9 @@ pub fn entry_form(
             @if banner { (entries_paused_banner()) }
 
             header class="entry-head" {
-                p class="entry-kicker" { span class="badge badge-enterable" { "Open" } " Make your picks" }
+                p class="entry-kicker" { span class="badge badge-enterable" { "Open" }
+                    @if streak { " Join Streak / Survivor" } @else { " Make your picks" }
+                }
                 h1 class="title entry-title" { (format::zoned_time(competition.start, TimeStyle::Weekday)) }
                 @if let Some(name) = &competition.name {
                     p class="entry-cities" { (name) }
@@ -168,7 +172,11 @@ pub fn entry_form(
                 }
                 dl class="entry-facts" {
                     div class="fact-lock" {
-                        dt { "Locks in" (tip_start("Picks lock when the observation window starts, and the readings count from then on.")) }
+                        dt {
+                            @if streak { "Entry closes in" } @else {
+                                "Locks in" (tip_start("Picks lock when the observation window starts, and the readings count from then on."))
+                            }
+                        }
                         dd {
                             span class="pixel lock-clock" data-countdown=(competition.start.unix_timestamp()) data-clock {
                                 (format::clock(competition.start - time::OffsetDateTime::now_utc()))
@@ -177,7 +185,7 @@ pub fn entry_form(
                     }
                     div {
                         dt { "Duration" }
-                        dd { (format::competition_duration(competition.start, competition.end)) }
+                        dd { (competition.duration_label()) }
                     }
                     div {
                         dt { "Entry fee" }
@@ -226,11 +234,11 @@ pub fn entry_form(
 
             div class="entry-layout" {
                 div class="entry-main" {
-                    @if competition.scoring_rules.is_streak() {
+                    @if streak {
                         div class="notification is-info is-light" {
                             p class="has-text-weight-semibold mb-1" { "Weekly Streak / Survivor Pool" }
                             p {
-                                "No upfront picks needed. Join the pool now — once the season kicks off, come back each week to make 1 pick (Not Under or Not Over against that week's calibrated line). Miss a weekly window and you're out; longest streak wins the pot."
+                                "Join now without making a pick. After kickoff, return to this competition to make one pick per round."
                             }
                         }
                     }
@@ -247,7 +255,7 @@ pub fn entry_form(
                          data-kind=[queue.map(|_| "queued")]
                          data-pool-min-players=[queue.and_then(|queue| queue.min_players)]
                          data-pool-max-players=[queue.map(|queue| queue.max_players)] {
-                        @if !competition.scoring_rules.is_streak() {
+                        @if !streak {
                             (forecast_choices(
                                 &competition.id,
                                 forecasts,
@@ -265,13 +273,16 @@ pub fn entry_form(
                 aside class="entry-panel" aria-label="Your entry" {
                     div class="entry-panel-head" {
                         h2 { "Your entry" }
-                        span class="pick-count" id="pickCount" { "0 of " (picks_allowed) }
+                        @if !streak {
+                            span class="pick-count" id="pickCount" { "0 of " (picks_allowed) }
+                        }
                     }
-                    div class="pick-meter" id="pickMeter" aria-hidden="true" {
-                        @for _ in 0..picks_allowed { i {} }
+                    @if !streak {
+                        div class="pick-meter" id="pickMeter" aria-hidden="true" {
+                            @for _ in 0..picks_allowed { i {} }
+                        }
+                        ul class="pick-summary" id="pickSummary" {}
                     }
-                    // The picks made so far, one line each (`entry_form.js`).
-                    ul class="pick-summary" id="pickSummary" {}
 
                     (payout_line(&competition.id, terms, destination))
 
@@ -282,6 +293,8 @@ pub fn entry_form(
                             div id="entriesPaused" class="notification is-warning" { (reason) }
                         }
                         @let pay_label = match network_fee.sats() {
+                            Some(fee) if streak => format!("Join Streak · {}", sats(competition.ticket_price + fee)),
+                            None if streak => "Join Streak".to_string(),
                             Some(fee) => pay_label(picks_allowed, competition.ticket_price + fee),
                             None => "Lock in picks".to_string(),
                         };
@@ -294,9 +307,9 @@ pub fn entry_form(
                         // relabels the button when the paid notice comes or goes with a log-in, and hides
                         // it while the notice says no ticket would be issued; while entries are paused
                         // there is no price to go back to.
-                        // No picks yet, so Pay looks unavailable until `entry_form.js` counts them all.
+                        // Only forms with upfront picks wait for a selection event.
                         button type="button" id="submitEntry" class=(pay_class)
-                               disabled[paused.is_some() && paid.ticket.is_none()] aria-disabled="true"
+                               disabled[blocked] aria-disabled=(if streak && !blocked { "false" } else { "true" })
                                data-pay-label=[paused.is_none().then_some(&pay_label)] {
                             @if paid.ticket.is_some() {
                                 (FINISH_LABEL)
@@ -360,7 +373,7 @@ fn scoring_line(competition: &CompetitionView) -> String {
                 .to_string()
         }
         ScoringRules::Streak => {
-            "Season-long weekly Streak / Survivor: pool buy-ins at kickoff, then make 1 pick each week (Not Under or Not Over against that week's calibrated line). Lose your strikes or miss a weekly window and you're out; longest streak (broken by margin) wins the pot."
+            "Choose Not Under or Not Over each round. The longest streak wins, with cumulative margin breaking ties."
                 .to_string()
         }
         ScoringRules::Lines => format!(
@@ -417,7 +430,7 @@ pub fn paid_notice(
             data-entry-key=[ticket.and_then(|ticket| ticket.ephemeral_pubkey.as_deref())] {
             @if let Some(ticket) = ticket {
                 p class="notification is-info paid-entry" {
-                    "Paid — make your picks to finish entering; "
+                    "Paid — finish your entry. "
                     (format::duration(ticket.finish_by - now)) " left."
                 }
             }
@@ -451,7 +464,7 @@ pub fn unpaid_notice(
                     @if let Some(expires) = ticket.invoice_expires_at {
                         "; its invoice expires in " (format::duration(expires - now))
                     }
-                    ". Make your picks and press Pay to pay it."
+                    ". Continue below to pay the existing invoice."
                 }
             }
         }
@@ -566,7 +579,7 @@ pub fn payout_line(
                     "Winners of this competition submit a Lightning invoice after the result."
                 }
                 (_, PayoutDestination::LoggedOut) => {
-                    "Build your entry, then log in to lock it in. Your picks stay here."
+                    "Log in to complete your entry."
                 }
                 (_, PayoutDestination::Address(address)) => {
                     "Winnings"
@@ -878,7 +891,7 @@ mod tests {
         assert!(html.contains(r#"id="entryUnpaid""#));
         assert!(html.contains(&format!(r#"data-ticket-id="{}""#, ticket.ticket_id)));
         assert!(html.contains("You have an unpaid entry; its invoice expires in 42 min."));
-        assert!(html.contains("Make your picks and press Pay to pay it."));
+        assert!(html.contains("Continue below to pay the existing invoice."));
         // Reloaded on log-in and log-out, signed (htmx_auth.js), without touching the picks.
         assert!(html.contains(r#"hx-get="/competitions/c1/entry-form/unpaid""#));
         assert!(html.contains(r#"hx-trigger="fw:login from:body, fw:logout from:body""#));
@@ -889,7 +902,7 @@ mod tests {
             ..ticket
         };
         let html = unpaid_notice("c1", Some(&waiting), now).into_string();
-        assert!(html.contains("You have an unpaid entry. Make your picks"));
+        assert!(html.contains("You have an unpaid entry. Continue below"));
 
         let none = unpaid_notice("c1", None, now).into_string();
         assert!(
@@ -947,7 +960,7 @@ mod tests {
         assert!(html.contains(&format!(r#"data-ticket-id="{}""#, ticket.ticket_id)));
         assert!(html.contains(&format!(r#"data-entry-id="{}""#, ticket.entry_id)));
         assert!(html.contains(r#"data-entry-key="02aa""#));
-        assert!(html.contains("Paid — make your picks to finish entering; 42 min left."));
+        assert!(html.contains("Paid — finish your entry. 42 min left."));
         // Reloaded on log-in and log-out, signed (htmx_auth.js), without touching the picks.
         assert!(html.contains(r#"hx-get="/competitions/c1/entry-form/paid""#));
         assert!(html.contains(r#"hx-trigger="fw:login from:body, fw:logout from:body""#));
@@ -979,7 +992,7 @@ mod tests {
             .into_string()
         };
         let html = form(Some(&ticket), NetworkFee::Estimate(50));
-        let notice = html.find("Paid — make your picks").unwrap();
+        let notice = html.find("Paid — finish your entry").unwrap();
         let button = html.find(r#"id="submitEntry""#).unwrap();
         assert!(notice < button);
         assert!(html[notice..button].contains(" min left."));
@@ -999,7 +1012,7 @@ mod tests {
         );
         assert!(paused[button..].contains(">Enter</button>"));
         let unpaid = form(None, NetworkFee::Estimate(50));
-        assert!(!unpaid.contains("Paid — make"));
+        assert!(!unpaid.contains("Paid — finish"));
         assert!(unpaid.contains(" sats</button>"));
     }
 
@@ -1203,6 +1216,54 @@ mod tests {
             paid,
         )
         .into_string()
+    }
+
+    #[test]
+    fn streak_is_ready_to_join_on_first_render_without_pick_inputs() {
+        let mut competition = view("weekly", Phase::Upcoming, 60);
+        competition.scoring_rules = ScoringRules::Streak;
+        competition.number_of_values_per_entry = 1;
+        competition.end = competition.start + time::Duration::weeks(12);
+        let render = |fee| {
+            entry_form(
+                &competition,
+                &Forecasts::Ready {
+                    stations: vec![],
+                    pins: vec![],
+                },
+                Some(&terms(true)),
+                &PayoutDestination::Address("player@example.org".into()),
+                fee,
+                None,
+                PaidNotice::default(),
+            )
+            .into_string()
+        };
+        let html = render(NetworkFee::Estimate(50));
+        assert!(html.contains(r#"data-scoring-rules="streak""#));
+        assert!(html.contains("12 weeks"));
+        for wrong in [
+            "pickCount",
+            "pickMeter",
+            "pickSummary",
+            "Make your picks",
+            "Lock in",
+            r#"class="pick-row""#,
+            r#"type="radio""#,
+        ] {
+            assert!(!html.contains(wrong), "{wrong}");
+        }
+        let button = html
+            .split_once(r#"id="submitEntry""#)
+            .unwrap()
+            .1
+            .split_once("</button>")
+            .unwrap()
+            .0;
+        assert!(button.contains(r#"aria-disabled="false""#));
+        assert!(!button.contains(" disabled"));
+        assert!(button.ends_with(">Join Streak · 5,300 sats"));
+        assert!(render(NetworkFee::SettleOnly).contains(r#"disabled aria-disabled="true""#));
     }
 
     #[test]
@@ -1661,7 +1722,7 @@ mod tests {
     fn a_logged_out_visitor_is_asked_to_log_in_and_nothing_more() {
         let line =
             payout_line("c1", Some(&terms(false)), &PayoutDestination::LoggedOut).into_string();
-        assert!(line.contains("log in to lock it in"));
+        assert!(line.contains("Log in to complete your entry."));
         assert!(!line.contains("returns to your wallet"));
     }
 

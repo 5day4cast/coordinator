@@ -85,7 +85,7 @@ function load(page, document, fetch) {
   const window = page.htmx ? { htmx: page.htmx } : {};
   const entryForm = loadBundle(["fragments/entry_form/entry_form.js"],
     { ...page, window, document, fetch, crypto: webcrypto, TextEncoder, console, session, isLoggedIn },
-    ["submitEntry", "collectPicks", "togglePick", "unpickWithSpace", "ticketPriceSats", "loadEntryTerms", "Entry", "labelPay"]);
+    ["submitEntry", "collectPicks", "togglePick", "unpickWithSpace", "ticketPriceSats", "loadEntryTerms", "Entry", "labelPay", "showNetworkFee"]);
   assert.deepEqual(Object.keys(window), page.htmx ? ["htmx"] : [], "nothing is put on window");
   return entryForm;
 }
@@ -1382,7 +1382,9 @@ test("showdown entry requires starring a Captain pick and submits it in the entr
 test("streak entry submits with empty upfront picks and no captain required", async () => {
   const { sandbox, elements, entries } = payingPlayer({ paid: PAID });
   elements.entryForm.dataset.scoringRules = "streak";
-  elements.entryForm.dataset.maxValues = "0";
+  elements.entryForm.dataset.maxValues = "1";
+  sandbox.showNetworkFee(52, 5302);
+  assert.equal(elements.submitEntry.textContent, "Join Streak · 5,302 sats");
   await sandbox.submitEntry();
   assert.equal(entries().length, 1);
   assert.deepEqual(JSON.parse(JSON.stringify(entries()[0].body.expected_observations)), []);

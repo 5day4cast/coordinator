@@ -1219,7 +1219,11 @@ pub async fn entry_form_fragment(
     page(
         &headers,
         &state,
-        "Make picks · 5day4cast",
+        if view.scoring_rules.is_streak() {
+            "Join Streak · 5day4cast"
+        } else {
+            "Make picks · 5day4cast"
+        },
         content,
         Caching::Private,
     )
