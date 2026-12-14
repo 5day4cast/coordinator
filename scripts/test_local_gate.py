@@ -284,6 +284,61 @@ class LocalGateScopingTest(unittest.TestCase):
             ],
         )
 
+    def test_ui_assets_crate_scopes_to_assets_and_coordinator_with_ui_unit(self):
+        stdout, _, cmds = self.run_gate(
+            env_overrides={
+                "ORDER_UP_TIER": "scoped",
+                "ORDER_UP_PACKAGES": "coordinator coordinator-ui-assets",
+                "ORDER_UP_CARGO_P_ARGS": "-p coordinator -p coordinator-ui-assets",
+                "ORDER_UP_CHANGED_FILES": "crates/coordinator-ui-assets/build.rs",
+            }
+        )
+        self.assertEqual(
+            cmds,
+            [
+                ["cargo", "fmt", "--all", "--check"],
+                [
+                    "cargo",
+                    "clippy",
+                    "--locked",
+                    "-p",
+                    "coordinator",
+                    "-p",
+                    "coordinator-ui-assets",
+                    "--all-targets",
+                    "--",
+                    "-D",
+                    "warnings",
+                    "-A",
+                    "clippy::double_must_use",
+                ],
+                [
+                    "cargo",
+                    "nextest",
+                    "run",
+                    "--locked",
+                    "-p",
+                    "coordinator",
+                    "-p",
+                    "coordinator-ui-assets",
+                    "--no-tests=fail",
+                ],
+                [
+                    "cargo",
+                    "test",
+                    "--locked",
+                    "-p",
+                    "coordinator",
+                    "-p",
+                    "coordinator-ui-assets",
+                    "--doc",
+                ],
+                UI_UNIT,
+            ],
+        )
+        self.assertIn("fuzz: skipping (no matching changed files)", stdout)
+        self.assertIn("proptest: skipping (no matching changed files)", stdout)
+
     def test_custody_path_runs_full_coordinator_proptest_and_fuzz(self):
         _, _, cmds = self.run_gate(
             env_overrides={

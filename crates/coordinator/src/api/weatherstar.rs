@@ -6,8 +6,7 @@ use axum::{
     http::{header, StatusCode},
     response::{IntoResponse, Response},
 };
-
-include!(concat!(env!("OUT_DIR"), "/weatherstar.rs"));
+use coordinator_ui_assets::WEATHERSTAR;
 
 pub const WEATHERSTAR_PREFIX: &str = "/weatherstar/";
 

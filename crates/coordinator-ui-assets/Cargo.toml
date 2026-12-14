@@ -1,0 +1,22 @@
+[package]
+name = "coordinator-ui-assets"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Bundled and minified browser assets for the coordinator UI"
+
+[dependencies]
+
+[build-dependencies]
+# Pinned: oxc's 0.x API changes between releases. Keep the same version as the
+# synth crate and the oracle so one minifier builds every site.
+oxc = { version = "=0.151.0", default-features = false, features = ["codegen", "minifier"] }
+lightningcss = { version = "=1.0.0-alpha.72", default-features = false }
+sha2.workspace = true
+hex.workspace = true
+
+[dev-dependencies]
+sha2.workspace = true
+hex.workspace = true
+tempfile = "3"

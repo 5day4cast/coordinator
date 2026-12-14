@@ -1630,6 +1630,7 @@ dependencies = [
  "coordinator-escrow",
  "coordinator-escrow-verifier",
  "coordinator-recover",
+ "coordinator-ui-assets",
  "dashmap",
  "dlctix",
  "electrum-client",
@@ -1648,7 +1649,6 @@ dependencies = [
  "libc",
  "libsqlite3-sys",
  "lightning-invoice",
- "lightningcss",
  "log",
  "maplit",
  "maud",
@@ -1657,7 +1657,6 @@ dependencies = [
  "mockall",
  "nostr",
  "openssl",
- "oxc",
  "pem-rfc7468",
  "prometheus",
  "proptest",
@@ -1976,6 +1975,17 @@ dependencies = [
  "tower-http 0.5.2",
  "uuid",
  "zeroize",
+]
+
+[[package]]
+name = "coordinator-ui-assets"
+version = "2.34.0"
+dependencies = [
+ "hex",
+ "lightningcss",
+ "oxc",
+ "sha2 0.10.9",
+ "tempfile",
 ]
 
 [[package]]

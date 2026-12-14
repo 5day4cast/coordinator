@@ -94,6 +94,7 @@ jobs:
               - '!**/*.md'
             e2e:
               - 'crates/coordinator/**'
+              - 'crates/coordinator-ui-assets/**'
               - 'crates/coordinator-core/**'
               - 'crates/coordinator-ark/**'
               - 'crates/coordinator-ark-escrow/**'
@@ -124,6 +125,7 @@ jobs:
               - '!**/*.md'
             ui_unit:
               - 'crates/coordinator/src/templates/**'
+              - 'crates/coordinator-ui-assets/**'
               - 'crates/coordinator-recover-wasm/page/**'
               - 'e2e/unit/**'
               - 'vendor/**'

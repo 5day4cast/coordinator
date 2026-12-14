@@ -12,9 +12,10 @@ default = []
 e2e-testing = []
 
 [package.metadata.cargo-machete]
-ignored = ["blake2", "h2", "hex", "libsqlite3-sys", "lightningcss", "openssl", "oxc"]
+ignored = ["blake2", "h2", "hex", "libsqlite3-sys", "openssl"]
 
 [dependencies]
+coordinator-ui-assets.workspace = true
 coordinator-ark.workspace = true
 coordinator-ark-escrow.workspace = true
 coordinator-escrow.workspace = true
@@ -135,14 +136,6 @@ maplit = "1.0.2"
 mockall = "0.11"
 tokio-test = "0.4"
 env_logger = "0.11.6"
-
-[build-dependencies]
-# Pinned: oxc's 0.x API changes between releases. Keep the same version as the
-# synth crate and the oracle so one minifier builds every site.
-oxc = { version = "=0.151.0", default-features = false, features = ["codegen", "minifier"] }
-lightningcss = { version = "=1.0.0-alpha.72", default-features = false }
-sha2 = "0.10"
-hex = "0.4"
 
 [[bin]]
 name = "coordinator"
