@@ -1,5 +1,6 @@
 //! Keep a competition open for visitors: one anyone can enter, with time left to do it.
 //!
+//! With a dedicated Streak lane, each format has its own deadline and start grace period.
 //! Every check lists the coordinator's competitions and counts those that are listed, still take
 //! entries, have room, and close their entries at least `min_minutes_left` from now. The
 //! keep-open lane's next run starts `start_ahead_minutes` before the last of them stops
@@ -160,6 +161,36 @@ impl LaneStart {
     }
 }
 
+struct Target {
+    name: String,
+    format: Format,
+    start: Arc<LaneStart>,
+    requested: Option<tokio::time::Instant>,
+}
+
+enum Format {
+    Any,
+    Regular,
+    Streak,
+}
+
+impl Target {
+    fn covered(&self, lasting: &[(&CompetitionResponse, Duration)]) -> bool {
+        lasting.iter().any(|(competition, _)| match self.format {
+            Format::Any => true,
+            Format::Regular => !competition.is_streak(),
+            Format::Streak => competition.is_streak(),
+        })
+    }
+
+    fn recent(&mut self, grace: std::time::Duration) -> bool {
+        if self.start.take_failed() {
+            self.requested = None;
+        }
+        self.requested.is_some_and(|at| at.elapsed() < grace) || self.start.recent(grace)
+    }
+}
+
 /// Checks visitors' entry forms, optionally starting the keep-open lane early.
 /// Without a scheduling configuration, this only observes existing competitions.
 #[derive(Default)]
@@ -167,8 +198,7 @@ pub struct KeepOpen {
     config: Option<KeepOpenConfig>,
     /// What a ticket of the lane's runs costs before fees, to tell if fees pause entries.
     entry_fee: u64,
-    last_start: Option<tokio::time::Instant>,
-    lane_start: Arc<LaneStart>,
+    targets: Vec<Target>,
     /// The pause is logged when it starts, not at every check.
     paused: bool,
     /// The competitions the last check found open, and their stations.
@@ -181,18 +211,42 @@ pub struct KeepOpen {
 }
 
 impl KeepOpen {
-    pub fn new(config: KeepOpenConfig, entry_fee: u64, lane_start: Arc<LaneStart>) -> Self {
+    pub fn new(config: KeepOpenConfig, entry_fee: u64) -> Self {
+        let mut targets = vec![Target {
+            name: config.lane.clone(),
+            format: if config.streak_lane.is_some() {
+                Format::Regular
+            } else {
+                Format::Any
+            },
+            start: Arc::default(),
+            requested: None,
+        }];
+        if let Some(name) = &config.streak_lane {
+            targets.push(Target {
+                name: name.clone(),
+                format: Format::Streak,
+                start: Arc::default(),
+                requested: None,
+            });
+        }
         Self {
             config: Some(config),
             entry_fee,
-            last_start: None,
-            lane_start,
+            targets,
             paused: false,
             open_now: Vec::new(),
             forms: None,
             forms_loaded: None,
             form_seen: HashMap::new(),
         }
+    }
+
+    pub fn starts(&self) -> HashMap<String, Arc<LaneStart>> {
+        self.targets
+            .iter()
+            .map(|target| (target.name.clone(), target.start.clone()))
+            .collect()
     }
 
     fn min_left(&self) -> Duration {
@@ -227,24 +281,30 @@ impl KeepOpen {
             ));
         };
         // Those with long enough left that the next run need not start yet.
-        let lasting = open_competitions(
+        let lasting = open_to_visitors(
             &listed,
             now,
             self.min_left() + Duration::minutes(config.start_ahead_minutes as i64),
         );
         let grace = std::time::Duration::from_secs(config.min_minutes_left * 60);
-        // A start that created no competition is not one to wait for.
-        if self.lane_start.take_failed() {
-            self.last_start = None;
+        let mut due = Vec::new();
+        let mut starting = false;
+        for target in &mut self.targets {
+            let recent = target.recent(grace);
+            if !target.covered(&lasting) {
+                if recent {
+                    starting = true;
+                } else {
+                    due.push(target);
+                }
+            }
         }
-        let recently =
-            self.last_start.is_some_and(|at| at.elapsed() < grace) || self.lane_start.recent(grace);
         let forms = self.forms;
-        if lasting.competitions > 0 || recently {
+        if due.is_empty() {
             return Ok((
                 OpenStatus {
                     open,
-                    starting: lasting.competitions == 0,
+                    starting,
                     forms,
                 },
                 false,
@@ -252,7 +312,7 @@ impl KeepOpen {
         }
         if let Some(reason) = client.entries_paused(self.entry_fee).await? {
             if !self.paused {
-                info!("No competition stays open for visitors, but the coordinator refuses tickets now; trying again at the next check: {reason}");
+                info!("A signup needs replacing, but the coordinator refuses tickets now; trying again at the next check: {reason}");
             }
             self.paused = true;
             return Ok((
@@ -268,19 +328,14 @@ impl KeepOpen {
             info!("The coordinator takes tickets again");
         }
         self.paused = false;
-        self.last_start = Some(tokio::time::Instant::now());
-        crate::server::metrics::record_keep_open_start();
-        if open.competitions == 0 {
+        for target in due {
             info!(
-                "No competition is open for visitors; lane {} starts its next run now",
-                config.lane
+                "Starting lane {} to keep entries open for visitors",
+                target.name
             );
-        } else {
-            info!(
-                "The last competition open for visitors stops counting in under {} minutes; lane \
-                 {} starts its next run now",
-                config.start_ahead_minutes, config.lane
-            );
+            target.requested = Some(tokio::time::Instant::now());
+            target.start.notify.notify_one();
+            crate::server::metrics::record_keep_open_start();
         }
         Ok((
             OpenStatus {
@@ -360,7 +415,7 @@ impl KeepOpen {
         self.forms
     }
 
-    /// Check every `check_interval_secs`, waking the lane through `lane_start` when a run is needed,
+    /// Check every `check_interval_secs`, waking each uncovered lane when a run is needed,
     /// loading the open competitions' entry forms when they are due, and keeping `status` current
     /// for the dashboard.
     pub async fn run(mut self, client: CoordinatorClient, db: SynthDb, status: SharedOpenStatus) {
@@ -378,11 +433,8 @@ impl KeepOpen {
         loop {
             checks.tick().await;
             match self.check(&client).await {
-                Ok((open, starting)) => {
+                Ok((open, _)) => {
                     publish(open);
-                    if starting {
-                        self.lane_start.notify.notify_one();
-                    }
                     if self.forms_due() {
                         let forms = self.check_forms(&client, &db).await;
                         publish(OpenStatus { forms, ..open });
@@ -478,12 +530,12 @@ mod tests {
         let mut keep = KeepOpen::new(
             KeepOpenConfig {
                 lane: "open".into(),
+                streak_lane: None,
                 min_minutes_left: 30,
                 check_interval_secs: 60,
                 start_ahead_minutes: 5,
             },
             1000,
-            Arc::new(LaneStart::default()),
         );
 
         let (status, start) = keep.check(&client).await.unwrap();
@@ -498,13 +550,13 @@ mod tests {
         assert!(!start && status.starting);
         assert_eq!(asked.load(Ordering::SeqCst), 2);
         // A regular lane start gets the same grace period, without a keep-open request.
-        keep.last_start = None;
-        keep.lane_start.record();
+        keep.targets[0].requested = None;
+        keep.targets[0].start.record();
         let (status, start) = keep.check(&client).await.unwrap();
         assert!(!start && status.starting);
         assert_eq!(asked.load(Ordering::SeqCst), 2);
         // A start that created no competition does not hold the next one back.
-        keep.lane_start.failed();
+        keep.targets[0].start.failed();
         let (status, start) = keep.check(&client).await.unwrap();
         assert!(start && status.starting, "tried again at the next check");
         assert_eq!(asked.load(Ordering::SeqCst), 3);
@@ -519,10 +571,33 @@ mod tests {
     fn config(start_ahead_minutes: u64) -> KeepOpenConfig {
         KeepOpenConfig {
             lane: "open".into(),
+            streak_lane: None,
             min_minutes_left: 30,
             check_interval_secs: 60,
             start_ahead_minutes,
         }
+    }
+
+    #[test]
+    fn a_streak_signup_does_not_cover_the_regular_lane() {
+        let competition: CompetitionResponse = serde_json::from_value(serde_json::json!({
+            "id": Uuid::now_v7(), "created_at": "2026-10-01T00:00:00Z", "kind": "queued",
+            "event_submission": { "scoring_rules": "streak", "locations": ["KSTS"] },
+            "pool_rules": {"min_players": 2, "max_players": 20},
+            "entries": 1, "max_entries": 20, "total_entries": 1
+        }))
+        .unwrap();
+        let lasting = [(&competition, Duration::hours(2))];
+        let keep = KeepOpen::new(
+            KeepOpenConfig {
+                streak_lane: Some("weekly".into()),
+                ..config(5)
+            },
+            1000,
+        );
+        assert!(!keep.targets[0].covered(&lasting));
+        assert!(keep.targets[1].covered(&lasting));
+        assert!(KeepOpen::new(config(5), 1000).targets[0].covered(&lasting));
     }
 
     /// Manual-only Synth still checks public forms, including competitions near closing.
@@ -639,12 +714,27 @@ mod tests {
         let client = CoordinatorClient::new(&url, None);
 
         // With thirty-three minutes left it is open, and without a head start nothing is due.
-        let mut waits = KeepOpen::new(config(0), 1000, Arc::new(LaneStart::default()));
+        let mut waits = KeepOpen::new(config(0), 1000);
         let (status, start) = waits.check(&client).await.unwrap();
         assert!(!start && !status.starting);
         assert_eq!(status.open.competitions, 1);
+        let mut dual = KeepOpen::new(
+            KeepOpenConfig {
+                streak_lane: Some("weekly".into()),
+                ..config(0)
+            },
+            1000,
+        );
+        let starts = dual.starts();
+        let (status, start) = dual.check(&client).await.unwrap();
+        assert!(status.starting && start);
+        assert!(dual.targets[0].requested.is_none());
+        assert!(dual.targets[1].requested.is_some());
+        assert!(!dual.check(&client).await.unwrap().1);
+        starts["weekly"].failed();
+        assert!(dual.check(&client).await.unwrap().1);
         // Five minutes ahead, it stops counting too soon to wait for.
-        let mut ahead = KeepOpen::new(config(5), 1000, Arc::new(LaneStart::default()));
+        let mut ahead = KeepOpen::new(config(5), 1000);
         let (status, start) = ahead.check(&client).await.unwrap();
         assert!(start && status.starting);
         assert_eq!(
@@ -697,7 +787,7 @@ mod tests {
         let db = SynthDb::new(directory.path().join("synth.db").to_str().unwrap())
             .await
             .unwrap();
-        let mut keep = KeepOpen::new(config(5), 1000, Arc::new(LaneStart::default()));
+        let mut keep = KeepOpen::new(config(5), 1000);
 
         assert!(keep.forms_due(), "never loaded");
         assert_eq!(keep.check_forms(&client, &db).await, None, "none is open");

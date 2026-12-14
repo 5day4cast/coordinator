@@ -771,6 +771,8 @@ struct Sections<'a> {
     /// The competition to act on now, above every tab: the soonest to enter, or with none open
     /// the next live one to end.
     featured: Option<&'a CompetitionView>,
+    /// The other format, already in the list on the Open tab.
+    companion: Option<&'a CompetitionView>,
 }
 
 impl<'a> Sections<'a> {
@@ -811,6 +813,14 @@ impl<'a> Sections<'a> {
             .or_else(|| live.first())
             .copied();
 
+        let companion = featured
+            .filter(|first| first.can_enter && options.tab != Tab::Open)
+            .and_then(|first| {
+                open.iter().copied().find(|other| {
+                    other.can_enter
+                        && other.scoring_rules.is_streak() != first.scoring_rules.is_streak()
+                })
+            });
         let (mut page, mut pages) = (0, 1);
         match options.tab {
             Tab::Open => {
@@ -855,6 +865,7 @@ impl<'a> Sections<'a> {
             pages,
             cancelled,
             featured,
+            companion,
         }
     }
 
@@ -869,6 +880,7 @@ impl<'a> Sections<'a> {
             .copied();
         self.featured
             .into_iter()
+            .chain(self.companion)
             .chain(without(&listed.collect::<Vec<_>>(), self.featured))
     }
 }
@@ -955,6 +967,9 @@ pub fn lobby_page(
             hx-select="#competitions-page"
             hx-swap="outerHTML" {
             (intro(sections.featured, lobby, now))
+            @if let Some(other) = sections.companion {
+                (list(&[other], lobby, now))
+            }
             (full_list(&sections, options, lobby, now))
         }
     }
@@ -1159,7 +1174,9 @@ fn featured_card(competition: &CompetitionView, lobby: &Lobby, now: OffsetDateTi
             div class="featured-body" {
                 div class="featured-main" {
                     p class="featured-kicker" {
-                        (list_badge(competition)) @if live { " Ends in" } @else { " Picks lock in" }
+                        (list_badge(competition))
+                        @if competition.scoring_rules.is_streak() { " Streak / Survivor" }
+                        @if live { " Ends in" } @else if competition.scoring_rules.is_streak() { " · Entry closes in" } @else { " Picks lock in" }
                     }
                     p class="pixel featured-clock" data-countdown=(until.unix_timestamp()) data-clock {
                         (format::clock(until - now))
@@ -1167,7 +1184,11 @@ fn featured_card(competition: &CompetitionView, lobby: &Lobby, now: OffsetDateTi
                     p class="featured-window" {
                         (format::zoned_time(competition.start, TimeStyle::Weekday)) " · "
                         (format::competition_duration(competition.start, competition.end)) " · "
-                        (competition.number_of_values_per_entry) " picks"
+                        @if competition.scoring_rules.is_streak() {
+                            "1 pick per round"
+                        } @else {
+                            (competition.number_of_values_per_entry) " picks"
+                        }
                         @if let Some(queue) = competition.queue.queued().filter(|queue| queue.pools.len() > 1) {
                             " · " (queue.pools.len()) " pools"
                         }
@@ -1202,7 +1223,7 @@ fn featured_card(competition: &CompetitionView, lobby: &Lobby, now: OffsetDateTi
                     a class="button is-primary is-fullwidth is-medium"
                       href=(competition.url()) hx-get=(competition.url())
                       hx-target="#main-content" hx-push-url="true" {
-                        @if competition.can_enter { "Make picks" } @else { "Watch live" }
+                        @if competition.can_enter { (entry_action(competition)) } @else { "Watch live" }
                     }
                 }
                 @if let Some((stations, pins)) = lobby.weather.as_ref().filter(|(_, pins)| !pins.is_empty()) {
@@ -1279,12 +1300,20 @@ pub fn competition_row(competition: &CompetitionView, now: OffsetDateTime) -> Ma
     contest_card(competition, &[], now)
 }
 
+fn entry_action(competition: &CompetitionView) -> &'static str {
+    if competition.scoring_rules.is_streak() {
+        "Join Streak"
+    } else {
+        "Make picks"
+    }
+}
+
 /// One competition as a ticket: when it starts, how long it runs, its cities and seats, with a
 /// stub for its prize pool and what it costs. The whole card links to its entry form or
 /// leaderboard.
 fn contest_card(competition: &CompetitionView, cities: &[&str], now: OffsetDateTime) -> Markup {
     let action = if competition.can_enter {
-        "Make picks"
+        entry_action(competition)
     } else if competition.phase == Phase::Cancelled {
         "Details"
     } else if competition.phase == Phase::Live {
@@ -1321,7 +1350,12 @@ fn contest_card(competition: &CompetitionView, cities: &[&str], now: OffsetDateT
           hx-target="#main-content" hx-push-url="true" {
             span class="ticket-main" {
                 span class="card-head" {
-                    span class="cell-status" { (list_badge(competition)) }
+                    span class="cell-status" {
+                        (list_badge(competition))
+                        @if competition.scoring_rules.is_streak() {
+                            span class="cell-note" { "Streak / Survivor" }
+                        }
+                    }
                     span class="cell-window" {
                         span class="card-title" { (format::zoned_time(competition.start, format::TimeStyle::Weekday)) }
                         @match competition.phase {
@@ -1469,6 +1503,31 @@ pub(crate) mod tests {
                 rest[..rest.find('"').unwrap()].to_owned()
             })
             .collect()
+    }
+
+    #[test]
+    fn lobby_offers_both_formats_once_regardless_of_which_locks_first() {
+        for offset in [30, 90] {
+            let mut streak = queued("weekly", 1);
+            streak.start = NOW + time::Duration::minutes(offset);
+            streak.scoring_rules = ScoringRules::Streak;
+            let games = [queued("regular", 1), streak];
+            for tab in [Tab::Open, Tab::Live, Tab::Finished] {
+                let options = ListOptions {
+                    tab,
+                    ..Default::default()
+                };
+                let page = competitions_page(&games, &options, NOW).into_string();
+                assert_eq!(page.matches("Streak / Survivor").count(), 1);
+                assert_eq!(page.matches("Join Streak").count(), 1);
+                assert_eq!(page.matches("Make picks").count(), 1);
+                assert!(page.contains("/competitions/weekly/entry-form"));
+                assert!(page.contains("/competitions/regular/entry-form"));
+                let mut ids = shown_ids(&games, &options);
+                ids.sort();
+                assert_eq!(ids, ["regular", "weekly"]);
+            }
+        }
     }
 
     /// Each tab lists its own; the Final tab puts those awaiting results first and the newest

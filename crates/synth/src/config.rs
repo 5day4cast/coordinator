@@ -108,6 +108,8 @@ fn default_scenario() -> String {
 pub struct KeepOpenConfig {
     /// The lane whose next run starts early; it must backfill.
     pub lane: String,
+    /// If set, keep this Streak lane and the regular lane open independently.
+    pub streak_lane: Option<String>,
     #[serde(default = "default_min_minutes_left")]
     pub min_minutes_left: u64,
     #[serde(default = "default_check_interval_secs")]
@@ -137,28 +139,44 @@ impl KeepOpenConfig {
             self.check_interval_secs > 0,
             "scheduler.keep_open.check_interval_secs must be positive"
         );
-        let lane = lanes
-            .iter()
-            .find(|lane| lane.name == self.lane)
-            .ok_or_else(|| {
-                anyhow::anyhow!(
-                    "scheduler.keep_open.lane names {}, which is not a lane",
-                    self.lane
-                )
-            })?;
+        use crate::scenarios::queued::{QUEUED_ONE_POOL, QUEUED_STREAK};
+        let regular = Self::checked_lane(lanes, &self.lane)?;
+        if let Some(name) = &self.streak_lane {
+            let streak = Self::checked_lane(lanes, name)?;
+            anyhow::ensure!(
+                name != &self.lane && regular.streak.is_none()
+                    && regular.scenarios.iter().all(|s| s == QUEUED_ONE_POOL)
+                    && streak.streak.is_some()
+                    && streak.scenarios.iter().all(|s| s == QUEUED_STREAK),
+                "keep_open needs distinct queued_one_pool and queued_streak lanes with Streak settings on the latter"
+            );
+        }
+        Ok(())
+    }
+
+    fn checked_lane<'a>(
+        lanes: &'a [crate::runner::lanes::LaneConfig],
+        name: &str,
+    ) -> anyhow::Result<&'a crate::runner::lanes::LaneConfig> {
+        let lane = lanes.iter().find(|lane| lane.name == name).ok_or_else(|| {
+            anyhow::anyhow!(
+                "scheduler.keep_open.lane names {}, which is not a lane",
+                name
+            )
+        })?;
         anyhow::ensure!(
             lane.backfill().is_some(),
             "scheduler.keep_open.lane {} must set fill = \"backfill\": a competition kept open \
              for visitors is one synth fills late, with only the players it still needs",
-            self.lane
+            name
         );
         anyhow::ensure!(
             lane.align == crate::runner::lanes::Align::Interval,
             "scheduler.keep_open.lane {} must not be aligned to the UTC halves, whose runs \
              cannot start whenever one is needed",
-            self.lane
+            name
         );
-        Ok(())
+        Ok(lane)
     }
 }
 
@@ -692,6 +710,18 @@ deadline_margin_secs = 60
                 .map(|b| b.before_close_secs),
             Some(1800)
         );
+
+        let mut dual = keep_open;
+        dual.streak_lane = Some("weekly".into());
+        let mut lanes = loaded.scheduler.lanes;
+        assert!(dual.validate(&lanes).is_err());
+        let mut weekly = lanes[0].clone();
+        weekly.name = "weekly".into();
+        lanes.push(weekly);
+        assert!(dual.validate(&lanes).is_err());
+        lanes[1].scenarios = vec!["queued_streak".into()];
+        lanes[1].streak = Some(Default::default());
+        dual.validate(&lanes).unwrap();
 
         // Not backfilled: refused with the reason.
         std::fs::write(&path, config("", "\"queued_one_pool\"")).unwrap();
