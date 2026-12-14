@@ -3,6 +3,63 @@
 # commit; a candidate that edits it stops for manual review.
 version = 2
 
+[scope]
+cargo_workspace = true
+ignore = [
+  "docs/**",
+  "**/*.md",
+  "LICENSE",
+  ".gitignore",
+]
+escalate_all = [
+  "Cargo.toml",
+  "Cargo.lock",
+  "rust-toolchain.toml",
+  ".cargo/**",
+  ".config/nextest.toml",
+  "flake.nix",
+  "flake.lock",
+  "nix/**",
+  ".order-up.toml",
+  "scripts/local-gate.sh",
+  "scripts/fuzz/**",
+  "crates/coordinator/migrations/**",
+  "crates/coordinator-ark-swap/migrations/**",
+  "crates/coordinator-recover-wasm/page/**",
+  "vendor/**",
+]
+
+[scope.virtual.coordinator-ui]
+crate = "coordinator"
+paths = [
+  "crates/coordinator/src/templates/**",
+  "crates/coordinator/src/api/routes/home/**",
+  "crates/coordinator/src/api/routes/pages/public.rs",
+  "crates/coordinator/src/api/routes/pages/oracle_view.rs",
+  "crates/coordinator/src/api/routes/pages/entries_tests.rs",
+  "crates/coordinator/src/api/routes/pages/history_tests.rs",
+  "crates/coordinator/src/api/routes/pages/hourly_tests.rs",
+  "crates/coordinator/src/api/routes/pages/leaderboard_tests.rs",
+  "crates/coordinator/src/api/routes/pages/music_tests.rs",
+  "crates/coordinator/src/api/routes/pages/satchel_tests.rs",
+  "crates/coordinator/src/api/ui_files.rs",
+  "crates/coordinator/src/api/weatherstar.rs",
+]
+nextest_filter = "test(templates::) or test(api::routes::pages::) or test(api::ui_files::) or test(api::weatherstar::) or test(startup_tests::public_pages) or test(startup_tests::the_competition_tabs) or test(startup_tests::unknown_public_paths) or test(startup_tests::the_recovery_page)"
+crap_scope = "changed-files"
+
+[scope.virtual.coordinator-social]
+crate = "coordinator"
+paths = [
+  "crates/coordinator/src/domain/leaderboard/**",
+  "crates/coordinator/src/domain/feedback/**",
+  "crates/coordinator/src/domain/mainnet_signup.rs",
+  "crates/coordinator/src/api/routes/pages/feedback.rs",
+  "crates/coordinator/src/api/routes/pages/mainnet_signup.rs",
+]
+nextest_filter = "test(domain::leaderboard::) or test(domain::feedback::) or test(domain::mainnet_signup::) or test(api::routes::pages::feedback::) or test(api::routes::pages::leaderboard_tests::) or test(api::routes::pages::mainnet_signup::) or test(startup_tests::feedback_) or test(startup_tests::mainnet_signup_) or test(infra::feedback_alerts::) or test(templates::fragments::leaderboard::) or test(templates::admin::feedback::) or test(templates::components::feedback::)"
+crap_scope = "changed-files"
+
 [stages.fmt]
 name = "Formatting"
 trigger = ["quick"]
@@ -16,12 +73,12 @@ always_on = ["flake.nix", "flake.lock"]
 [stages.clippy]
 name = "Clippy"
 trigger = ["quick"]
-argv = ["nix", "develop", "--no-update-lock-file", "--command", "cargo", "clippy", "--locked", "--workspace", "--all-targets", "--", "-D", "warnings", "-A", "clippy::double_must_use"]
+argv = ["bash", "scripts/local-gate.sh", "--factory-phase", "clippy"]
 hours = 1
 jobs_per_shard = 6
 mem_per_shard_gb = 6
-paths = ["crates/**", "Cargo.toml", "Cargo.lock"]
-always_on = ["flake.nix", "flake.lock"]
+paths = ["crates/**", "Cargo.toml", "Cargo.lock", "vendor/**"]
+always_on = ["flake.nix", "flake.lock", ".cargo/**"]
 
 [stages.fuzz-check]
 name = "Fuzz targets typecheck"
@@ -30,18 +87,34 @@ argv = ["nix", "develop", ".#fuzz", "--no-update-lock-file", "--command", "bash"
 hours = 1
 jobs_per_shard = 4
 mem_per_shard_gb = 6
-paths = ["crates/**", "fuzz/**", "Cargo.toml", "Cargo.lock"]
-always_on = ["flake.nix", "flake.lock"]
+paths = [
+  "fuzz/**",
+  "scripts/fuzz/**",
+  "crates/coordinator-ark/**",
+  "crates/coordinator-ark-escrow/**",
+  "crates/coordinator-ark-swap/**",
+  "crates/coordinator-core/**",
+  "crates/coordinator-escrow/**",
+  "crates/coordinator-escrow-verifier/**",
+  "crates/coordinator-payout-witness/**",
+  "crates/coordinator-recover/**",
+  "crates/coordinator/src/domain/competitions/**",
+  "crates/coordinator/src/infra/**",
+  "crates/coordinator/src/startup.rs",
+  "crates/coordinator/src/config.rs",
+  "crates/coordinator/migrations/**",
+]
+always_on = ["Cargo.toml", "Cargo.lock", "flake.nix", "flake.lock"]
 
 [stages.gate]
 name = "Full local gate"
-trigger = ["verification", "on-demand"]
+trigger = ["verification", "on-demand", "scheduled", "pre-release"]
 cwd = "."
 argv = ["bash", "scripts/local-gate.sh"]
 hours = 3
 jobs_per_shard = 6
 mem_per_shard_gb = 8
-notes = "Ordered verification gate covering formatting, nix-eval, fuzz target checks, clippy, property tests, workspace nextest suite, and UI unit tests."
+notes = "Ordered verification gate covering formatting, nix-eval, fuzz target checks, clippy, property tests, workspace nextest suite, and UI unit tests; PRs run scoped via [scope] and scheduled/full tiers run the full omnibus suite."
 
 [stages.gate.phases.format]
 name = "format"
@@ -49,6 +122,8 @@ argv = ["bash", "scripts/local-gate.sh", "--factory-phase", "format"]
 jobs_per_shard = 2
 fixtures = "checkout"
 mem_per_shard_gb = 2
+paths = ["crates/**", "Cargo.toml", "Cargo.lock", "fuzz/**"]
+always_on = ["flake.nix", "flake.lock"]
 
 [stages.gate.phases.nix-eval]
 name = "nix-eval"
@@ -56,6 +131,9 @@ argv = ["bash", "scripts/local-gate.sh", "--factory-phase", "nix-eval"]
 jobs_per_shard = 2
 fixtures = "checkout"
 mem_per_shard_gb = 3
+paths = ["flake.nix", "flake.lock", "nix/**"]
+always_on = ["Cargo.toml", "Cargo.lock"]
+only_tiers = ["full", "scheduled", "pre-release"]
 
 [stages.gate.phases.fuzz]
 name = "fuzz"
@@ -64,6 +142,24 @@ jobs_per_shard = 4
 fixtures = "checkout"
 mem_per_shard_gb = 6
 background = true
+paths = [
+  "fuzz/**",
+  "scripts/fuzz/**",
+  "crates/coordinator-ark/**",
+  "crates/coordinator-ark-escrow/**",
+  "crates/coordinator-ark-swap/**",
+  "crates/coordinator-core/**",
+  "crates/coordinator-escrow/**",
+  "crates/coordinator-escrow-verifier/**",
+  "crates/coordinator-payout-witness/**",
+  "crates/coordinator-recover/**",
+  "crates/coordinator/src/domain/competitions/**",
+  "crates/coordinator/src/infra/**",
+  "crates/coordinator/src/startup.rs",
+  "crates/coordinator/src/config.rs",
+  "crates/coordinator/migrations/**",
+]
+always_on = ["Cargo.toml", "Cargo.lock", "flake.nix", "flake.lock"]
 
 [stages.gate.phases.clippy]
 name = "clippy"
@@ -71,6 +167,8 @@ argv = ["bash", "scripts/local-gate.sh", "--factory-phase", "clippy"]
 jobs_per_shard = 6
 fixtures = "checkout"
 mem_per_shard_gb = 6
+paths = ["crates/**", "Cargo.toml", "Cargo.lock", "vendor/**"]
+always_on = ["flake.nix", "flake.lock", ".cargo/**"]
 
 [stages.gate.phases.proptest]
 name = "proptest"
@@ -78,6 +176,28 @@ argv = ["bash", "scripts/local-gate.sh", "--factory-phase", "proptest"]
 jobs_per_shard = 4
 fixtures = "checkout"
 mem_per_shard_gb = 6
+paths = [
+  "crates/coordinator/tests/properties.rs",
+  "crates/coordinator/src/domain/competitions/**",
+  "crates/coordinator/src/domain/leaderboard/**",
+  "crates/coordinator/src/domain/invoices/**",
+  "crates/coordinator/src/domain/recovery/**",
+  "crates/coordinator/src/domain/mod.rs",
+  "crates/coordinator/src/infra/**",
+  "crates/coordinator/src/startup.rs",
+  "crates/coordinator/src/config.rs",
+  "crates/coordinator/migrations/**",
+  "crates/coordinator/Cargo.toml",
+  "crates/coordinator-ark/**",
+  "crates/coordinator-ark-escrow/**",
+  "crates/coordinator-ark-swap/**",
+  "crates/coordinator-core/**",
+  "crates/coordinator-escrow/**",
+  "crates/coordinator-escrow-verifier/**",
+  "crates/coordinator-payout-witness/**",
+  "crates/coordinator-recover/**",
+]
+always_on = ["Cargo.toml", "Cargo.lock", "flake.nix", "flake.lock"]
 
 [stages.gate.phases.tests]
 name = "tests"
@@ -85,6 +205,8 @@ argv = ["bash", "scripts/local-gate.sh", "--factory-phase", "tests"]
 jobs_per_shard = 6
 fixtures = "checkout"
 mem_per_shard_gb = 8
+paths = ["crates/**", "Cargo.toml", "Cargo.lock", "vendor/**"]
+always_on = ["flake.nix", "flake.lock", ".cargo/**", ".config/nextest.toml"]
 
 [stages.gate.phases.ui-unit]
 name = "ui-unit"
@@ -92,6 +214,27 @@ argv = ["bash", "scripts/local-gate.sh", "--factory-phase", "ui-unit"]
 jobs_per_shard = 2
 fixtures = "checkout"
 mem_per_shard_gb = 2
+paths = [
+  "crates/coordinator/src/templates/**",
+  "crates/coordinator-recover-wasm/page/**",
+  "e2e/**",
+  "vendor/**",
+]
+always_on = ["flake.nix", "flake.lock"]
+
+[stages.gate.phases.gate-tests]
+name = "gate-tests"
+argv = ["bash", "scripts/local-gate.sh", "--factory-phase", "gate-tests"]
+jobs_per_shard = 1
+fixtures = "checkout"
+mem_per_shard_gb = 1
+paths = [
+  "scripts/local-gate.sh",
+  "scripts/test_local_gate.py",
+  ".order-up.toml",
+  ".github/workflows/ci.yml",
+]
+always_on = ["flake.nix", "flake.lock"]
 
 [stages.mutation]
 name = "Mutation campaign"
@@ -111,6 +254,7 @@ notes = "LLVM coverage-guided batched mutation testing across the workspace; inc
 [stages.fuzz-smoke]
 name = "Fuzz smoke run for a candidate"
 trigger = ["extended"]
+only_tiers = ["extended"]
 cwd = "."
 argv = ["nix", "develop", ".#fuzz", "--no-update-lock-file", "--command", "bash", "scripts/fuzz/fuzz.sh", "smoke"]
 hours = 2
@@ -121,6 +265,7 @@ notes = "Bounded smoke run (2,000 inputs per target) across every libFuzzer targ
 [stages.fuzz]
 name = "Time-boxed fuzz campaign"
 trigger = ["scheduled"]
+only_tiers = ["scheduled"]
 cwd = "."
 argv = ["nix", "develop", ".#fuzz", "--no-update-lock-file", "--command", "bash", "scripts/fuzz/fuzz.sh", "campaign", "--time", "7200"]
 hours = 3
@@ -131,6 +276,7 @@ notes = "Scheduled time-boxed libFuzzer campaign across all coordinator and ark-
 [stages.flake-extended]
 name = "Full flake check"
 trigger = ["scheduled", "pre-release", "extended"]
+only_tiers = ["scheduled", "pre-release", "extended"]
 cwd = "."
 argv = ["nix", "flake", "check", "--no-update-lock-file", "--max-jobs", "1", "--print-build-logs"]
 hours = 4
