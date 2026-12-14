@@ -305,9 +305,12 @@ pub async fn operator_response_headers(request: Request, next: Next) -> Response
         HeaderName::from_static("x-content-type-options"),
         HeaderValue::from_static("nosniff"),
     );
+    // Not no-referrer: under it a browser sends `Origin: null` on same-origin form posts,
+    // which the operator proxy's Origin check refuses, so the sign-in form could never
+    // submit. same-origin still sends nothing to other sites.
     headers.insert(
         HeaderName::from_static("referrer-policy"),
-        HeaderValue::from_static("no-referrer"),
+        HeaderValue::from_static("same-origin"),
     );
     headers.insert(
         HeaderName::from_static("content-security-policy"),
