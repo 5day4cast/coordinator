@@ -1449,7 +1449,7 @@ impl EscrowVerifier for CoordinatorVerifier {
                         let invoice = match method {
                             PayoutMethod::Automatic => {
                                 if outcome == coordinator_escrow::payout::dlctix::Outcome::Expiry {
-                                    let max_attested = max_attested_owed_sats(
+                                    let max_attested = payout::max_attested_owed_sats(
                                         &contract.contract_parameters,
                                         context.policy.policy.participant_public_key.as_bytes(),
                                     )
@@ -1772,26 +1772,6 @@ impl EscrowVerifier for CoordinatorVerifier {
             Ok(())
         })
     }
-}
-
-/// Highest satoshi payout owed to `participant_pubkey` across all attested outcomes of `params`.
-fn max_attested_owed_sats(
-    params: &coordinator_escrow::payout::dlctix::ContractParameters,
-    participant_pubkey: &[u8],
-) -> Result<u64, coordinator_escrow::payout::PayoutError> {
-    let mut max_owed = 0u64;
-    for outcome in params.outcome_payouts.keys() {
-        if matches!(
-            outcome,
-            coordinator_escrow::payout::dlctix::Outcome::Attestation(_)
-        ) {
-            let owed = payout::owed_sats(params, outcome, participant_pubkey)?;
-            if owed > max_owed {
-                max_owed = owed;
-            }
-        }
-    }
-    Ok(max_owed)
 }
 
 #[cfg(test)]
