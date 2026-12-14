@@ -41,6 +41,7 @@ toml = { workspace = true }
 uuid = { workspace = true }
 
 [dev-dependencies]
+coordinator-ark = { workspace = true, features = ["test-utils"] }
 proptest.workspace = true
 rustls.workspace = true
 tempfile = "3"

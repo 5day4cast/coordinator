@@ -52,6 +52,9 @@ const SLOW_VIEW: Duration = Duration::from_secs(5);
 /// one spent since.
 pub const RENEWAL_READING_TTL: Duration = Duration::from_secs(240);
 
+#[path = "payment.rs"]
+mod payment;
+
 type ArkClient = Client<Electrum, BoardingOnlyWallet, InMemorySwapStorage>;
 
 /// Where Arkade carries a condition's witness, for the server to finalize with.
@@ -413,7 +416,7 @@ impl ArkWallet {
 
     /// Pay `amount` to `address` in an Arkade transaction, returning its txid, running
     /// `before_send` AFTER acquiring the payment lock and selecting coins, immediately before
-    /// calling `send_selection`, so callers can re-verify lease ownership and HTLC expiry margin
+    /// submitting the locally built payment, so callers can re-verify lease ownership and HTLC expiry margin
     /// with zero lock-wait TOCTOU.
     ///
     /// The escrow inherits the expiry of the coins that pay it, so only coins with the pay
@@ -445,14 +448,10 @@ impl ArkWallet {
                     coins::grouped(held.awaiting_renewal_sat(now, pay_secs)),
                 )
             })?;
+        let payment = self.prepare_payment(inputs, address, amount).await?;
         before_send().await?;
-        let paid = self
-            .client
-            .send_selection(&inputs, vec![SendReceiver::bitcoin(address, amount)])
-            .await
-            .map_err(|error| anyhow::anyhow!("pay the escrow: {error}"));
-        self.reading.forget();
-        paid
+        let _forget = ForgetReadingOnDrop::new(&self.reading);
+        self.submit_payment(payment).await
     }
 
     /// The VTXO at `address` worth `amount` that paid it: the output of `paid_in` when the Ark
@@ -688,6 +687,27 @@ impl ArkWallet {
             Some(coins) => Ok(coins),
             None => self.coins().await,
         }
+    }
+
+    /// A pending input is already reserved by the server. Report it separately from
+    /// spendable coins. A cancelled swap must never be finalized by a wallet-wide retry.
+    pub async fn pending_inputs(&self) -> anyhow::Result<(usize, u64)> {
+        let addresses = self.client.get_offchain_addresses().await?;
+        let request =
+            GetVtxosRequest::new_for_addresses(addresses.iter().map(|(address, _)| *address))
+                .pending_only()?;
+        let listed = self.list_vtxos(request).await?;
+        let pending = pending_inventory(&listed)?;
+        // Correlate with historical SubmitTx errors without logging raw transaction IDs.
+        for (txid, sats) in pending.by_transaction.iter().take(20) {
+            use sha2::{Digest, Sha256};
+            let digest = Sha256::digest(txid.to_string().as_bytes());
+            log::info!(
+                "Ark pending transaction fingerprint={} input_sat={sats}",
+                hex::encode(&digest[..12])
+            );
+        }
+        Ok((pending.count, pending.sats))
     }
 
     /// Every VTXO `request` matches, a page at a time.
@@ -934,6 +954,35 @@ pub(crate) fn payment_among(
         .map(|vtxo| vtxo.outpoint)
 }
 
+#[derive(Default)]
+struct PendingInventory {
+    count: usize,
+    sats: u64,
+    by_transaction: std::collections::BTreeMap<Txid, u64>,
+}
+
+fn pending_inventory(listed: &[VirtualTxOutPoint]) -> anyhow::Result<PendingInventory> {
+    let mut seen = std::collections::HashMap::new();
+    let mut pending = PendingInventory::default();
+    for coin in listed {
+        let value = (coin.ark_txid, coin.amount);
+        if let Some(previous) = seen.insert(coin.outpoint, value) {
+            anyhow::ensure!(previous == value, "conflicting pending input records");
+            continue;
+        }
+        pending.sats = pending
+            .sats
+            .checked_add(coin.amount.to_sat())
+            .context("pending input amount overflow")?;
+        if let Some(txid) = coin.ark_txid {
+            // Each group is bounded by the checked total above.
+            *pending.by_transaction.entry(txid).or_default() += coin.amount.to_sat();
+        }
+    }
+    pending.count = seen.len();
+    Ok(pending)
+}
+
 /// What of the boarding address's outputs the next board would move in: those confirmed and
 /// not yet spent.
 fn boarding_sat(outputs: &[ExplorerUtxo]) -> u64 {
@@ -945,15 +994,15 @@ fn boarding_sat(outputs: &[ExplorerUtxo]) -> u64 {
 }
 
 /// Verify that a server-returned PSBT matches `expected` on transaction structure, witness UTXO,
-/// and tapscript leaf, and carries a valid BIP-340 Schnorr signature from `server_pk`. Returns
-/// the verified `(leaf_hash, signature)` pair so callers can copy only the server signature onto
+/// and tapscript leaf, and carries a valid BIP-340 Schnorr signature on every input. Returns
+/// the verified `(leaf_hash, signature)` pairs so callers can copy only the server signature onto
 /// their locally constructed PSBT before countersigning.
-fn verify_server_tapscript_signature(
-    server_pk: bitcoin::XOnlyPublicKey,
+fn verify_server_signatures(
+    signers: &[bitcoin::XOnlyPublicKey],
     expected: &bitcoin::Psbt,
     returned: &bitcoin::Psbt,
     label: &str,
-) -> anyhow::Result<(bitcoin::taproot::TapLeafHash, bitcoin::taproot::Signature)> {
+) -> anyhow::Result<Vec<(bitcoin::taproot::TapLeafHash, bitcoin::taproot::Signature)>> {
     use bitcoin::hashes::Hash;
     use bitcoin::sighash::{Prevouts, SighashCache, TapSighashType};
 
@@ -962,55 +1011,67 @@ fn verify_server_tapscript_signature(
         "arkd returned a modified {label} transaction"
     );
     anyhow::ensure!(
-        returned.inputs.len() == 1 && expected.inputs.len() == 1,
+        !signers.is_empty()
+            && returned.inputs.len() == signers.len()
+            && expected.inputs.len() == signers.len(),
         "unexpected input count in {label} PSBT"
     );
-    let exp_in = &expected.inputs[0];
-    let ret_in = &returned.inputs[0];
-    anyhow::ensure!(
-        ret_in.witness_utxo == exp_in.witness_utxo,
-        "arkd modified witness_utxo in {label} PSBT"
-    );
-    anyhow::ensure!(
-        ret_in.tap_scripts == exp_in.tap_scripts,
-        "arkd modified tap_scripts in {label} PSBT"
-    );
-    let prevout = exp_in
-        .witness_utxo
-        .as_ref()
-        .with_context(|| format!("expected {label} PSBT missing witness_utxo"))?;
-    let mut leaves = exp_in.tap_scripts.values();
-    let (Some((leaf_script, leaf_version)), None) = (leaves.next(), leaves.next()) else {
-        anyhow::bail!("expected {label} PSBT must carry exactly one tapscript leaf");
-    };
-    let leaf_hash = bitcoin::taproot::TapLeafHash::from_script(leaf_script, *leaf_version);
-    let sig = ret_in
-        .tap_script_sigs
-        .get(&(server_pk, leaf_hash))
-        .copied()
-        .with_context(|| format!("arkd did not sign the {label} transaction"))?;
-    anyhow::ensure!(
-        sig.sighash_type == TapSighashType::Default,
-        "arkd signed {label} with unexpected sighash type {:?}",
-        sig.sighash_type
-    );
+    let prevouts = expected
+        .inputs
+        .iter()
+        .map(|input| {
+            input
+                .witness_utxo
+                .as_ref()
+                .with_context(|| format!("expected {label} PSBT missing witness_utxo"))
+        })
+        .collect::<anyhow::Result<Vec<_>>>()?;
     let mut cache = SighashCache::new(&expected.unsigned_tx);
-    let sighash = cache
-        .taproot_script_spend_signature_hash(
-            0,
-            &Prevouts::All(std::slice::from_ref(prevout)),
-            leaf_hash,
-            TapSighashType::Default,
-        )
-        .map_err(|error| anyhow::anyhow!("compute {label} sighash: {error}"))?;
-    Secp256k1::verification_only()
-        .verify_schnorr(
+    let secp = Secp256k1::verification_only();
+    let mut signatures = Vec::with_capacity(signers.len());
+    for (index, &server_pk) in signers.iter().enumerate() {
+        let exp_in = &expected.inputs[index];
+        let ret_in = &returned.inputs[index];
+        anyhow::ensure!(
+            ret_in.witness_utxo == exp_in.witness_utxo,
+            "arkd modified witness_utxo in {label} PSBT"
+        );
+        anyhow::ensure!(
+            ret_in.tap_scripts == exp_in.tap_scripts,
+            "arkd modified tap_scripts in {label} PSBT"
+        );
+        let mut leaves = exp_in.tap_scripts.values();
+        let (Some((leaf_script, leaf_version)), None) = (leaves.next(), leaves.next()) else {
+            anyhow::bail!("expected {label} PSBT must carry exactly one tapscript leaf");
+        };
+        let leaf_hash = bitcoin::taproot::TapLeafHash::from_script(leaf_script, *leaf_version);
+        let sig = ret_in
+            .tap_script_sigs
+            .get(&(server_pk, leaf_hash))
+            .copied()
+            .with_context(|| format!("arkd did not sign the {label} transaction"))?;
+        anyhow::ensure!(
+            sig.sighash_type == TapSighashType::Default,
+            "arkd signed {label} with unexpected sighash type {:?}",
+            sig.sighash_type
+        );
+        let sighash = cache
+            .taproot_script_spend_signature_hash(
+                index,
+                &Prevouts::All(&prevouts),
+                leaf_hash,
+                TapSighashType::Default,
+            )
+            .map_err(|error| anyhow::anyhow!("compute {label} sighash: {error}"))?;
+        secp.verify_schnorr(
             &sig.signature,
             &secp256k1::Message::from_digest(*sighash.as_byte_array()),
             &server_pk,
         )
         .map_err(|error| anyhow::anyhow!("invalid arkd signature on {label}: {error}"))?;
-    Ok((leaf_hash, sig))
+        signatures.push((leaf_hash, sig));
+    }
+    Ok(signatures)
 }
 
 /// Validate the server's `SubmitTx` response for a single-input refund swap claim before signing
@@ -1027,13 +1088,13 @@ fn verify_submitted_claim_checkpoint(
         "arkd returned {} checkpoints for a 1-input claim",
         returned_checkpoints.len()
     );
-    let _ = verify_server_tapscript_signature(server_pk, expected_ark, returned_ark, "claim ark")?;
-    let (leaf_hash, server_sig) = verify_server_tapscript_signature(
-        server_pk,
+    verify_server_signatures(&[server_pk], expected_ark, returned_ark, "claim ark")?;
+    let (leaf_hash, server_sig) = verify_server_signatures(
+        &[server_pk],
         expected_checkpoint,
         &returned_checkpoints[0],
         "claim checkpoint",
-    )?;
+    )?[0];
     // Copy only the verified server signature onto our locally constructed checkpoint PSBT so no
     // unverified server-supplied PSBT fields can reach the hot wallet signer.
     let mut verified_checkpoint = expected_checkpoint.clone();
@@ -1115,6 +1176,22 @@ mod tests {
             assets: Vec::new(),
             depth: 0,
         }
+    }
+
+    #[test]
+    fn pending_inputs_count_an_outpoint_only_once_across_pages() {
+        let mut a = vtxo(1, 200_000, 1, true);
+        let mut b = vtxo(2, 10_000, 1, true);
+        let txid = vtxo(3, 1, 1, true).outpoint.txid;
+        a.ark_txid = Some(txid);
+        b.ark_txid = Some(txid);
+        let pending = pending_inventory(&[a.clone(), b, a.clone()]).unwrap();
+        assert_eq!((pending.count, pending.sats), (2, 210_000));
+        assert_eq!(pending.by_transaction[&txid], 210_000);
+        assert_eq!(pending_inventory(&[]).unwrap().count, 0);
+        let mut conflicting = a.clone();
+        conflicting.amount = Amount::ONE_SAT;
+        assert!(pending_inventory(&[a, conflicting]).is_err());
     }
 
     /// A renewal check reuses the view's reading of the coins while it is recent, and never one

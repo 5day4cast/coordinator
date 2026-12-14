@@ -18,6 +18,21 @@ Run the queries below with `sqlite3 -readonly -header -column <snapshot>`. Times
 in `ticket_ark_escrows`/`ticket_ark_refunds` are UNIX seconds; the other coordinator tables store
 text timestamps.
 
+## Check for unfinished wallet payments
+
+At startup, ark-swapd logs `Ark wallet pending inputs` with the count and total value of distinct inputs that Arkade reports as pending.
+For up to 20 pending transactions, the log includes the input total and a fingerprint.
+Match the fingerprint to earlier submission errors using the first 24 hexadecimal characters of SHA-256 over the lowercase transaction ID text without a newline.
+Verify the full transaction before acting. The input total includes any escrow payment as well as change.
+An unavailable or timed-out inventory means the balance is unknown.
+A pending input can include change that the wallet cannot spend until finalization.
+
+Before retrying a payment, reconcile its transaction with the swap state, the escrow output and the Lightning invoice.
+A submission can reserve an input even when the client reports a signing error.
+Never finalize all pending transactions on startup.
+A cancelled Lightning invoice may leave the wallet paying an escrow without collecting the corresponding payment.
+Keep those transactions separate for operator review.
+
 ## 1. ark-swapd: swaps that paid an escrow but are not finished
 
 ```sql
