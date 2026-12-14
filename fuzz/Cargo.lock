@@ -1307,7 +1307,7 @@ checksum = "be95d4a884358a21a199689323c29e9256b4a1b315e22f183d155422041d3a9a"
 
 [[package]]
 name = "coordinator-ark"
-version = "2.33.1"
+version = "2.34.0"
 dependencies = [
  "anyhow",
  "ark-core",
@@ -1332,7 +1332,7 @@ dependencies = [
 
 [[package]]
 name = "coordinator-ark-escrow"
-version = "2.33.1"
+version = "2.34.0"
 dependencies = [
  "bitcoin",
  "thiserror 1.0.69",
@@ -1340,7 +1340,7 @@ dependencies = [
 
 [[package]]
 name = "coordinator-ark-swap"
-version = "2.33.1"
+version = "2.34.0"
 dependencies = [
  "aes-gcm",
  "anyhow",
@@ -1374,7 +1374,7 @@ dependencies = [
 
 [[package]]
 name = "coordinator-core"
-version = "2.33.1"
+version = "2.34.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -1385,7 +1385,7 @@ dependencies = [
 
 [[package]]
 name = "coordinator-escrow"
-version = "2.33.1"
+version = "2.34.0"
 dependencies = [
  "anyhow",
  "coordinator-ark-escrow",
@@ -1406,7 +1406,7 @@ dependencies = [
 
 [[package]]
 name = "coordinator-escrow-verifier"
-version = "2.33.1"
+version = "2.34.0"
 dependencies = [
  "anyhow",
  "bytes",
@@ -1455,7 +1455,7 @@ dependencies = [
 
 [[package]]
 name = "coordinator-payout-witness"
-version = "2.33.1"
+version = "2.34.0"
 dependencies = [
  "anyhow",
  "axum",
@@ -1470,7 +1470,7 @@ dependencies = [
 
 [[package]]
 name = "coordinator-recover"
-version = "2.33.1"
+version = "2.34.0"
 dependencies = [
  "base64 0.22.1",
  "bech32",

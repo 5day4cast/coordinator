@@ -822,14 +822,11 @@ impl Runner {
         }
         let carry = lanes::carry_on(lanes, &base, resumed, OffsetDateTime::now_utc());
         let early = keep_open.map(|keep_open| {
-            let start = Arc::new(keep_open::LaneStart::default());
-            tokio::spawn(
-                keep_open::KeepOpen::new(keep_open.clone(), base.entry_fee as u64, start.clone())
-                    .run(self.client.clone(), self.db.clone(), self.open.clone()),
-            );
+            let monitor = keep_open::KeepOpen::new(keep_open.clone(), base.entry_fee as u64);
+            let starts = monitor.starts();
+            tokio::spawn(monitor.run(self.client.clone(), self.db.clone(), self.open.clone()));
             (
-                keep_open.lane.clone(),
-                start,
+                starts,
                 std::time::Duration::from_secs(keep_open.min_minutes_left * 60),
             )
         });
@@ -849,10 +846,9 @@ impl Runner {
             .enumerate()
             .map(|(index, (lane, carry))| {
                 let (runner, base) = (self.clone(), base.clone());
-                let start = early
-                    .as_ref()
-                    .filter(|(name, _, _)| *name == lane.name)
-                    .map(|(_, start, grace)| (start.clone(), *grace));
+                let start = early.as_ref().and_then(|(starts, grace)| {
+                    starts.get(&lane.name).map(|start| (start.clone(), *grace))
+                });
                 // Lanes started together asked the oracle for more than it takes at once.
                 let offset = lanes::start_offset(index);
                 tokio::spawn(async move { runner.run_lane(lane, base, start, offset, carry).await })
