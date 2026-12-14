@@ -180,6 +180,16 @@ async fn run_service(
         Err(error) => log::warn!("initial wallet reading deferred: {error:#}"),
     }
 
+    // A one-time inventory uses the same shared indexer budget as wallet reads.
+    // Neither an unavailable indexer nor an exhausted budget should block startup.
+    match tokio::time::timeout(Duration::from_secs(3), swapper.wallet.pending_inputs()).await {
+        Ok(Ok((count, sats))) => {
+            log::info!("Ark wallet pending inputs: {count} totaling {sats} sat")
+        }
+        Ok(Err(error)) => log::warn!("pending Ark input inventory unavailable: {error:#}"),
+        Err(_) => log::warn!("pending Ark input inventory timed out"),
+    }
+
     let listener = tokio::net::TcpListener::bind(config.listen).await?;
 
     let (stop, stopped) = tokio::sync::watch::channel(false);
