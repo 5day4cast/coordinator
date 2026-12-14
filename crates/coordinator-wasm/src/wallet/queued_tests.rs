@@ -310,6 +310,60 @@ fn an_entry_matching_the_competition_its_oracle_and_the_ticket_is_accepted() {
     assert!(fixture.consent.reference_event.contains("\"upper\":-0.0"));
 }
 
+#[test]
+fn streak_consent_checks_the_season_even_when_the_oracle_lists_lines() {
+    const END: i64 = START + 12 * 7 * DAY;
+    let fixture = Fixture::generated()
+        .with_terms(|terms| {
+            terms.signing_date = END + DAY;
+            terms.expiry = (END + 2 * DAY) as u32;
+            let observation = &mut terms.observation;
+            observation.end_observation_date = END;
+            observation.number_of_values_per_entry = 1;
+            observation.scoring_rules = ScoringRules::Streak;
+            observation.lines.clear();
+            terms.streak = Some(Box::new(StreakTerms {
+                source: observation.source.clone(),
+                start_observation_date: START,
+                end_observation_date: END,
+                targets: observation.targets.clone(),
+                scoring_fields: observation.scoring_fields.clone(),
+                total_rounds: 12,
+                round_interval_secs: 604_800,
+                observation_window_secs: 86_400,
+                strikes_allowed: 1,
+                pick_mode: StreakPickMode::AvoidTail,
+            }));
+        })
+        .with_event(|event| {
+            // The oracle still publishes its event-level lines alongside the schedule.
+            assert!(!event["lines"].as_array().unwrap().is_empty());
+            event["signing_date"] = json!(rfc3339(END + DAY));
+            event["event_announcement"]["expiry"] = json!(END + 2 * DAY);
+            event["end_observation_date"] = json!(rfc3339(END));
+            event["number_of_values_per_entry"] = json!(1);
+            event["scoring_rules"] = json!("streak");
+            event["streak"] = json!({
+                "total_rounds": 12, "round_interval_secs": 604800,
+                "observation_window_secs": 86400, "strikes_allowed": 1,
+                "pick_mode": "avoid_tail",
+            });
+        });
+    fixture.check().unwrap();
+
+    let changed = fixture.with_event(|event| {
+        event["streak"]["round_interval_secs"] = json!(302400);
+    });
+    assert!(changed.check().is_err());
+    let mut without_lines = changed.with_event(|event| {
+        event["streak"]["round_interval_secs"] = json!(604800);
+        event.as_object_mut().unwrap().remove("lines");
+    });
+    without_lines.check().unwrap();
+    without_lines.consent.ticket_amount_sats += 1;
+    assert!(without_lines.check().is_err());
+}
+
 /// The default competition: pools of up to 20 that pay two places from ten players.
 #[test]
 fn an_entry_in_a_competition_paying_two_places_is_accepted() {

@@ -116,8 +116,15 @@ impl ReferenceEvent {
     /// the oracle builds a statement: dates in UNIX seconds rounded down, the locations as
     /// targets, and the lines sorted by target, then metric.
     fn observation(&self) -> ObservationTerms {
-        let mut lines: Vec<LineTerms> = self
-            .lines
+        // Match OracleEventTerms::observation. Streak scores against each round's own
+        // lines. The reference event can also list lines, but the season commits only
+        // to the observation summary and the separately checked Streak terms.
+        let lines: &[ReferenceLine] = if self.scoring_rules.is_streak() {
+            &[]
+        } else {
+            &self.lines
+        };
+        let mut lines: Vec<LineTerms> = lines
             .iter()
             .map(|line| LineTerms {
                 target: line.target.clone(),
