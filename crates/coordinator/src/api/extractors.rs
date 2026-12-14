@@ -11,7 +11,7 @@ use log::{debug, warn};
 use nostr::{
     hashes::{sha256::Hash as Sha256Hash, Hash},
     nips::nip98::{HttpData, HttpMethod},
-    Event, EventBuilder, Keys, Kind, PublicKey, Tag, TagKind, Url,
+    Event, Kind, PublicKey,
 };
 use serde::{de::DeserializeOwned, ser::SerializeStruct, Serialize, Serializer};
 use serde_json::json;
@@ -21,32 +21,12 @@ use time::OffsetDateTime;
 use super::nip98_origins::Nip98Origins;
 use super::nip98_replay::{Nip98ReplayGuard, ReplayRejection, MAX_EVENT_SKEW_SECS};
 
+pub use coordinator_core::nip98::create_auth_event;
+
 // Match the protocol crate's bounded NIP-98 parser. This extractor parses its
 // own event so it can also enforce replay protection and exact-body hashes.
 const MAX_AUTH_EVENT_BYTES: usize = 64 * 1024;
 const MAX_ENCODED_AUTH_EVENT_BYTES: usize = MAX_AUTH_EVENT_BYTES.div_ceil(3) * 4;
-
-pub async fn create_auth_event(
-    method: &str,
-    url: &str,
-    payload_hash: Option<Sha256Hash>,
-    keys: &Keys,
-) -> anyhow::Result<Event> {
-    let http_method = HttpMethod::from_str(method)?;
-    let http_url = Url::from_str(url)?;
-    let mut http_data = HttpData::new(http_url, http_method);
-
-    if let Some(hash) = payload_hash {
-        http_data = http_data.payload(hash);
-    }
-
-    Ok(EventBuilder::http_auth(http_data)
-        .tag(Tag::custom(
-            TagKind::Custom("request-id".into()),
-            [hex::encode(rand::random::<[u8; 16]>())],
-        ))
-        .sign_with_keys(keys)?)
-}
 
 #[derive(Clone, Debug)]
 pub struct NostrAuth {
@@ -315,7 +295,7 @@ mod tests {
     use axum::http::Request;
     use nostr::{
         hashes::{sha256::Hash as Sha256Hash, Hash},
-        Alphabet, EventBuilder, Keys, SingleLetterTag, Tag, TagKind, Timestamp,
+        Alphabet, EventBuilder, Keys, SingleLetterTag, Tag, TagKind, Timestamp, Url,
     };
     use std::{str::FromStr, sync::Arc};
     #[derive(Clone)]

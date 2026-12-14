@@ -1,5 +1,7 @@
 mod coordinator;
 mod home;
+#[cfg(test)]
+mod list_projection_tests;
 mod pages;
 mod system;
 

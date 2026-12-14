@@ -6,8 +6,9 @@ use std::sync::Arc;
 use time::{format_description::well_known::Rfc3339, OffsetDateTime};
 use uuid::Uuid;
 
+use coordinator_core::FinalSignatures;
+
 use crate::{
-    api::routes::FinalSignatures,
     domain::{EntryPayout, PayoutError, PayoutStatus},
     infra::{
         db::{DBConnection, DatabaseWriteError, WriteDecision},

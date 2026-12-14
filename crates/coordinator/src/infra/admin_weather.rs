@@ -1,8 +1,8 @@
 //! Weather discovery uses the oracle's settlement eligibility and the requested forecast window.
 use std::{collections::HashMap, sync::Arc, time::Duration};
 
-use crate::api::request_context::ParentRequestId;
 use anyhow::{ensure, Context};
+use coordinator_core::request_context::ParentRequestId;
 use serde::{Deserialize, Serialize};
 use time::{format_description::well_known::Rfc3339, Date, OffsetDateTime};
 

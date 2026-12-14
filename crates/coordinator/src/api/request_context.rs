@@ -13,8 +13,8 @@ use std::{
 };
 
 use axum::{
-    extract::{ConnectInfo, FromRequestParts, MatchedPath, Request, State},
-    http::{request::Parts, HeaderMap, HeaderName, HeaderValue, StatusCode},
+    extract::{ConnectInfo, MatchedPath, Request, State},
+    http::{HeaderMap, HeaderName, HeaderValue},
     middleware::Next,
     response::Response,
 };
@@ -22,71 +22,13 @@ use log::info;
 
 use crate::config::HttpContextSettings;
 
-/// Set by the edge proxy, echoed on every response.
-pub const REQUEST_ID_HEADER: HeaderName = HeaderName::from_static("x-request-id");
-/// The caller's request id on calls between our own services.
-pub const PARENT_REQUEST_ID_HEADER: HeaderName = HeaderName::from_static("x-parent-request-id");
-/// The browser tab's session id, sent by the beacon and by htmx requests.
-pub const SESSION_ID_HEADER: HeaderName = HeaderName::from_static("x-session-id");
-
-/// Log targets whose lines carry their own `rid=` field, so the logger adds none.
-pub const OWN_RID_TARGETS: &[&str] = &["http", "ui_event", "feedback"];
+pub use coordinator_core::request_context::{
+    current, current_rid, record_user, ParentRequestId, RequestContext, OWN_RID_TARGETS,
+    PARENT_REQUEST_ID_HEADER, REQUEST_CONTEXT, REQUEST_ID_HEADER, SESSION_ID_HEADER,
+};
 
 /// Values in log lines are cut to this many characters.
 const MAX_LOG_VALUE_CHARS: usize = 200;
-
-#[derive(Clone, Debug)]
-pub struct RequestContext {
-    pub rid: String,
-    pub prid: Option<String>,
-    pub sid: Option<String>,
-    pub ip: IpAddr,
-    // shared cell the http line reads when the handler is done
-    pub user: Arc<Mutex<Option<String>>>,
-}
-
-tokio::task_local! {
-    pub static REQUEST_CONTEXT: RequestContext;
-}
-
-/// The context of the request being handled, or `None` outside a request.
-pub fn current() -> Option<RequestContext> {
-    REQUEST_CONTEXT.try_with(Clone::clone).ok()
-}
-
-/// The current request id, or `None` outside a request.
-pub fn current_rid() -> Option<String> {
-    REQUEST_CONTEXT.try_with(|context| context.rid.clone()).ok()
-}
-
-/// Note the authenticated user for the request's `http` line. Only the first 16 hex
-/// characters of the public key are kept, and the first user recorded wins.
-pub fn record_user(pubkey_hex: &str) {
-    let prefix: String = pubkey_hex.chars().take(16).collect();
-    if prefix.len() != 16 || !prefix.bytes().all(|b| b.is_ascii_hexdigit()) {
-        return;
-    }
-    let _ = REQUEST_CONTEXT.try_with(|context| {
-        if let Ok(mut user) = context.user.lock() {
-            user.get_or_insert(prefix.to_ascii_lowercase());
-        }
-    });
-}
-
-/// Tags a call to one of our own services (oracle, ark-swapd) with the current request id
-/// as `X-Parent-Request-Id`. Calls to LND and third-party hosts never carry it.
-pub trait ParentRequestId {
-    fn parent_request_id(self) -> Self;
-}
-
-impl ParentRequestId for reqwest::RequestBuilder {
-    fn parent_request_id(self) -> Self {
-        match current_rid() {
-            Some(rid) => self.header(PARENT_REQUEST_ID_HEADER, rid),
-            None => self,
-        }
-    }
-}
 
 /// [`ParentRequestId`] for every call of a `reqwest-middleware` client.
 pub struct ParentRequestIdMiddleware;
@@ -103,18 +45,6 @@ impl reqwest_middleware::Middleware for ParentRequestIdMiddleware {
             req.headers_mut().insert(PARENT_REQUEST_ID_HEADER, value);
         }
         next.run(req, extensions).await
-    }
-}
-
-impl<S: Send + Sync> FromRequestParts<S> for RequestContext {
-    type Rejection = StatusCode;
-
-    async fn from_request_parts(parts: &mut Parts, _state: &S) -> Result<Self, Self::Rejection> {
-        parts
-            .extensions
-            .get::<RequestContext>()
-            .cloned()
-            .ok_or(StatusCode::INTERNAL_SERVER_ERROR)
     }
 }
 

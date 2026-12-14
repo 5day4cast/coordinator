@@ -9,6 +9,16 @@ description = "Shared types for coordinator server and WASM client"
 [features]
 default = []
 keymeld = ["dep:keymeld-sdk", "dep:coordinator-escrow", "dep:hex"]
+server = [
+    "dep:anyhow",
+    "dep:axum",
+    "dep:dlctix",
+    "dep:hex",
+    "dep:nostr",
+    "dep:rand",
+    "dep:reqwest",
+    "dep:tokio",
+]
 
 [dependencies]
 # Serialization
@@ -24,6 +34,13 @@ uuid.workspace = true
 keymeld-sdk = { workspace = true, features = ["client", "escrow"], optional = true }
 coordinator-escrow = { workspace = true, optional = true }
 hex = { workspace = true, optional = true }
+anyhow = { workspace = true, optional = true }
+axum = { workspace = true, optional = true }
+dlctix = { workspace = true, optional = true }
+nostr = { workspace = true, optional = true }
+rand = { workspace = true, optional = true }
+reqwest = { workspace = true, optional = true }
+tokio = { workspace = true, optional = true }
 
 [dev-dependencies]
 tokio.workspace = true

@@ -23,8 +23,9 @@ use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use thiserror::Error;
 use uuid::Uuid;
 
+use coordinator_core::nip98::create_auth_event;
+
 use crate::{
-    api::extractors::create_auth_event,
     domain::{AddEntry, CreateEvent},
     infra::secrets::get_key,
 };

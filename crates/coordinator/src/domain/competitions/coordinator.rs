@@ -46,8 +46,9 @@ use super::{
     PayoutClaimReceipt, PayoutInfo, PayoutRejection, RegistrationStored, SearchBy, Ticket,
     TicketRegistration, TicketStatus, UserEntry, UserEntryView,
 };
+use coordinator_core::FinalSignatures;
+
 use crate::{
-    api::routes::FinalSignatures,
     domain::{leaderboard::Metric, Competition, CreateEvent, EntryStatus, Error},
     infra::{
         bitcoin::{
