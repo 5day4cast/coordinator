@@ -1,4 +1,4 @@
-//! Browser assets bundled by `build.rs` and embedded in the binary.
+//! Browser assets bundled by `coordinator-ui-assets` and embedded in the binary.
 //!
 //! Each asset's URL contains a hash of its bytes, so a URL never changes
 //! meaning and browsers may cache it for a year. A request for any other
@@ -13,36 +13,13 @@ use axum::{
 };
 use std::ops::RangeInclusive;
 
-/// One embedded file: its hashed URL, type and bytes.
-pub struct Asset {
-    pub url: &'static str,
-    pub content_type: &'static str,
-    pub bytes: &'static [u8],
-}
-
-/// An avatar a player may pick (`vendor/avatars`): the animated icon, and its first frame for
-/// players who ask for reduced motion.
-pub struct Avatar {
-    /// What the account stores: the icon's file stem, so it never changes.
-    pub id: &'static str,
-    pub animated: Asset,
-    pub still: Asset,
-}
-
-include!(concat!(env!("OUT_DIR"), "/assets.rs"));
+pub use coordinator_ui_assets::{
+    avatar, find, Asset, Avatar, ADMIN_THEME_JS, ALL, APP_JS, AVATARS, BULMA_CSS, HTMX_JS,
+    LOGIN_WORKER_JS, POW_WORKER_JS, RECOVER_CSS, RECOVER_JS, STYLES_CSS, USA_MAP_SVG,
+    WEATHER_MAP_JS,
+};
 
 const CACHE_POLICY: &str = "public, max-age=31536000, immutable";
-
-/// The asset served at `/assets/{file}`.
-pub fn find(file: &str) -> Option<&'static Asset> {
-    ALL.iter()
-        .find(|asset| asset.url.strip_prefix("/assets/") == Some(file))
-}
-
-/// The avatar an account stores as `id`.
-pub fn avatar(id: &str) -> Option<&'static Avatar> {
-    AVATARS.iter().find(|avatar| avatar.id == id)
-}
 
 pub async fn serve_asset(Path(file): Path<String>, request: HeaderMap) -> Response {
     let Some(asset) = find(&file) else {

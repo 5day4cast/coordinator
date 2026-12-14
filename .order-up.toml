@@ -216,6 +216,7 @@ fixtures = "checkout"
 mem_per_shard_gb = 2
 paths = [
   "crates/coordinator/src/templates/**",
+  "crates/coordinator-ui-assets/**",
   "crates/coordinator-recover-wasm/page/**",
   "e2e/**",
   "vendor/**",

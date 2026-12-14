@@ -192,7 +192,7 @@ changed_files_match_phase() {
                 ;;
             ui-unit)
                 case $path in
-                    crates/coordinator/src/templates/*|crates/coordinator-recover-wasm/page/*|e2e/*|vendor/*|flake.nix|flake.lock)
+                    crates/coordinator/src/templates/*|crates/coordinator-ui-assets/*|crates/coordinator-recover-wasm/page/*|e2e/*|vendor/*|flake.nix|flake.lock)
                         return 0
                         ;;
                 esac

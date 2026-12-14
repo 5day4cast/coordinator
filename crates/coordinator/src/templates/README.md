@@ -24,7 +24,7 @@ folder with `foo/mod.rs`, `foo.js` and `foo.css`.
 
 ## Build
 
-`build.rs` bundles everything into `OUT_DIR`; nothing is written to the source
+`crates/coordinator-ui-assets/build.rs` bundles everything into `OUT_DIR`; nothing is written to the source
 tree:
 
 | Bundle | Contents |
