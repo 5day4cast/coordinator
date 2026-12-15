@@ -1,15 +1,11 @@
 use maud::{html, Markup};
 
 use super::music::music;
-use crate::assets::LOGO_SVG;
 
-/// The wordmark: the 54° logo from the tab icon, then "5day4cast" with its 4 in gold.
+/// The wordmark: "5day4cast" with its 4 in gold.
 pub fn wordmark() -> Markup {
     html! {
-        span class="wordmark" {
-            img class="wordmark-mark" src=(LOGO_SVG.url) alt="" width="104" height="50";
-            "5day" b { "4cast" }
-        }
+        span class="wordmark" { "5day" b { "4cast" } }
     }
 }
 

@@ -205,8 +205,8 @@ fn main() -> Result<(), Box<dyn Error>> {
             public: true,
             bytes: fs::read(static_dir.join("usa-map.svg"))?,
         },
-        // The site's 54° mark, with a sun for the degree sign. The tab icon switches to dark
-        // digits on light tab bars; the header's logo keeps the colors of the navy header.
+        // The site's 54° mark, with a sun for the degree sign. The logo keeps its white and
+        // gold for dark backgrounds; the tab icon switches to dark digits on light tab bars.
         BundledAsset {
             constant: "LOGO_SVG",
             stem: "logo",
