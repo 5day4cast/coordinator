@@ -522,12 +522,28 @@ Keep the existing `data_dir`, `wallet.key`, `swaps.sqlite`, and their backups.
 Changing the indexer does not move funds or rotate the wallet key.
 Ark VTXO operations still use the configured Ark server.
 
+### Handling an uncertain Ark escrow submission
+
+Before calling SubmitTx, `ark-swapd` commits the transaction ID and time under the worker
+lease. A transaction ID on a `paying_escrow` swap means the payment might have been sent.
+Only a successful finalization or a matching escrow output advances it. Preparation failures
+can retry, but a missing indexer result never authorizes another send after reservation.
+Older attempts with only a send timestamp also wait for reconciliation.
+
+A submission error emits `ERROR ark_escrow_submission: unresolved`. A separate database
+check repeats the signal every 30 seconds for reservations outstanding at least one minute.
+Compare the swap's transaction ID with pending inputs, escrow outputs and the hold invoice.
+An interrupted process may have stopped between recording the ID and sending the request.
+Keep the reservation intact until the outcome is known. Never resend based on elapsed time.
+
 ### Recovering previously submitted Signet payments
 
 Finalizing a pending payment **pays the escrow even when the Lightning invoice was cancelled**.
 Decide who can claim or refund each escrow before authorizing this. Count every transaction,
-including repeated attempts for the same swap. Recovery leaves the original failed swap and
-cancelled invoice unchanged.
+including repeated attempts for the same swap. Recovery requires a cancelled invoice and
+the exact reserved transaction when recorded.
+It leaves failed swaps unchanged. The ordinary reconciliation loop can observe the escrow
+output of a still-pending swap.
 
 On Signet only, the lease holder can verify a temporary `[signet_recovery]` configuration.
 Omit the section during normal operation. Set `expires_at` to a Unix timestamp in seconds

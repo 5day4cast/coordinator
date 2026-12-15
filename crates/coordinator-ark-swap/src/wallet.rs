@@ -418,8 +418,8 @@ impl ArkWallet {
 
     /// Pay `amount` to `address` in an Arkade transaction, returning its txid, running
     /// `before_send` AFTER acquiring the payment lock and selecting coins, immediately before
-    /// submitting the locally built payment, so callers can re-verify lease ownership and HTLC expiry margin
-    /// with zero lock-wait TOCTOU.
+    /// submitting the locally built payment, so the caller can recheck lease and HTLC safety
+    /// and durably reserve that exact transaction before any network submission.
     ///
     /// The escrow inherits the expiry of the coins that pay it, so only coins with the pay
     /// margin of life or more are spent, the longest-lived first. Without enough of them
@@ -431,7 +431,7 @@ impl ArkWallet {
         before_send: F,
     ) -> anyhow::Result<Txid>
     where
-        F: FnOnce() -> Fut,
+        F: FnOnce(Txid) -> Fut,
         Fut: Future<Output = anyhow::Result<()>>,
     {
         let _one_at_a_time = self.locks.payment().await;
@@ -451,9 +451,8 @@ impl ArkWallet {
                 )
             })?;
         let payment = self.prepare_payment(inputs, address, amount).await?;
-        before_send().await?;
         let _forget = ForgetReadingOnDrop::new(&self.reading);
-        self.submit_payment(payment).await
+        self.submit_payment(payment, before_send).await
     }
 
     /// The VTXO at `address` worth `amount` that paid it: the output of `paid_in` when the Ark

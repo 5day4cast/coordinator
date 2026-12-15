@@ -196,6 +196,29 @@ async fn run_service(
         })
     };
 
+    // Keep reporting stuck submissions even if SubmitTx hangs, the worker
+    // restarts, or indexer reads are unavailable. No Ark requests are needed.
+    let submission_watch = {
+        let store = store.clone();
+        let mut stopped = stopped.clone();
+        tokio::spawn(async move {
+            loop {
+                let cutoff = coordinator_ark_swap::swap::unix_now() - 60;
+                match store.unresolved_submissions(cutoff).await {
+                    Ok(0) => {}
+                    Ok(count) => {
+                        log::error!(target: "ark_escrow_submission", "unresolved: {count} awaiting reconciliation for at least 60 seconds")
+                    }
+                    Err(error) => log::warn!("cannot check unresolved Ark submissions: {error}"),
+                }
+                tokio::select! {
+                    _ = tokio::time::sleep(Duration::from_secs(30)) => {}
+                    _ = stopped.changed() => break,
+                }
+            }
+        })
+    };
+
     let recovery_task = {
         let swapper = swapper.clone();
         let stopped = stopped.clone();
@@ -309,6 +332,7 @@ async fn run_service(
         ("lease", lease_task.await),
         ("seal", seal_task.await),
         ("inventory", inventory_task.await),
+        ("submission watch", submission_watch.await),
     ] {
         if let Err(error) = result {
             let error = anyhow::Error::new(error).context(format!("{name} task failed"));

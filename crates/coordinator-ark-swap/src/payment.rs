@@ -93,7 +93,15 @@ impl ArkWallet {
         Ok(Payment { built, signers })
     }
 
-    pub(super) async fn submit_payment(&self, mut payment: Payment) -> anyhow::Result<Txid> {
+    pub(super) async fn submit_payment<F, Fut>(
+        &self,
+        mut payment: Payment,
+        before_send: F,
+    ) -> anyhow::Result<Txid>
+    where
+        F: FnOnce(Txid) -> Fut,
+        Fut: Future<Output = anyhow::Result<()>>,
+    {
         let secp = Secp256k1::new();
         let sign = |_: &mut psbt::Input, msg: secp256k1::Message| {
             Ok(vec![(
@@ -106,6 +114,8 @@ impl ArkWallet {
             sign_ark_transaction(sign, &mut built.ark_tx, index)?;
         }
         let txid = built.ark_tx.unsigned_tx.compute_txid();
+        // From here even a transport error can mean arkd reserved the inputs.
+        before_send(txid).await?;
         let response = self
             .server
             .client()
