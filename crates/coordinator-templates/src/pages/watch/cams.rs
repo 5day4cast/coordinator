@@ -202,14 +202,6 @@ pub const CITY_CAMS: &[CityCam] = &[
         url: "https://media-sfs8.vdotcameras.com/rtplive/BerkleyBridgeCam/playlist.m3u8",
     },
     CityCam {
-        city: "Oklahoma City, OK",
-        place: "OKC Blvd skyline view",
-        source: "Oklahoma DOT",
-        lat: 35.4625,
-        lon: -97.5239,
-        url: "https://stream.oktraffic.org/delay-stream/ee25c25bb318cd76.stream/playlist.m3u8",
-    },
-    CityCam {
         city: "Omaha, NE",
         place: "I-480 Missouri River bridge",
         source: "Iowa DOT",
@@ -312,14 +304,6 @@ pub const CITY_CAMS: &[CityCam] = &[
         lat: 38.624,
         lon: -90.188,
         url: "https://6b0f0009ce3a0.streamlock.net/live/I-44_@_Memorial_and_Walnut.stream/playlist.m3u8",
-    },
-    CityCam {
-        city: "Tulsa, OK",
-        place: "I-244 skyline view",
-        source: "Oklahoma DOT",
-        lat: 36.1594,
-        lon: -96.0022,
-        url: "https://stream.oktraffic.org/delay-stream/e9941d3af6c7e104.stream/playlist.m3u8",
     },
     CityCam {
         city: "Washington, DC",
