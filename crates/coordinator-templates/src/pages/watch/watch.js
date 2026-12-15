@@ -524,7 +524,7 @@ const ROOM_DISPLAYS = [
 
 // What a monitor can show: the screens it loops through, and how many pages of some of them (a
 // scrolling screen's pages are screenfuls of its list), which only our WeatherStar build reads.
-// A channel that `follows` an entry or a contest is tuned to one in place of a city.
+// A channel that `follows` an entry, a contest or a camera is tuned to one in place of a city.
 // Radar, the severe weather outlook and climate fetch from sites WeatherStar's CSP does not allow
 // (api/public_headers.rs).
 const ROOM_CHANNELS = {
@@ -574,6 +574,8 @@ const ROOM_CHANNELS = {
   loops: { label: "Orbit Today", displays: [], loops: "live", credit: "NOAA GOES" },
   // Manually curated highlight clips from the site's media folder.
   highlights: { label: "Satellite Classics", displays: [], loops: "highlights", credit: "CSU/CIRA & NOAA" },
+  // A live traffic camera in a city, so the room sees its weather on the ground right now.
+  cam: { label: "City cam", displays: [], follows: "cam" },
 };
 
 // Each monitor's channel until the player tunes it. A site with no satellite loops shows the
@@ -586,6 +588,8 @@ const ROOM_LOOP_MS = 20_000;
 const ROOM_LOOPS_REFRESH_MS = 10 * 60_000;
 const ROOM_LOOPS_RETRY_MS = 30_000;
 const ROOM_LOOP_CREDIT = "CSU/CIRA & NOAA";
+// How long a camera whose stream failed waits before it starts over, in milliseconds.
+const ROOM_CAM_RETRY_MS = 15_000;
 
 // A double tap is two taps this close together, in milliseconds.
 const ROOM_DOUBLE_TAP_MS = 350;
@@ -635,8 +639,12 @@ const roomLoopPlayers = new WeakMap();
 // Per-room sync hook so `/watch/loops` updates channel dropdowns and rescues emptied channels.
 const roomLoopSyncs = new WeakMap();
 // What the channels that follow something can follow, by id, from the page: the player's running
-// entries, and the running contests.
-let roomFollowed = { entry: new Map(), contest: new Map() };
+// entries, the running contests, and the city cameras.
+let roomFollowed = { entry: new Map(), contest: new Map(), cam: new Map() };
+// hls.js, imported the first time a monitor shows a camera.
+let roomHlsLoading = null;
+// The player of each monitor tuned to a City cam.
+const roomCamPlayers = new WeakMap();
 
 // The saved setup, with anything no longer valid set back to its default. `places` are the
 // listed cities by name, for a tuning saved before tunings kept where they are, and `contests`
@@ -788,14 +796,16 @@ function roomRenderMonitor(monitor, tuned, position, shown, scanLines) {
   monitor.querySelector(".plate-city").textContent = city;
   monitor.querySelector(".plate-channel").textContent = channel;
   // A monitor that is off unloads, rather than play unseen.
-  const loopKind = ROOM_CHANNELS[tuned.channel].loops ?? null;
+  const { loops: loopKind = null, follows } = ROOM_CHANNELS[tuned.channel];
+  const cam = follows === "cam" ? roomFollowed.cam.get(tuned.cam) : null;
   const frame = monitor.querySelector("iframe");
-  const src = shown && !loopKind ? roomWeatherstarUrl(tuned, scanLines) : "about:blank";
+  const src = shown && !loopKind && !cam ? roomWeatherstarUrl(tuned, scanLines) : "about:blank";
   if (frame.dataset.src !== src) {
     frame.dataset.src = src;
     frame.src = src;
   }
   roomPlayLoops(monitor, shown ? loopKind : null);
+  roomPlayCam(monitor, shown ? cam : null);
 }
 
 // What a monitor's plate says: its city and channel, what the channel follows in place of the
@@ -948,6 +958,87 @@ function roomPlayLoops(monitor, kind) {
   started.timer = setInterval(play, ROOM_LOOP_MS);
   roomLoopPlayers.set(monitor, started);
   play();
+}
+
+function roomHls(url) {
+  roomHlsLoading ??= import(url).catch((error) => {
+    // The next camera asks again.
+    roomHlsLoading = null;
+    throw error;
+  });
+  return roomHlsLoading;
+}
+
+// Plays `cam`'s live stream on `monitor`, or stops it when `cam` is null, through hls.js wherever
+// the browser has Media Source Extensions. Chrome plays HLS itself too, but often stops these
+// cameras partway with a media error, so only older iPhones, which have no Media Source
+// Extensions, play it themselves. A camera's stream drops now and then, so one that fails starts
+// over after ROOM_CAM_RETRY_MS.
+async function roomPlayCam(monitor, cam) {
+  const box = monitor.querySelector(".cam");
+  const video = box.querySelector("video");
+  const playing = roomCamPlayers.get(monitor);
+  if ((playing?.cam ?? null) === cam) return;
+  if (playing) {
+    clearTimeout(playing.retry);
+    playing.hls?.destroy();
+    video.removeEventListener("error", playing.onError);
+    roomCamPlayers.delete(monitor);
+    video.removeAttribute("src");
+    video.load();
+  }
+  box.hidden = !cam;
+  if (!cam) return;
+
+  box.querySelector(".loop-title").textContent = cam.place;
+  box.querySelector(".loop-about").textContent = `Live · ${cam.source}`;
+  const player = { cam, hls: null, retry: 0, onError: null };
+  player.onError = () => {
+    if (roomCamPlayers.get(monitor) !== player || player.retry) return;
+    player.retry = setTimeout(() => {
+      if (roomCamPlayers.get(monitor) !== player) return;
+      roomPlayCam(monitor, null);
+      if (monitor.isConnected) roomPlayCam(monitor, cam);
+    }, ROOM_CAM_RETRY_MS);
+  };
+  roomCamPlayers.set(monitor, player);
+  video.addEventListener("error", player.onError);
+  if (!window.MediaSource && !window.ManagedMediaSource) {
+    video.src = cam.url;
+  } else {
+    let Hls;
+    try {
+      ({ default: Hls } = await roomHls(monitor.closest("#watchRoom").dataset.hls));
+    } catch (error) {
+      console.warn("The City cam could not load hls.js:", error);
+      return player.onError();
+    }
+    // Tuned elsewhere while hls.js loaded.
+    if (roomCamPlayers.get(monitor) !== player) return;
+    // hls.js would otherwise start a worker from a blob, which the page's policy refuses.
+    player.hls = new Hls({ enableWorker: false });
+    player.hls.on(Hls.Events.ERROR, (_, data) => data.fatal && player.onError());
+    // htmx swapped the room out, and the live playlist would otherwise keep reloading.
+    player.hls.on(Hls.Events.LEVEL_LOADED, () => {
+      if (!monitor.isConnected) roomPlayCam(monitor, null);
+    });
+    player.hls.loadSource(cam.url);
+    player.hls.attachMedia(video);
+  }
+  video.play().catch(() => {});
+}
+
+// Selects, in a tuner's Camera list, the camera nearest `place`.
+function roomNearestCam(tuner, place) {
+  const select = tuner.querySelector("select[name=cam]");
+  const away = (option) =>
+    Math.hypot(
+      Number(option.dataset.lat) - place.lat,
+      (Number(option.dataset.lon) - place.lon) * Math.cos((place.lat * Math.PI) / 180),
+    );
+  select.value = [...select.options].reduce((near, option) =>
+    away(option) < away(near) ? option : near,
+  ).value;
 }
 
 function roomRender(room, state) {
@@ -1223,7 +1314,17 @@ function roomWireMonitor(room, monitor, index, state, update) {
   monitor
     .querySelector(".tune")
     .addEventListener("click", () => roomShowTuner(monitor, tuner.hidden));
-  channel.addEventListener("change", () => roomShowTunerFields(tuner, channel.value));
+  channel.addEventListener("change", () => {
+    roomShowTunerFields(tuner, channel.value);
+    // A camera starts at the one nearest the city the tuner shows.
+    if (channel.value === "cam") {
+      const place = city.selectedOptions[0];
+      const near = place
+        ? { lat: Number(place.dataset.lat), lon: Number(place.dataset.lon) }
+        : state.monitors[index];
+      roomNearestCam(tuner, near);
+    }
+  });
   tuner.addEventListener("submit", (event) => {
     event.preventDefault();
     const { follows } = ROOM_CHANNELS[channel.value];
@@ -1310,7 +1411,7 @@ function setupWatchRoom(room) {
       new Map(
         [...(room.querySelector(`.monitor select[name=${kind}]`)?.options ?? [])].map((option) => [
           option.value,
-          { label: option.textContent },
+          { label: option.textContent, ...option.dataset },
         ]),
       ),
     ]),

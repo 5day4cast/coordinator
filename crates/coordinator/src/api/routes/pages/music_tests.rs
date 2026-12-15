@@ -52,7 +52,7 @@ async fn music_is_offered_and_allowed_only_when_configured() {
 
         if configured {
             assert!(
-                policy.contains(&format!("media-src 'self' {bucket};")),
+                policy.contains(&format!("media-src 'self' {bucket} ")),
                 "{policy}"
             );
             assert_eq!(policy.matches(&bucket).count(), 1, "{policy}");
@@ -85,7 +85,7 @@ async fn music_is_offered_and_allowed_only_when_configured() {
             assert_eq!(lobby.matches("music-toggle").count(), 1);
             assert!(!lobby.contains("<audio"));
         } else {
-            assert!(policy.contains("media-src 'self';"), "{policy}");
+            assert!(!policy.contains(&bucket), "{policy}");
             assert!(!page.contains("music-toggle"));
         }
         coordinator.stop().await;
@@ -127,7 +127,7 @@ async fn satellite_manifest_switches_background_video_and_csp_when_configured() 
         .unwrap()
         .to_owned();
     assert!(
-        policy.contains(&format!("media-src 'self' {bucket};")),
+        policy.contains(&format!("media-src 'self' {bucket} ")),
         "{policy}"
     );
     let body = to_bytes(response.into_body(), 1 << 20).await.unwrap();

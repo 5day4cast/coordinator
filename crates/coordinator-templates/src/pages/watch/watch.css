@@ -434,19 +434,21 @@ html.site .watch-compose .watch-input {
   border: 0;
 }
 
-/* A satellite loop fills the screen whole, with bars if it is not 4:3, under a caption sized to
-   the screen. */
+/* A satellite loop or a live camera fills the screen whole, with bars if it is not 4:3, under a
+   caption sized to the screen. */
 .screen {
   container-type: inline-size;
 }
 
-.loop {
+.loop,
+.cam {
   position: absolute;
   inset: 0;
   background: #000;
 }
 
-.loop video {
+.loop video,
+.cam video {
   display: block;
   width: 100%;
   height: 100%;
