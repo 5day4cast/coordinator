@@ -1613,7 +1613,6 @@ dependencies = [
 name = "coordinator"
 version = "2.34.0"
 dependencies = [
- "aes-gcm",
  "anyhow",
  "async-trait",
  "axum",
@@ -1622,68 +1621,49 @@ dependencies = [
  "bitcoin",
  "blake2",
  "clap",
- "config",
  "coordinator-ark",
- "coordinator-ark-escrow",
+ "coordinator-competitions",
  "coordinator-config",
  "coordinator-core",
  "coordinator-escrow",
- "coordinator-escrow-verifier",
  "coordinator-infra",
  "coordinator-metrics",
- "coordinator-recover",
  "coordinator-social",
  "coordinator-templates",
  "coordinator-ui-assets",
- "dashmap",
  "dlctix",
- "electrum-client",
- "env_logger",
  "fern",
- "flate2",
  "futures",
  "h2",
  "hex",
  "hyper",
- "itertools 0.14.0",
- "keymeld-core",
- "keymeld-enclave",
- "keymeld-sdk",
  "libsqlite3-sys",
  "lightning-invoice",
  "log",
- "maplit",
  "maud",
- "mockall",
  "nostr",
  "openssl",
  "prometheus",
  "proptest",
  "rand 0.9.5",
- "rand_chacha 0.9.0",
  "reqwest 0.12.28",
  "reqwest-middleware",
  "reqwest-retry",
- "rustls",
  "secrecy",
  "serde",
  "serde_json",
  "sha2 0.10.9",
- "sole-writer",
  "sqlx",
  "tempfile",
  "thiserror 1.0.69",
  "time",
  "tokio",
- "tokio-rustls",
- "tokio-test",
  "tokio-util",
  "toml",
  "tower",
  "tower-http 0.5.2",
  "tower_governor",
  "uuid",
- "webpki-roots 1.0.11",
  "zeroize",
 ]
 
@@ -1788,6 +1768,64 @@ dependencies = [
  "tokio",
  "toml",
  "uuid",
+ "zeroize",
+]
+
+[[package]]
+name = "coordinator-competitions"
+version = "2.34.0"
+dependencies = [
+ "aes-gcm",
+ "anyhow",
+ "async-trait",
+ "axum",
+ "base64 0.22.1",
+ "bitcoin",
+ "coordinator-ark",
+ "coordinator-ark-escrow",
+ "coordinator-config",
+ "coordinator-core",
+ "coordinator-escrow",
+ "coordinator-escrow-verifier",
+ "coordinator-infra",
+ "coordinator-metrics",
+ "coordinator-recover",
+ "coordinator-social",
+ "dashmap",
+ "dlctix",
+ "electrum-client",
+ "env_logger",
+ "flate2",
+ "futures",
+ "hex",
+ "itertools 0.14.0",
+ "keymeld-core",
+ "keymeld-enclave",
+ "keymeld-sdk",
+ "lightning-invoice",
+ "log",
+ "mockall",
+ "nostr",
+ "prometheus",
+ "rand 0.9.5",
+ "rand_chacha 0.9.0",
+ "reqwest 0.12.28",
+ "rustls",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "sole-writer",
+ "sqlx",
+ "tempfile",
+ "thiserror 1.0.69",
+ "time",
+ "tokio",
+ "tokio-rustls",
+ "tokio-util",
+ "toml",
+ "tower-http 0.5.2",
+ "uuid",
+ "webpki-roots 1.0.11",
  "zeroize",
 ]
 
@@ -4087,12 +4125,6 @@ name = "lru-slab"
 version = "0.1.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "112b39cec0b298b6c1999fee3e31427f74f676e4cb9879ed1a121b43661a4154"
-
-[[package]]
-name = "maplit"
-version = "1.0.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3e2e65a1a2e43cfcb47a895c4c8b10d1f4a61097f9f254f183aee60cad9c651d"
 
 [[package]]
 name = "matchers"
@@ -7301,17 +7333,6 @@ dependencies = [
  "futures-core",
  "pin-project-lite",
  "tokio",
-]
-
-[[package]]
-name = "tokio-test"
-version = "0.4.5"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3f6d24790a10a7af737693a3e8f1d03faef7e6ca0cc99aae5066f533766de545"
-dependencies = [
- "futures-core",
- "tokio",
- "tokio-stream",
 ]
 
 [[package]]

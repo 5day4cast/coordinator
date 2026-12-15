@@ -1,0 +1,94 @@
+[package]
+name = "coordinator-competitions"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Competition lifecycle, invoices, payouts, leaderboards, and recovery records for coordinator"
+
+[features]
+default = []
+# Expose test-only constructors/helpers (e.g. CompetitionWeather::of_event).
+test-support = []
+
+[dependencies]
+coordinator-ark.workspace = true
+coordinator-ark-escrow.workspace = true
+coordinator-config.workspace = true
+coordinator-core = { workspace = true, features = ["keymeld", "server"] }
+coordinator-escrow.workspace = true
+coordinator-infra.workspace = true
+coordinator-metrics.workspace = true
+coordinator-social.workspace = true
+
+# Bitcoin & Lightning
+bitcoin.workspace = true
+dlctix.workspace = true
+lightning-invoice.workspace = true
+
+# Keymeld
+keymeld-sdk = { workspace = true, features = ["client", "dlctix"] }
+
+# Async
+async-trait.workspace = true
+dashmap.workspace = true
+futures.workspace = true
+tokio.workspace = true
+tokio-util.workspace = true
+
+# Serialization
+serde.workspace = true
+# Raw values let recovery records embed pre-serialized competition payloads without re-encoding.
+serde_json = { workspace = true, features = ["raw_value"] }
+
+# Database
+sole-writer.workspace = true
+sqlx.workspace = true
+
+# Nostr & recovery relays
+nostr.workspace = true
+# Recovery records go to Nostr relays over WebSockets; see recovery/relay.rs.
+rustls.workspace = true
+tokio-rustls = { version = "0.26", default-features = false }
+webpki-roots = "1"
+
+# Logging, Metrics & Error handling
+anyhow.workspace = true
+log.workspace = true
+prometheus.workspace = true
+thiserror.workspace = true
+
+# Crypto
+# Seals ticket preimages at rest; see competitions/ticket_preimage.rs.
+aes-gcm.workspace = true
+rand.workspace = true
+rand_chacha.workspace = true
+sha2.workspace = true
+
+# Time & Utilities
+base64.workspace = true
+# Compresses recovery payloads before they are published.
+flate2 = "1"
+hex.workspace = true
+itertools.workspace = true
+time.workspace = true
+uuid.workspace = true
+zeroize.workspace = true
+
+[dev-dependencies]
+axum.workspace = true
+coordinator-ark = { workspace = true, features = ["test-utils"] }
+coordinator-escrow-verifier = { path = "../coordinator-escrow-verifier", features = ["test-support"] }
+coordinator-infra = { workspace = true, features = ["e2e-testing", "test-support"] }
+coordinator-recover.workspace = true
+electrum-client.workspace = true
+env_logger = "0.11.6"
+keymeld-core.workspace = true
+keymeld-enclave = { git = "https://github.com/tee8z/keymeld", rev = "3adce67a9d4d3c5667c5b7c2c1733f37973111c1", default-features = false, features = ["escrow", "test-support"] }
+mockall = "0.11"
+reqwest.workspace = true
+tempfile = "3"
+tokio = { workspace = true, features = ["test-util"] }
+toml.workspace = true
+# Synthetic gateways must strip the SDK's gzip request bodies like the real gateway.
+tower-http = { workspace = true, features = ["decompression-gzip"] }

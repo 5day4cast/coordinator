@@ -1,9 +1,9 @@
 //! Architectural boundary guards enforcing:
-//! - zero reverse imports from `domain`, `coordinator-infra`, or `coordinator-social` back into
-//!   `api` or `templates`
-//! - zero reverse imports or dependencies from `coordinator-infra` or `coordinator-social` into
-//!   `coordinator`, `coordinator-templates`, `coordinator-ui-assets`, or `maud` (both production
-//!   and test code)
+//! - zero reverse imports from `domain`, `coordinator-infra`, `coordinator-social`, or
+//!   `coordinator-competitions` back into `api` or `templates`
+//! - zero reverse imports or dependencies from `coordinator-infra`, `coordinator-social`, or
+//!   `coordinator-competitions` into `coordinator`, `coordinator-templates`,
+//!   `coordinator-ui-assets`, or `maud` (both production and test code)
 //! - zero manual SQLite `begin()` / `begin_with()` transactions outside `sole-writer`.
 
 use std::path::{Path, PathBuf};
@@ -19,7 +19,7 @@ const INFRA_FORBIDDEN_ROOTS: &[&str] = &[
     "startup",
     "satellite_sync",
 ];
-const SOCIAL_FORBIDDEN_ROOTS: &[&str] = &[
+const DOMAIN_CRATE_FORBIDDEN_ROOTS: &[&str] = &[
     "api",
     "templates",
     "domain",
@@ -450,9 +450,10 @@ fn domain_and_infra_have_no_reverse_imports_into_api_or_templates() {
     collect_rs_files(&manifest_dir.join("src/domain"), &mut files);
     collect_rs_files(&crates_dir.join("coordinator-infra/src"), &mut files);
     collect_rs_files(&crates_dir.join("coordinator-social/src"), &mut files);
+    collect_rs_files(&crates_dir.join("coordinator-competitions/src"), &mut files);
     assert!(
-        files.len() >= 20,
-        "expected to audit domain, coordinator-infra, and coordinator-social Rust sources, found only {} files",
+        files.len() >= 100,
+        "expected to audit domain, coordinator-infra, coordinator-social, and coordinator-competitions Rust sources, found only {} files",
         files.len()
     );
 
@@ -473,7 +474,7 @@ fn domain_and_infra_have_no_reverse_imports_into_api_or_templates() {
 
     assert!(
         violations.is_empty(),
-        "domain/, coordinator-infra/, and coordinator-social/ must not import from crate::api, crate::templates, or coordinator_templates:\n{}",
+        "domain/, coordinator-infra/, coordinator-social/, and coordinator-competitions/ must not import from crate::api, crate::templates, or coordinator_templates:\n{}",
         violations.join("\n")
     );
 }
@@ -572,13 +573,18 @@ fn infra_crate_has_no_reverse_imports_into_coordinator_templates_or_maud() {
 
 #[test]
 fn social_crate_has_no_reverse_imports_into_coordinator_templates_or_maud() {
-    assert_extracted_crate_boundary("coordinator-social", 8, SOCIAL_FORBIDDEN_ROOTS);
+    assert_extracted_crate_boundary("coordinator-social", 8, DOMAIN_CRATE_FORBIDDEN_ROOTS);
+}
+
+#[test]
+fn competitions_crate_has_no_reverse_imports_into_coordinator_templates_or_maud() {
+    assert_extracted_crate_boundary("coordinator-competitions", 80, DOMAIN_CRATE_FORBIDDEN_ROOTS);
 }
 
 /// Every write transaction is opened with `BEGIN IMMEDIATE` inside `sole-writer`,
 /// so production stores in `coordinator` must never open manual `BEGIN` / `begin_with`
-/// transactions. (`coordinator-infra` and `coordinator-social` carry their own sibling
-/// guards over their own `src/`.)
+/// transactions. (`coordinator-infra`, `coordinator-social`, and `coordinator-competitions`
+/// carry their own sibling guards over their own `src/`.)
 #[test]
 fn write_transactions_take_the_write_lock_when_they_begin() {
     let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));

@@ -85,6 +85,23 @@ pub struct RefundSwap {
 
 pub use coordinator_core::admin_reports::wallet::{BoardFailure, SwapWallet};
 
+/// Record what a read of ark-swapd's wallet reported. A field an older ark-swapd leaves out
+/// reads NaN.
+pub fn record_ark_wallet(wallet: &SwapWallet, read_at: time::OffsetDateTime) {
+    coordinator_metrics::record_ark_wallet_snapshot(
+        &coordinator_metrics::ArkWalletSnapshot {
+            payable_sat: wallet.payable_sat,
+            boarding_sat: wallet.boarding_sat,
+            expiring_sat: wallet.expiring_sat,
+            recoverable_sat: wallet.recoverable_sat,
+            earliest_expiry: wallet.earliest_expiry,
+            last_board_success_at: wallet.last_board_success_at,
+            last_board_failure_at: wallet.last_board_failure.as_ref().map(|failure| failure.at),
+        },
+        read_at,
+    );
+}
+
 #[async_trait]
 pub trait EscrowSwaps: Send + Sync {
     /// Start a swap of `amount_sat` into `escrow_address`, or return the open one for it.

@@ -4,7 +4,7 @@ Each competition has its own task, a runner, woken by the events it waits for.
 Two coordinators can run at once against one database, as during a blue/green deploy, so competitions never stop for a deploy.
 The typestate machine is unchanged; only the driver changed.
 
-Code: `crates/coordinator/src/domain/competitions/runners.rs`, `competition_steps.rs`, and `lease_store.rs`.
+Code: `crates/coordinator-competitions/src/competitions/runners.rs`, `competition_steps.rs`, and `lease_store.rs`.
 
 ## Why
 

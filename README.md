@@ -593,7 +593,7 @@ Its Litestream container does not guarantee a final remote sync after coordinato
 
 Competitions move through a typestate machine; the current state flow is
 documented in
-[`crates/coordinator/src/domain/competitions/states/mod.rs`](crates/coordinator/src/domain/competitions/states/mod.rs),
+[`crates/coordinator-competitions/src/competitions/states/mod.rs`](crates/coordinator-competitions/src/competitions/states/mod.rs),
 next to the transition code. Any state can move to `Failed` or `Cancelled`.
 
 ### Frontend

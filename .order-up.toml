@@ -53,11 +53,10 @@ crap_scope = "changed-files"
 [scope.virtual.coordinator-social]
 crate = "coordinator"
 paths = [
-  "crates/coordinator/src/domain/leaderboard/**",
   "crates/coordinator/src/api/routes/pages/feedback.rs",
   "crates/coordinator/src/api/routes/pages/mainnet_signup.rs",
 ]
-nextest_filter = "test(domain::leaderboard::) or test(api::routes::pages::feedback::) or test(api::routes::pages::leaderboard_tests::) or test(api::routes::pages::mainnet_signup::) or test(startup_tests::feedback_) or test(startup_tests::mainnet_signup_)"
+nextest_filter = "test(api::routes::pages::feedback::) or test(api::routes::pages::leaderboard_tests::) or test(api::routes::pages::mainnet_signup::) or test(startup_tests::feedback_) or test(startup_tests::mainnet_signup_)"
 crap_scope = "changed-files"
 
 [stages.fmt]
@@ -93,6 +92,7 @@ paths = [
   "crates/coordinator-ark/**",
   "crates/coordinator-ark-escrow/**",
   "crates/coordinator-ark-swap/**",
+  "crates/coordinator-competitions/**",
   "crates/coordinator-config/**",
   "crates/coordinator-core/**",
   "crates/coordinator-escrow/**",
@@ -103,7 +103,6 @@ paths = [
   "crates/coordinator-social/src/users/**",
   "crates/coordinator-social/src/lib.rs",
   "crates/coordinator-social/Cargo.toml",
-  "crates/coordinator/src/domain/competitions/**",
   "crates/coordinator/src/startup.rs",
   "crates/coordinator/src/config.rs",
 ]
@@ -151,6 +150,7 @@ paths = [
   "crates/coordinator-ark/**",
   "crates/coordinator-ark-escrow/**",
   "crates/coordinator-ark-swap/**",
+  "crates/coordinator-competitions/**",
   "crates/coordinator-config/**",
   "crates/coordinator-core/**",
   "crates/coordinator-escrow/**",
@@ -161,7 +161,6 @@ paths = [
   "crates/coordinator-social/src/users/**",
   "crates/coordinator-social/src/lib.rs",
   "crates/coordinator-social/Cargo.toml",
-  "crates/coordinator/src/domain/competitions/**",
   "crates/coordinator/src/startup.rs",
   "crates/coordinator/src/config.rs",
 ]
@@ -184,10 +183,6 @@ fixtures = "checkout"
 mem_per_shard_gb = 6
 paths = [
   "crates/coordinator/tests/properties.rs",
-  "crates/coordinator/src/domain/competitions/**",
-  "crates/coordinator/src/domain/leaderboard/**",
-  "crates/coordinator/src/domain/invoices/**",
-  "crates/coordinator/src/domain/recovery/**",
   "crates/coordinator/src/domain/mod.rs",
   "crates/coordinator/src/startup.rs",
   "crates/coordinator/src/config.rs",
@@ -195,6 +190,7 @@ paths = [
   "crates/coordinator-ark/**",
   "crates/coordinator-ark-escrow/**",
   "crates/coordinator-ark-swap/**",
+  "crates/coordinator-competitions/**",
   "crates/coordinator-config/**",
   "crates/coordinator-core/**",
   "crates/coordinator-escrow/**",

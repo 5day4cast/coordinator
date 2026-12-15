@@ -10,6 +10,14 @@ use std::{collections::BTreeMap, time::Duration};
 /// Default pause duration after the Arkade server fails a batch step (15 minutes).
 pub const DEFAULT_ARKADE_OUTAGE_SECS: u64 = 15 * 60;
 
+/// 45 minutes: a kickoff runs within minutes of the start, and a pool waits at most an hour for
+/// fees to fall before it is cancelled.
+pub const DEFAULT_REFUND_AFTER_START_SECS: u64 = 45 * 60;
+
+/// Six hours: time for the competition to fail, the chain's time to pass the locktime, and the
+/// refund to be signed and paid.
+pub const DEFAULT_ESCROW_EXPIRY_MARGIN_SECS: u64 = 6 * 60 * 60;
+
 /// Environment variable that selects the confidential checkpoint format. See
 /// `docs/protocol-checkpoints.md`.
 pub const PROTOCOL_PARTS_ENV: &str = "COORDINATOR_PROTOCOL_PARTS";
