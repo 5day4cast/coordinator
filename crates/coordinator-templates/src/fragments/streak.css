@@ -29,44 +29,77 @@
   font-size: .9rem;
   margin: .65rem 0;
 }
-.streak-line, .streak-options legend { font-weight: 600; }
-.streak-line { display: block; margin: 1rem 0; }
-.streak-line select {
-  display: block;
-  margin-top: .4rem;
-  width: 100%;
-  font-size: 1rem;
-  min-height: 3rem;
-  padding: .5rem;
-  color: inherit;
-  background: var(--raise);
-  border-radius: .45rem;
+/* A round's forecasts above its cards: when it plays, and what each side needs. */
+.streak-day {
+  margin: 0 0 1rem;
+  padding: .75rem 1rem;
   border: 1px solid var(--line);
+  border-radius: .75rem;
+  background: var(--navy);
+  font-size: .9rem;
 }
-.streak-options {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(14rem, 100%), 1fr));
-  min-width: 0;
-  gap: .65rem;
-  border: none;
-  padding: .5rem 0 0;
+.streak-day p + p { margin-top: .4rem; }
+.streak-day-note { color: var(--dim); font-size: .82rem; }
+
+/* A Streak side spans one and a half of its thermometer's three parts (GLASS_ZONE in
+   entry_form/mod.rs), its name over the number it needs. */
+.pick-line.is-streak .pick-choice { height: 62px; align-content: center; gap: .2rem; }
+.pick-line.is-streak .pick-choice small {
+  font-size: 1.05em;
+  letter-spacing: 0;
+  text-transform: none;
+  font-variant-numeric: tabular-nums;
 }
-.streak-options label {
-  cursor: pointer;
-  display: grid;
-  grid-template-columns: auto 1fr;
+/* The scale shows only the picked side's number, so a pick reads as one line. */
+.pick-line.is-streak [class^="glass-side-"] { display: none; }
+.pick-line:has(input[value="not_under"]:checked) .glass-side-not_under,
+.pick-line:has(input[value="not_over"]:checked) .glass-side-not_over {
+  display: inline;
+}
+.pick-line:has(input[value="not_under"]:checked) .glass-fill-not_under,
+.pick-line:has(input[value="not_over"]:checked) .glass-fill-not_over {
+  opacity: 1;
+}
+
+.streak-season .entry-panel { position: static; max-width: none; margin-bottom: 0; }
+.streak-season { margin-bottom: 1.25rem; }
+/* Bulma's .button sets a display that would beat the hidden attribute. */
+.streak-play .button[hidden] { display: none; }
+
+/* How everyone picked a round: a bar per forecast, warm share from the left. */
+.streak-split { margin: 1.5rem 0; }
+.streak-split-round + .streak-split-round { margin-top: 1.25rem; }
+.streak-split-head { margin-bottom: .5rem; color: var(--dim); font-size: .9rem; }
+.streak-split-head b { color: var(--ink); }
+.streak-split ul { display: grid; gap: .6rem; }
+.streak-split li {
+  display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: .3rem .6rem;
-  border: 2px solid var(--line);
-  border-radius: .65rem;
-  background: var(--raise);
-  padding: .85rem;
+  gap: .3rem .8rem;
+  font-size: .9rem;
 }
-.streak-options label:has(:checked) { color: var(--navy); background: var(--gold); border-color: var(--gold); }
-.streak-options label:focus-within { outline: 2px solid white; outline-offset: 2px; }
-.streak-options strong { font-size: 1.15rem; color: inherit; }
-.streak-options span { grid-column: 2; font-size: .9rem; }
-.streak-options input { width: 1.1rem; height: 1.1rem; accent-color: var(--navy); }
+.streak-split-what { flex: 1 1 10rem; font-weight: 600; }
+.streak-split-bar {
+  flex: 2 1 8rem;
+  height: 10px;
+  border-radius: 5px;
+  background: linear-gradient(90deg, var(--warm) var(--share), var(--cold) var(--share));
+}
+.streak-split-side { white-space: nowrap; color: var(--dim); }
+.streak-split-side b { color: var(--ink); font-variant-numeric: tabular-nums; }
+.streak-split-side.is-warm b { color: var(--warm); }
+.streak-split-side.is-cool b { color: var(--cold); }
+.streak-split-won {
+  padding: 0 .35rem;
+  border-radius: .3rem;
+  background: var(--win);
+  color: var(--night);
+  font-size: .72rem;
+  font-weight: 700;
+  text-transform: uppercase;
+}
+.streak-split li small { color: var(--dim); }
 .streak-summary, .streak-saved { display: block; font-weight: 600; margin: .75rem 0; color: var(--gold); }
 .streak-personal + .streak-personal, .streak-result {
   border-top: 1px solid var(--line);

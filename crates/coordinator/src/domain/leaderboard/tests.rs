@@ -132,6 +132,7 @@ fn weather(scores: HashMap<Uuid, u64>, entries: usize, attested: bool) -> Compet
             wind_speed: Some(12.0),
         }]),
         early_forecasts: EarlyForecastsState::Unavailable,
+        round: None,
     }
 }
 
@@ -408,6 +409,7 @@ fn a_missing_oracle_baseline_does_not_reuse_an_early_forecast() {
     weather.early_forecasts = EarlyForecastsState::Ready(EarlyForecasts {
         readings: vec![reading("KPWM", "temp_high", 66.0, None)],
         computed_at: start(),
+        start: start(),
     });
     weather.event.readings[0].baseline = None;
     assert_eq!(weather.forecast("KPWM", Metric::TempHigh), None);
@@ -428,6 +430,7 @@ fn early_forecasts_are_recomputed_hourly_and_once_the_window_opens() {
     let computed = |at: OffsetDateTime| EarlyForecasts {
         readings: vec![],
         computed_at: at,
+        start: start(),
     };
     let minute = time::Duration::MINUTE;
     let before = computed(start() - 30 * minute);
@@ -740,6 +743,64 @@ fn a_streak_entry_form_is_never_unavailable_for_missing_forecasts() {
     assert_eq!(entry_form_unavailable(&competition, &failed), Some(false));
 }
 
+/// A Streak season is picked one round at a time: the round open for picks, else Round 1 before
+/// the season starts or the round being observed. A settled season has none.
+#[test]
+fn a_streak_season_is_picked_on_its_open_round() {
+    use StreakRoundStatus::{Locked, Open, Settled, Upcoming};
+    let picked = |statuses: &[StreakRoundStatus]| {
+        PickRound::of(&season(statuses, vec![])).map(|round| round.number)
+    };
+    assert_eq!(picked(&[Upcoming, Upcoming]), Some(1));
+    assert_eq!(picked(&[Locked, Upcoming]), Some(1));
+    assert_eq!(
+        picked(&[Locked, Open, Upcoming]),
+        Some(2),
+        "the next round opens while the last one waits for its result"
+    );
+    assert_eq!(picked(&[Settled, Open]), Some(2));
+    assert_eq!(picked(&[Settled, Settled]), None);
+}
+
+/// A Streak pick is judged on its round's day and lines. The event's readings are the last
+/// observed round's, so they don't stand in for the round being picked.
+#[test]
+fn a_streak_round_has_its_own_forecasts_and_lines() {
+    let line = OracleLine {
+        target: "KPWM".into(),
+        metric: "temp_high".into(),
+        lower: -2.0,
+        upper: 1.0,
+        window_hours: 24,
+    };
+    let mut weather = weather(HashMap::new(), 1, false);
+    weather.round = PickRound::of(&season(&[StreakRoundStatus::Open], vec![line]));
+    weather.early_forecasts = EarlyForecastsState::Ready(EarlyForecasts {
+        readings: vec![reading("KPWM", "temp_high", 50.0, None)],
+        computed_at: start(),
+        start: start(),
+    });
+    assert_eq!(weather.forecast("KPWM", Metric::TempHigh), Some(50.0));
+    assert_eq!(weather.forecast("KPWM", Metric::TempLow), None);
+    assert_eq!(
+        weather.rule(ScoringRules::Streak, "KPWM", Metric::TempHigh),
+        Some(Rule::Line {
+            lower: -2.0,
+            upper: 1.0
+        })
+    );
+    assert_eq!(
+        weather.rule(ScoringRules::Streak, "KPWM", Metric::WindSpeed),
+        None
+    );
+    assert!(!weather.forecasts_unavailable());
+    weather.early_forecasts = EarlyForecastsState::Unavailable;
+    assert!(
+        weather.forecasts_unavailable(),
+        "the event's readings are another round's"
+    );
+}
+
 /// A multi-month Streak season never asks the oracle for season-wide `/stations/forecasts` or
 /// `/stations/observations` (which reject ranges over 31 days), and uses normal cache TTLs
 /// rather than falling into `RETRY_AFTER`.
@@ -814,4 +875,34 @@ async fn event_with_oracle_readings_skips_early_forecasts() {
     assert_eq!(oracle.forecasts.load(Ordering::SeqCst), 0);
     assert_eq!(oracle.observations.load(Ordering::SeqCst), 0);
     assert_eq!(cache.weather_fetch(&competition).0, UPCOMING_TTL);
+}
+
+/// A Streak season whose rounds stand as `statuses`, a day apart, each with `lines`.
+fn season(statuses: &[StreakRoundStatus], lines: Vec<OracleLine>) -> EventRoundsResponse {
+    EventRoundsResponse {
+        event_id: Uuid::now_v7(),
+        streak: crate::infra::oracle::StreakConfig {
+            total_rounds: statuses.len() as u32,
+            round_interval_secs: 86_400,
+            observation_window_secs: 86_400,
+            strikes_allowed: 1,
+            pick_mode: Default::default(),
+        },
+        current_round: None,
+        standings: vec![],
+        rounds: (1..)
+            .zip(statuses)
+            .map(|(number, status)| crate::infra::oracle::StreakRoundView {
+                round_number: number,
+                status: *status,
+                open_at: start() + time::Duration::days(i64::from(number) - 1),
+                start_observation_date: start() + time::Duration::days(i64::from(number) - 1),
+                end_observation_date: start() + time::Duration::days(i64::from(number)),
+                settled_at: None,
+                lines: lines.clone(),
+                readings: vec![],
+                picks: vec![],
+            })
+            .collect(),
+    }
 }

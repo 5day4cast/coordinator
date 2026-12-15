@@ -17,7 +17,7 @@ use coordinator_core::{
         get_percentage_weights, pool_places, RefundProgress, WindowShape, MULTI_PLACE_MIN_PLAYERS,
     },
     leaderboard::{Metric, Phase},
-    oracle::ScoringRules,
+    oracle::{ScoringRules, StreakConfig},
 };
 
 mod queue;
@@ -78,6 +78,8 @@ pub struct CompetitionView {
     /// The contract's funding output, once broadcast, and its explorer link; none until
     /// populated by the page view builder, which the lists leave out.
     pub funding: Option<FundingView>,
+    /// A weekly season's rounds and how many wrong picks put a player out.
+    pub streak: Option<StreakConfig>,
 }
 
 /// A contract's funding output as its page shows it: on-chain, so public.
@@ -103,6 +105,16 @@ pub enum Refunds {
 }
 
 impl CompetitionView {
+    /// What players call a weekly season, after "Weekly" or "Join". Wrong picks put players out
+    /// of a Survivor Pool, as the oracle's default of one strike does, and only reset their
+    /// streak in a Streak season.
+    pub fn weekly_game(&self) -> &'static str {
+        match self.streak {
+            Some(config) if config.strikes_allowed == 0 => "Streak",
+            _ => "Survivor Pool",
+        }
+    }
+
     /// `3 of 25`, or `40 entered` for a queue, which has no seat count. A queue that plays as
     /// one pool has seats: `3 of 20 seats filled · 17 left` until it starts, `3 of 20` after.
     /// Seats filled count what the entry cap counts, paid tickets and unexpired invoice holds,
@@ -1083,7 +1095,7 @@ fn featured_card(competition: &CompetitionView, lobby: &Lobby, now: OffsetDateTi
                 div class="featured-main" {
                     p class="featured-kicker" {
                         (list_badge(competition))
-                        @if competition.scoring_rules.is_streak() { " Streak / Survivor" }
+                        @if competition.scoring_rules.is_streak() { " Weekly " (competition.weekly_game()) }
                         @if live { " Ends in" } @else if competition.scoring_rules.is_streak() { " · Entry closes in" } @else { " Picks lock in" }
                     }
                     p class="pixel featured-clock" data-countdown=(until.unix_timestamp()) data-clock {
@@ -1093,7 +1105,7 @@ fn featured_card(competition: &CompetitionView, lobby: &Lobby, now: OffsetDateTi
                         (format::zoned_time(competition.start, TimeStyle::Weekday)) " · "
                         (competition.duration_label()) " · "
                         @if competition.scoring_rules.is_streak() {
-                            @if competition.can_enter { "Pick Round 1 now · Pay once" } @else { "1 pick per round" }
+                            @if competition.can_enter { "Pick Round 1 now · Pay once" } @else { "1 pick a week" }
                         } @else {
                             (competition.number_of_values_per_entry) " picks"
                         }
@@ -1212,10 +1224,10 @@ fn competition_row(competition: &CompetitionView, now: OffsetDateTime) -> Markup
 }
 
 fn entry_action(competition: &CompetitionView) -> &'static str {
-    if competition.scoring_rules.is_streak() {
-        "Join Streak"
-    } else {
-        "Make picks"
+    match competition.scoring_rules.is_streak() {
+        false => "Make picks",
+        true if competition.weekly_game() == "Streak" => "Join Streak",
+        true => "Join Survivor Pool",
     }
 }
 
@@ -1263,7 +1275,7 @@ fn contest_card(competition: &CompetitionView, cities: &[&str], now: OffsetDateT
                     span class="cell-status" {
                         (list_badge(competition))
                         @if competition.scoring_rules.is_streak() {
-                            span class="cell-note" { "Streak / Survivor" @if competition.can_enter { " · Pick now, pay once" } }
+                            span class="cell-note" { "Weekly " (competition.weekly_game()) @if competition.can_enter { " · Pick now, pay once" } }
                         }
                     }
                     span class="cell-window" {
@@ -1380,6 +1392,7 @@ pub(crate) mod tests {
             queue: Queue::Single,
             unlisted: false,
             funding: None,
+            streak: None,
         }
     }
 
@@ -1428,8 +1441,8 @@ pub(crate) mod tests {
                     ..Default::default()
                 };
                 let page = competitions_page(&games, &options, NOW).into_string();
-                assert_eq!(page.matches("Streak / Survivor").count(), 1);
-                assert_eq!(page.matches("Join Streak").count(), 1);
+                assert_eq!(page.matches("Weekly Survivor Pool").count(), 1);
+                assert_eq!(page.matches("Join Survivor Pool").count(), 1);
                 assert_eq!(page.matches("Make picks").count(), 1);
                 assert!(page.contains("/competitions/weekly/entry-form"));
                 assert!(page.contains("/competitions/regular/entry-form"));

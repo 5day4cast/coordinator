@@ -1404,9 +1404,10 @@ test("Streak requires a choice before issuing a ticket and confirms the last cho
 test("a paid Streak ticket carries the opening pick without a second charge or single-game picks", async () => {
   const { sandbox, elements, entries, tickets, signer } = payingPlayer({ paid: PAID });
   elements.entryForm.dataset.scoringRules = "streak";
+  elements.entryForm.dataset.weekly = "Survivor Pool";
   elements.entryForm.streakChoice = { pick: opening, signer };
   sandbox.showNetworkFee(52, 5302);
-  assert.equal(elements.submitEntry.textContent, "Join Streak · 5,302 sats");
+  assert.equal(elements.submitEntry.textContent, "Join Survivor Pool · 5,302 sats");
   await sandbox.submitEntry();
   assert.equal(tickets().length, 0);
   assert.equal(entries().length, 1);

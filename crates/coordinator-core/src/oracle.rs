@@ -206,7 +206,7 @@ fn default_streak_strikes() -> u32 {
 impl StreakConfig {
     pub fn mode_label(&self) -> &'static str {
         match self.strikes_allowed {
-            0 => "ESPN Reset",
+            0 => "Streak Reset",
             1 => "1-Strike Survivor",
             2 => "2-Strike Mulligan",
             _ => "Multi-Strike Survivor",

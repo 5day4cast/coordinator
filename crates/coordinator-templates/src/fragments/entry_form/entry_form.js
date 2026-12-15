@@ -906,9 +906,9 @@ async function submitEntry() {
   const streak = isStreakForm(form);
   const opening = streak ? form.streakChoice : null;
   if (streak && !opening) {
-    errorMsg.textContent = "Choose a Round 1 line and side before continuing.";
+    errorMsg.textContent = "Pick a forecast and a side for Round 1 before paying.";
     errorMsg.classList.remove("hidden");
-    form.querySelector?.(".streak-options input")?.focus();
+    form.querySelector?.('input[name="streak-pick"]:not(:disabled)')?.focus();
     return;
   }
   const picks = streak ? {} : collectPicks(form);
@@ -1300,7 +1300,7 @@ function showNetworkFee(fee, total) {
 // Pay's label, as the form renders it (`pay_label` in mod.rs): "Lock in 9 picks · 5,383 sats".
 function lockInLabel(total) {
   const form = document.getElementById("entryForm");
-  if (isStreakForm(form)) return `Join Streak · ${formatSats(total)}`;
+  if (isStreakForm(form)) return `Join ${form.dataset.weekly} · ${formatSats(total)}`;
   const picks = parseInt(form?.dataset.maxValues, 10) || 1;
   return `Lock in ${picks} ${picks === 1 ? "pick" : "picks"} · ${formatSats(total)}`;
 }
@@ -1311,6 +1311,8 @@ const PICK = ".pick-option input[type=radio]";
 // chosen last in its row carries `data-picked`, which the browser's own checking doesn't
 // touch. Arrow keys move the pick within the row as usual.
 function togglePick(input) {
+  // A Streak round's sides are one radio group for the page, which streak.js keeps.
+  if (input.name === "streak-pick") return;
   if (input.dataset.picked) {
     input.checked = false;
     delete input.dataset.picked;

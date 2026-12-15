@@ -186,12 +186,14 @@ fn streak_signup_state(page: &str) -> EntryForm {
                 && !attrs
                     .split_whitespace()
                     .any(|word| word == "disabled" || word.starts_with("disabled="))
-                && body.trim_start().starts_with("Join Streak")
+                && ["Join Survivor Pool", "Join Streak"]
+                    .iter()
+                    .any(|join| body.trim_start().starts_with(join))
         });
     if ready && page.contains(r#"data-scoring-rules="streak""#) {
         EntryForm::Streak
     } else {
-        EntryForm::Unavailable("the Streak entry page has no enabled Join Streak button".into())
+        EntryForm::Unavailable("the Streak entry page has no enabled Join button".into())
     }
 }
 
@@ -403,12 +405,12 @@ mod tests {
 
     #[tokio::test]
     async fn streak_checks_the_join_button_even_when_the_forecast_fragment_is_ready() {
-        let page = r#"<form data-scoring-rules="streak"></form><button type="button" id="submitEntry" aria-disabled="false">Join Streak · 5,300 sats</button>"#;
+        let page = r#"<form data-scoring-rules="streak"></form><button type="button" id="submitEntry" aria-disabled="false">Join Survivor Pool · 5,300 sats</button>"#;
         assert_eq!(streak_signup_state(page), EntryForm::Streak);
         for blocked in [
             page.replace("false", "true"),
             page.replace("aria-disabled", "disabled aria-disabled"),
-            page.replace("Join Streak", "Lock in 1 pick"),
+            page.replace("Join Survivor Pool", "Lock in 1 pick"),
         ] {
             assert!(matches!(
                 streak_signup_state(&blocked),

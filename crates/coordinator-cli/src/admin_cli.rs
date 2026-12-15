@@ -230,7 +230,7 @@ pub struct CreateArgs {
     #[arg(long)]
     pub unlisted: bool,
     /// How picks score: `showdown` (DFS Showdown on calibrated lines, 10.0–15.0 pts with 2×
-    /// Captain), `streak` (multi-round weekly Streak / Survivor), `lines` (calibrated Par band,
+    /// Captain), `streak` (Weekly Survivor Pool, one pick a round), `lines` (calibrated Par band,
     /// 10 pts a right pick), or `fixed` (exact Par 20, Over or Under 10).
     #[arg(long, default_value = "showdown", value_parser = parse_scoring_rules)]
     pub scoring_rules: ScoringRules,
@@ -241,7 +241,7 @@ pub struct CreateArgs {
     #[arg(long, default_value_t = 7)]
     pub streak_interval_days: u64,
     /// Elimination strikes when `--scoring-rules streak` (1 = 1-Strike Survivor, 2 = 2-Strike
-    /// Mulligan, 0 = ESPN Streak Reset).
+    /// Mulligan, 0 = Streak Reset).
     #[arg(long, default_value_t = 1)]
     pub streak_strikes: u32,
     /// Make a single competition with a fixed seat count (--max-entries) instead. By default

@@ -42,6 +42,36 @@ pub struct StationForecast {
     pub forecasts: Vec<(Metric, Option<f64>, Option<Rule>)>,
 }
 
+/// How a competition's picks are made on its forecasts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PickKind {
+    /// Under, In range or Over on each forecast.
+    Sides,
+    /// Sides, with one pick starred as the 2× Captain.
+    Showdown,
+    /// One pick for the round: the warm or the cool side of one forecast. `None` when the
+    /// season has no round left to pick.
+    Streak(Option<StreakRound>),
+}
+
+impl PickKind {
+    pub fn of(rules: ScoringRules, round: Option<StreakRound>) -> Self {
+        match rules {
+            ScoringRules::Showdown => Self::Showdown,
+            ScoringRules::Streak => Self::Streak(round),
+            ScoringRules::Lines | ScoringRules::Fixed => Self::Sides,
+        }
+    }
+}
+
+/// The Streak round whose forecasts are shown, and the day it observes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StreakRound {
+    pub number: u32,
+    pub start: time::OffsetDateTime,
+    pub end: time::OffsetDateTime,
+}
+
 /// Where this entry's winnings (and any refund) go.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PayoutDestination {
@@ -165,7 +195,7 @@ pub fn entry_form(
 
             header class="entry-head" {
                 p class="entry-kicker" { span class="badge badge-enterable" { "Open" }
-                    @if streak { " Join Streak / Survivor" } @else { " Make your picks" }
+                    @if streak { " Weekly " (competition.weekly_game()) } @else { " Make your picks" }
                 }
                 h1 class="title entry-title" { (format::zoned_time(competition.start, TimeStyle::Weekday)) }
                 @if let Some(name) = &competition.name {
@@ -247,23 +277,26 @@ pub fn entry_form(
                          data-max-values=(picks_allowed)
                          data-pick-rows=(rows)
                          data-scoring-rules=(competition.scoring_rules.as_str())
+                         data-weekly=[streak.then(|| competition.weekly_game())]
                          data-kind=[queue.map(|_| "queued")]
                          data-pool-min-players=[queue.and_then(|queue| queue.min_players)]
                          data-pool-max-players=[queue.map(|queue| queue.max_players)] {
                         @if streak {
                             section class="streak-play" data-streak-join=(competition.id)
                                     data-entry-limit=(competition.max_entries_per_player)
+                                    data-weekly=(competition.weekly_game())
                                     data-telemetry="off" hx-history="false" aria-label="Round 1 pick" {
-                                p class="streak-kicker" { "Weekly Streak / Survivor Pool" }
+                                p class="streak-kicker" { "Weekly " (competition.weekly_game()) }
                                 h2 { "Make your Round 1 pick" }
-                                p data-streak-intro { "Choose a weather line and a side. Pay once for the season. Return through My entries for each new round." }
-                                div data-streak-content aria-live="polite" { "Loading Round 1 lines…" }
+                                p data-streak-intro { "Pick one forecast for Round 1 and pay once for the whole season. Come back each week to pick the next round." }
+                                div data-streak-content aria-live="polite" { "Loading Round 1…" }
                             }
+                            (streak_choices(&competition.id))
                         } @else {
                             (forecast_choices(
                                 &competition.id,
                                 forecasts,
-                                competition.scoring_rules == ScoringRules::Showdown,
+                                PickKind::of(competition.scoring_rules, None),
                                 0,
                             ))
                         }
@@ -302,8 +335,8 @@ pub fn entry_form(
                             div id="entriesPaused" class="notification is-warning" { (reason) }
                         }
                         @let pay_label = match network_fee.sats() {
-                            Some(fee) if streak => format!("Join Streak · {}", sats(competition.ticket_price + fee)),
-                            None if streak => "Join Streak".to_string(),
+                            Some(fee) if streak => format!("Join {} · {}", competition.weekly_game(), sats(competition.ticket_price + fee)),
+                            None if streak => format!("Join {}", competition.weekly_game()),
                             Some(fee) => pay_label(picks_allowed, competition.ticket_price + fee),
                             None => "Lock in picks".to_string(),
                         };
@@ -380,10 +413,13 @@ fn scoring_line(competition: &CompetitionView) -> String {
             "Pick Under, In range or Over, and star one 2× Captain. Right picks score 10.0–15.0 points by margin or bullseye closeness (20.0–30.0 for your Captain); wrong picks score none."
                 .to_string()
         }
-        ScoringRules::Streak => {
-            "One pick per round. Miss a deadline and you’re out. Streak length and winning margin break ties between survivors."
-                .to_string()
-        }
+        ScoringRules::Streak => match competition.streak.map_or(1, |config| config.strikes_allowed) {
+            0 => "One pick each week. A wrong pick resets your streak, and a missed week puts you out. The longest streak of right picks wins, and the winning margin breaks ties."
+                .to_string(),
+            1 => "One pick each week. A wrong pick or a missed week puts you out. The last player standing wins. If more than one is left at the end, the most right picks wins, then the winning margin."
+                .to_string(),
+            strikes => format!("One pick each week. {strikes} wrong picks or a missed week puts you out. The last player standing wins. If more than one is left at the end, the most right picks wins, then the winning margin."),
+        },
         ScoringRules::Lines => format!(
             "Pick Under, In range or Over in each row. A right pick scores {LINE_POINTS} points; a wrong one scores none."
         ),
@@ -498,18 +534,39 @@ pub fn forecasts_url(competition_id: &str) -> String {
     format!("/competitions/{competition_id}/entry-forecasts")
 }
 
-/// The picks: a weather map of the stations, then a forecast panel for each with Under, In
-/// range and Over for each forecast; or, while the forecasts are not here, a placeholder that
-/// loads them (see `fragments::loading`). `asked`: how many times the placeholder has asked.
+/// The picks: a weather map of the stations, then a forecast panel for each with its picks for
+/// each forecast; or, while the forecasts are not here, a placeholder that loads them (see
+/// `fragments::loading`). `asked`: how many times the placeholder has asked.
 pub fn forecast_choices(
     competition_id: &str,
     forecasts: &Forecasts,
-    showdown: bool,
+    kind: PickKind,
     asked: u8,
 ) -> Markup {
-    match forecasts {
-        Forecasts::Ready { stations, pins } => html! {
+    match (forecasts, kind) {
+        (Forecasts::Ready { .. }, PickKind::Streak(None)) => html! {
             div id="entryForecasts" {
+                p class="notice" { "No round is open for picks." }
+            }
+        },
+        (Forecasts::Ready { stations, pins }, kind) => html! {
+            div id="entryForecasts"
+                data-streak-round=[match kind { PickKind::Streak(round) => round.map(|round| round.number), _ => None }] {
+                @if let PickKind::Streak(Some(round)) = kind {
+                    div class="streak-day" {
+                        p {
+                            b { "Round " (round.number) " plays " (format::window(round.start, round.end)) "." }
+                            " Pick one forecast and a side. Each side shows the number it needs. \
+                             Warmer and Windier win at that number or more. Cooler and Calmer win at \
+                             that number or less."
+                        }
+                        p class="streak-day-note" {
+                            "The numbers come from NOAA's latest forecast for that day. Your pick is \
+                             judged against NOAA's last forecast before the day starts, so they can \
+                             still move a little."
+                        }
+                    }
+                }
                 @if !pins.is_empty() { (station_map(&map_marks(stations, pins), "Forecast", true)) }
                 // Says so when Pay is clicked with nothing picked (`entry_form.js`), right above
                 // the first pick, which then takes focus.
@@ -520,17 +577,30 @@ pub fn forecast_choices(
                         .iter()
                         .any(|pin| pin.station_id == station.station_id)
                         .then(|| hourly_url(competition_id, &station.station_id));
-                    (station_picks(competition_id, station, hourly.as_deref(), showdown))
+                    (station_picks(competition_id, station, hourly.as_deref(), kind))
                 }
             }
         },
-        Forecasts::Pending(pending) => placeholder(
+        (Forecasts::Pending(pending), _) => placeholder(
             "entryForecasts",
             &forecasts_url(competition_id),
             "forecasts",
             *pending,
             asked,
         ),
+    }
+}
+
+/// Where a Streak round's forecasts load once the page is up: the round to pick from moves on
+/// each week, so the page never carries them.
+pub fn streak_choices(competition_id: &str) -> Markup {
+    html! {
+        div id="entryForecasts" hx-get=(forecasts_url(competition_id)) hx-trigger="load"
+            hx-swap="outerHTML" "hx-status:500"="swap:outerHTML" {
+            p class="notice" role="status" {
+                span class="spinner" aria-hidden="true" {} " Loading this round's forecasts…"
+            }
+        }
     }
 }
 
@@ -612,7 +682,7 @@ fn station_picks(
     competition_id: &str,
     station: &StationForecast,
     hourly: Option<&str>,
-    showdown: bool,
+    kind: PickKind,
 ) -> Markup {
     let city = match &station.station_name {
         Some(name) => city_name(name),
@@ -666,7 +736,11 @@ fn station_picks(
             }
             div class="station-rows" {
                 @for (metric, forecast, rule) in &station.forecasts {
-                    (pick_row_with_captain(&station.station_id, *metric, *forecast, *rule, showdown))
+                    @if let PickKind::Streak(_) = kind {
+                        (streak_row(&station.station_id, &city, *metric, *forecast, *rule))
+                    } @else {
+                        (pick_row_with_captain(&station.station_id, *metric, *forecast, *rule, kind == PickKind::Showdown))
+                    }
                 }
             }
         }
@@ -818,7 +892,68 @@ fn pick_row_with_captain(
                         }
                     }
                 }
-                (thermometer(bounds))
+                (thermometer(bounds, false))
+            }
+        }
+    }
+}
+
+/// A Streak pick's row: the forecast's thermometer with its two sides beside it, the warm one
+/// on top, each with the one number it needs. The warm side's number sits below the cool
+/// side's, so a reading between them wins for both; the scale shows only the picked side's, so
+/// the choice reads as one or the other. Every side on the page shares one radio group, as a
+/// round takes one pick.
+fn streak_row(
+    station_id: &str,
+    city: &str,
+    metric: Metric,
+    forecast: Option<f64>,
+    rule: Option<Rule>,
+) -> Markup {
+    let bounds = forecast.zip(rule).map(|(forecast, rule)| match rule {
+        Rule::Line { lower, upper } => (forecast, forecast + lower, forecast + upper),
+        Rule::Fixed => (forecast, forecast, forecast),
+    });
+    html! {
+        div class="pick-row" data-pick-key=(format!("{station_id}_{}", metric.id())) {
+            div class="pick-metric" {
+                span class="pick-label" { (metric.label()) }
+                @match forecast {
+                    Some(value) => {
+                        strong class=(format!("pick-forecast pixel {}", metric.color()))
+                               title=[metric.hint(value)] {
+                            (metric.short_value(value))
+                        }
+                    }
+                    None => { span class="pick-forecast is-missing" { "no forecast yet" } }
+                }
+            }
+            div class="pick-line is-streak" data-metric=(metric.id()) {
+                div class="pick-options" role="group" aria-label=(format!("{} in {city}", metric.label())) {
+                    // Bottom up, as the column is drawn: the cool side, then the warm.
+                    @for warm in [false, true] {
+                        @let wins = format::streak_target(metric, forecast, rule, warm);
+                        @let side = format::streak_word(metric, warm);
+                        @let needs = bounds.map(|(_, low, high)| match warm {
+                            true => format!("≥ {low:.1}{}", metric.short_unit()),
+                            false => format!("≤ {high:.1}{}", metric.short_unit()),
+                        });
+                        label class=(format!("pick-option is-{}", if warm { "warm" } else { "cool" }))
+                              title=[wins.as_ref().map(|wins| format!("{side} wins at {wins}"))] {
+                            input type="radio" name="streak-pick"
+                                  value=(if warm { "not_under" } else { "not_over" })
+                                  data-target=(station_id) data-metric=(metric.id())
+                                  data-label=[wins.as_ref().map(|wins| format!("{city} {} · {side} · wins at {wins}", metric.label()))]
+                                  aria-label=(format!("{city} {}: {side}{}", metric.label(), wins.as_ref().map(|wins| format!(", wins at {wins}")).unwrap_or_default()))
+                                  disabled[rule.is_none()];
+                            span class="pick-choice" {
+                                (side)
+                                @if let Some(needs) = needs { small { (needs) } }
+                            }
+                        }
+                    }
+                }
+                (thermometer(bounds, true))
             }
         }
     }
@@ -829,9 +964,10 @@ fn pick_row_with_captain(
 const GLASS_ZONE: f64 = 44.0;
 
 /// A forecast's thermometer: empty until a pick fills it from the bulb up through the pick's part
-/// (entry_form.css), with the forecast marked beside it and the bounds on the scale. SVG units
-/// are CSS pixels, so it lines up with the picks.
-fn thermometer(bounds: Option<(f64, f64, f64)>) -> Markup {
+/// (entry_form.css), with the forecast marked beside it and the bounds on the scale. For Streak
+/// each bound is a side's number, shown once that side is picked. SVG units are CSS pixels, so
+/// it lines up with the picks.
+fn thermometer(bounds: Option<(f64, f64, f64)>, streak: bool) -> Markup {
     use crate::fragments::leaderboard::strip_position;
     const TUBE: f64 = 31.0;
     let top_of_bulb = 3.0 * GLASS_ZONE;
@@ -843,28 +979,36 @@ fn thermometer(bounds: Option<(f64, f64, f64)>) -> Markup {
         let decimals = usize::from([low, high].iter().any(|v| (v - v.round()).abs() >= 0.05));
         let bounds = if high > low {
             vec![
-                (GLASS_ZONE, format!("{high:.decimals$}")),
-                (2.0 * GLASS_ZONE, format!("{low:.decimals$}")),
+                (GLASS_ZONE, format!("{high:.decimals$}"), "not_over"),
+                (2.0 * GLASS_ZONE, format!("{low:.decimals$}"), "not_under"),
             ]
         } else {
-            vec![(1.5 * GLASS_ZONE, format!("{:.0}", forecast.round()))]
+            vec![(1.5 * GLASS_ZONE, format!("{:.0}", forecast.round()), "")]
         };
         (level, bounds)
     });
-    // Where each pick's fill tops out: the tube fills from the bulb up through the pick's part.
-    let tops = [
-        ("over", 0.0),
-        ("par", GLASS_ZONE),
-        ("under", 2.0 * GLASS_ZONE),
-    ];
+    // Where each pick's fill runs, top to bottom. The tube fills from the bulb up through a
+    // side's part; a Streak side lights the two parts it wins on.
+    let fills: &[(&str, f64, f64)] = if streak {
+        &[
+            ("not_under", 0.0, 2.0 * GLASS_ZONE),
+            ("not_over", GLASS_ZONE, bulb),
+        ]
+    } else {
+        &[
+            ("over", 0.0, bulb),
+            ("par", GLASS_ZONE, bulb),
+            ("under", 2.0 * GLASS_ZONE, bulb),
+        ]
+    };
     html! {
         svg class="pick-glass" aria-hidden="true" {
             rect class="glass-tube" x=(TUBE - 8.0) y="-4" width="16" height=(bulb + 4.0) rx="8" {}
             circle class="glass-tube" cx=(TUBE) cy=(bulb) r="14" {}
             @if marks.is_some() {
-                @for (value, top) in tops {
+                @for (value, top, bottom) in fills {
                     rect class=(format!("glass-fill glass-fill-{value}")) x=(TUBE - 4.0) y=(top)
-                         width="8" height=(bulb - top) rx="4" {}
+                         width="8" height=(bottom - top) rx="4" {}
                 }
             }
             circle class="glass-bulb" cx=(TUBE) cy=(bulb) r="10" {}
@@ -873,9 +1017,16 @@ fn thermometer(bounds: Option<(f64, f64, f64)>) -> Markup {
                 line class="glass-tick" x1=(TUBE - 12.0) x2=(TUBE - 9.0) y1=(y) y2=(y) {}
             }
             @if let Some((level, bounds)) = &marks {
-                @for (y, value) in bounds {
-                    line class="glass-bound-line" x1=(TUBE - 13.0) x2=(TUBE + 8.0) y1=(y) y2=(y) {}
-                    text class="glass-bound" x=(TUBE - 15.0) y=(y + 3.0) { (value) }
+                @for (y, value, side) in bounds {
+                    @let bound = html! {
+                        line class="glass-bound-line" x1=(TUBE - 13.0) x2=(TUBE + 8.0) y1=(y) y2=(y) {}
+                        text class="glass-bound" x=(TUBE - 15.0) y=(y + 3.0) { (value) }
+                    };
+                    @if streak {
+                        g class=(format!("glass-side-{side}")) { (bound) }
+                    } @else {
+                        (bound)
+                    }
                 }
                 path class="glass-mark" d=(format!("M{} {level:.1}l6 -4v8z", TUBE + 9.0)) {}
             }
@@ -1251,7 +1402,11 @@ mod tests {
         assert!(html.contains("12 weeks"));
         assert!(html.contains("data-streak-join"));
         assert!(html.contains("Make your Round 1 pick"));
-        assert!(html.contains("Pay once for the season"));
+        assert!(html.contains("pay once for the whole season"));
+        assert!(
+            html.contains(r#"<div id="entryForecasts" hx-get="/competitions/weekly/entry-forecasts" hx-trigger="load""#),
+            "the round's forecasts load after the form: {html}"
+        );
         assert!(!html.contains("without making a pick"));
         for wrong in [
             "pickCount",
@@ -1273,8 +1428,87 @@ mod tests {
             .0;
         assert!(button.contains(r#"aria-disabled="false""#));
         assert!(!button.contains(" disabled"));
-        assert!(button.ends_with(">Join Streak · 5,300 sats"));
+        assert!(button.ends_with(">Join Survivor Pool · 5,300 sats"));
+        assert!(
+            html.contains(r#"data-weekly="Survivor Pool""#)
+                && html.contains("Weekly Survivor Pool")
+        );
         assert!(render(NetworkFee::SettleOnly).contains(r#"disabled aria-disabled="true""#));
+    }
+
+    /// A Streak round's forecasts are one radio group: each forecast's warm and cool side, worded
+    /// for its metric, with what each needs against today's forecast.
+    #[test]
+    fn a_streak_round_offers_two_sides_of_each_forecast_as_one_pick() {
+        let mut station = station();
+        let line = Rule::Line {
+            lower: -2.3,
+            upper: 1.5,
+        };
+        station.forecasts = vec![
+            (Metric::TempHigh, Some(47.0), Some(line)),
+            (Metric::TempLow, None, Some(line)),
+            (Metric::WindSpeed, Some(10.0), None),
+        ];
+        let round = StreakRound {
+            number: 3,
+            start: time::macros::datetime!(2026-12-20 02:50 UTC),
+            end: time::macros::datetime!(2026-12-21 02:50 UTC),
+        };
+        let html = forecast_choices(
+            "c1",
+            &Forecasts::Ready {
+                stations: vec![station],
+                pins: vec![],
+            },
+            PickKind::Streak(Some(round)),
+            0,
+        )
+        .into_string();
+        assert!(html.contains(r#"data-streak-round="3""#));
+        assert!(html.contains("Round 3 plays"));
+        assert_eq!(
+            html.matches(r#"name="streak-pick""#).count(),
+            6,
+            "one group for the page"
+        );
+        assert!(html.contains(r#"value="not_under" data-target="KPWM" data-metric="temp_high""#));
+        assert!(
+            html.contains("High · Warmer · wins at 44.7°F or more"),
+            "{html}"
+        );
+        assert!(html.contains("High · Cooler · wins at 48.5°F or less"));
+        assert!(
+            html.contains("Low · Warmer · wins at no more than 2.3°F under the forecast"),
+            "without a forecast, against the one it will be judged on"
+        );
+        assert!(html.contains(">Warmer<small>≥ 44.7°</small>"), "{html}");
+        assert!(html.contains(">Cooler<small>≤ 48.5°</small>"));
+        assert!(
+            html.contains(r#"<g class="glass-side-not_under"><line class="glass-bound-line""#)
+                && html.contains(r#"<g class="glass-side-not_over">"#),
+            "each side's number shows on the scale only once it is picked"
+        );
+        assert!(html.contains(">Windier<") && html.contains(">Calmer<"));
+        assert_eq!(
+            html.matches(" disabled>").count(),
+            2,
+            "wind has no line yet"
+        );
+        assert!(html.contains("glass-fill-not_under") && html.contains("glass-fill-not_over"));
+        assert!(!html.contains("captain-toggle") && !html.contains(r#"value="par""#));
+
+        let over = forecast_choices(
+            "c1",
+            &Forecasts::Ready {
+                stations: vec![],
+                pins: vec![],
+            },
+            PickKind::Streak(None),
+            0,
+        )
+        .into_string();
+        assert!(over.contains("No round is open for picks."));
     }
 
     #[test]
@@ -1604,7 +1838,7 @@ mod tests {
                 stations: vec![station],
                 pins: vec![],
             },
-            false,
+            PickKind::Sides,
             0,
         )
         .into_string();
@@ -1617,7 +1851,13 @@ mod tests {
     fn a_city_s_hourly_forecast_loads_only_when_opened() {
         let choices = |pins| {
             let stations = vec![station()];
-            forecast_choices("c1", &Forecasts::Ready { stations, pins }, false, 0).into_string()
+            forecast_choices(
+                "c1",
+                &Forecasts::Ready { stations, pins },
+                PickKind::Sides,
+                0,
+            )
+            .into_string()
         };
         let html = choices(vec![StationPin {
             station_id: "KPWM".into(),
@@ -1649,8 +1889,13 @@ mod tests {
                 station.satellite_loop = None;
             }
             let stations = vec![station];
-            let html = forecast_choices("c1", &Forecasts::Ready { stations, pins }, false, 0)
-                .into_string();
+            let html = forecast_choices(
+                "c1",
+                &Forecasts::Ready { stations, pins },
+                PickKind::Sides,
+                0,
+            )
+            .into_string();
             assert!(html.contains(
                 r#"hx-get="/competitions/c1/stations/KPWM/history" hx-trigger="fw:open once""#
             ));
@@ -1824,7 +2069,7 @@ mod tests {
 
     #[test]
     fn the_thermometer_lines_up_its_bounds_and_fills_up_through_the_pick() {
-        let glass = thermometer(Some((77.0, 73.4, 76.0))).into_string();
+        let glass = thermometer(Some((77.0, 73.4, 76.0)), false).into_string();
         assert!(glass.contains(r#"y="47">76.0</text>"#), "{glass}");
         assert!(glass.contains(r#"y="91">73.4</text>"#));
         // Over fills the whole tube; Under only its bottom part.
@@ -1834,7 +2079,7 @@ mod tests {
             r#"class="glass-fill glass-fill-under" x="27" y="88" width="8" height="62""#
         ));
 
-        let unpickable = thermometer(None).into_string();
+        let unpickable = thermometer(None, false).into_string();
         assert!(!unpickable.contains("glass-fill"));
     }
 
@@ -1891,15 +2136,25 @@ mod tests {
 
     #[test]
     fn forecasts_on_their_way_load_on_their_own_without_touching_the_form() {
-        let loading =
-            forecast_choices("c1", &Forecasts::Pending(Pending::Loading), false, 0).into_string();
+        let loading = forecast_choices(
+            "c1",
+            &Forecasts::Pending(Pending::Loading),
+            PickKind::Sides,
+            0,
+        )
+        .into_string();
         assert!(loading.contains("Still loading forecasts"));
         assert!(loading.contains(r#"id="entryForecasts""#));
         assert!(loading.contains("/competitions/c1/entry-forecasts?again=1"));
         assert!(!loading.contains("type=\"radio\""));
         assert!(!loading.contains("entryPayoutDestination"));
-        let failed = forecast_choices("c1", &Forecasts::Pending(Pending::Unavailable), false, 0)
-            .into_string();
+        let failed = forecast_choices(
+            "c1",
+            &Forecasts::Pending(Pending::Unavailable),
+            PickKind::Sides,
+            0,
+        )
+        .into_string();
         assert!(failed.contains("unavailable right now"));
         assert!(failed.contains(">Retry</button>"));
         assert!(!failed.contains("hx-trigger"));
