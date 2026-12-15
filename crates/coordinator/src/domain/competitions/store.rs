@@ -754,6 +754,34 @@ impl CompetitionStore {
         Ok(entry_payouts)
     }
 
+    /// Pool formation moves the same submission. Serialize with that move and
+    /// recheck both the parent and the deadline after waiting for the writer.
+    #[sole_writer::write(db = self.db_connection, conn, now)]
+    pub(super) async fn update_opening_pick(
+        &self,
+        entry_id: Uuid,
+        competition_id: Uuid,
+        owner: String,
+        deadline: OffsetDateTime,
+        submission: String,
+    ) -> Result<Option<OffsetDateTime>, DatabaseWriteError> {
+        if now >= deadline {
+            return Ok(None);
+        }
+        let changed = sqlx::query(
+            "UPDATE entries SET entry_submission = ?
+             WHERE id = ? AND event_id = ? AND pubkey = ?
+               AND EXISTS (SELECT 1 FROM tickets t WHERE t.id = entries.ticket_id AND t.paid_at IS NOT NULL)
+               AND EXISTS (SELECT 1 FROM competitions c WHERE c.id = entries.event_id AND c.entries_submitted_at IS NULL)"
+        )
+        .bind(submission)
+        .bind(entry_id.to_string())
+        .bind(competition_id.to_string())
+        .bind(owner)
+        .execute(&mut *conn).await?;
+        Ok((changed.rows_affected() == 1).then_some(now))
+    }
+
     pub async fn get_competition_entries(
         &self,
         event_id: Uuid,

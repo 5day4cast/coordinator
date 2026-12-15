@@ -381,6 +381,53 @@ pub struct CaptainPick {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct OpeningPick {
+    pub target: String,
+    pub metric: String,
+    pub prediction: StreakPrediction,
+}
+
+impl OpeningPick {
+    pub fn for_entry(&self, entry_id: Uuid) -> SubmitStreakPick {
+        SubmitStreakPick {
+            entry_id,
+            target: self.target.clone(),
+            metric: self.metric.clone(),
+            prediction: self.prediction,
+        }
+    }
+}
+
+impl AddEventEntries {
+    // Store each opening pick with its ticket through pool formation, then bind
+    // it to the final oracle entry id, separate from single-round observations.
+    fn into_roster(mut self) -> Roster {
+        let opening_picks = self
+            .entries
+            .iter_mut()
+            .filter_map(|entry| {
+                entry
+                    .opening_pick
+                    .take()
+                    .map(|pick| pick.for_entry(entry.id))
+            })
+            .collect();
+        Roster {
+            entries: self,
+            opening_picks,
+        }
+    }
+}
+
+#[derive(Serialize)]
+struct Roster {
+    #[serde(flatten)]
+    entries: AddEventEntries,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    opening_picks: Vec<SubmitStreakPick>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AddEventEntry {
     /// Client needs to provide a valid Uuidv7
     pub id: Uuid,
@@ -388,6 +435,8 @@ pub struct AddEventEntry {
     pub expected_observations: Vec<WeatherChoices>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub captain: Option<CaptainPick>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub opening_pick: Option<OpeningPick>,
 }
 
 impl From<AddEntry> for AddEventEntry {
@@ -397,6 +446,7 @@ impl From<AddEntry> for AddEventEntry {
             event_id: value.event_id,
             expected_observations: value.expected_observations,
             captain: value.captain,
+            opening_pick: value.opening_pick,
         }
     }
 }
@@ -631,6 +681,12 @@ pub enum StreakRoundStatus {
     Open,
     Locked,
     Settled,
+}
+
+impl StreakRoundStatus {
+    pub fn private_picks(self) -> bool {
+        matches!(self, Self::Upcoming | Self::Open)
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -1104,7 +1160,9 @@ impl Oracle for OracleClient {
             ))
             .map_err(|e| Error::Request(e.to_string()))?;
 
-        let body = serde_json::to_vec(&event_entries)
+        let roster_id = event_entries.event_id;
+        let roster = event_entries.into_roster();
+        let body = serde_json::to_vec(&roster)
             .map_err(|e| Error::Request(format!("Failed to serialize entries: {}", e)))?;
 
         self.send_authenticated_request_internal(
@@ -1112,10 +1170,30 @@ impl Oracle for OracleClient {
             url,
             Some(body),
             String::from("event not found"),
-            Some(OracleWrite::Entries(event_entries)),
+            Some(OracleWrite::Entries(roster.entries)),
         )
-        .await
-        .map(|_| ())
+        .await?;
+        // Verify the private read even on a recovered response. A server that
+        // silently ignores the new field must never look like a successful save.
+        if !roster.opening_picks.is_empty() {
+            let view = self.get_event_rounds(&roster_id).await?;
+            let saved = view.rounds.iter().find(|r| r.round_number == 1);
+            if !roster.opening_picks.iter().all(|pick| {
+                saved.is_some_and(|round| {
+                    round.picks.iter().any(|p| {
+                        p.entry_id == pick.entry_id
+                            && p.target == pick.target
+                            && p.metric == pick.metric
+                            && p.prediction == pick.prediction
+                    })
+                })
+            }) {
+                return Err(Error::Request(
+                    "Oracle did not confirm the Round 1 picks".into(),
+                ));
+            }
+        }
+        Ok(())
     }
 
     async fn get_event_rounds(&self, id: &Uuid) -> Result<EventRoundsResponse, Error> {
@@ -1215,6 +1293,38 @@ mod tests {
             "attestation": null,
             "source": "noaa_weather"
         })
+    }
+
+    #[test]
+    fn streak_roster_binds_the_opening_pick_to_the_final_entry_id() {
+        let event_id = Uuid::now_v7();
+        let id = Uuid::now_v7();
+        let entry = AddEventEntry {
+            id,
+            event_id,
+            expected_observations: vec![],
+            captain: None,
+            opening_pick: Some(OpeningPick {
+                target: "KORD".into(),
+                metric: "temp_high".into(),
+                prediction: StreakPrediction::NotUnder,
+            }),
+        };
+        let roster = AddEventEntries {
+            event_id,
+            entries: vec![entry],
+        }
+        .into_roster();
+        let body = serde_json::to_value(roster).unwrap();
+        assert_eq!(
+            body["opening_picks"],
+            serde_json::json!([{"entry_id":id,"target":"KORD","metric":"temp_high","prediction":"not_under"}])
+        );
+        assert!(body["entries"][0].get("opening_pick").is_none());
+        assert_eq!(
+            body["entries"][0]["expected_observations"],
+            serde_json::json!([])
+        );
     }
 
     #[test]
@@ -1456,6 +1566,7 @@ mod tests {
             event_id: config.id,
             entries: (0..2)
                 .map(|_| AddEventEntry {
+                    opening_pick: None,
                     id: Uuid::now_v7(),
                     event_id: config.id,
                     expected_observations: vec![WeatherChoices {
@@ -1526,6 +1637,7 @@ mod tests {
             event_id: config.id,
             entries: (0..2)
                 .map(|_| AddEventEntry {
+                    opening_pick: None,
                     id: Uuid::now_v7(),
                     event_id: config.id,
                     expected_observations: vec![WeatherChoices {
@@ -1610,6 +1722,7 @@ mod tests {
         assert_eq!(fetched, created);
         let entries = (0..2)
             .map(|_| AddEventEntry {
+                opening_pick: None,
                 id: Uuid::now_v7(),
                 event_id: config.id,
                 expected_observations: vec![WeatherChoices {

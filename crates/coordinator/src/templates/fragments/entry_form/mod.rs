@@ -184,7 +184,7 @@ pub fn entry_form(
                         }
                     }
                     div {
-                        dt { "Duration" }
+                        dt { @if streak { "Up to" } @else { "Duration" } }
                         dd { (competition.duration_label()) }
                     }
                     div {
@@ -193,7 +193,7 @@ pub fn entry_form(
                     }
                     div {
                         dt {
-                            "1st wins"
+                            @if streak && queue.is_some() { "Projected 1st prize" } @else { "1st wins" }
                             @if queue.is_some() {
                                 (tip("What a pool's winner takes; it grows as more players enter."))
                             }
@@ -206,7 +206,7 @@ pub fn entry_form(
                             @if let Some(rule) = competition.prize_rule() {
                                 span class="fact-note prize-note" { (rule) }
                             }
-                            span class="fact-note prize-note" { "Ties go to the earliest entry" }
+                            @if !streak { span class="fact-note prize-note" { "Ties go to the earliest entry" } }
                         }
                     }
                     div {
@@ -234,14 +234,6 @@ pub fn entry_form(
 
             div class="entry-layout" {
                 div class="entry-main" {
-                    @if streak {
-                        div class="notification is-info is-light" {
-                            p class="has-text-weight-semibold mb-1" { "Weekly Streak / Survivor Pool" }
-                            p {
-                                "Join now without making a pick. After kickoff, return to this competition to make one pick per round."
-                            }
-                        }
-                    }
                     // What the wallet checks the entry's terms against: what this form shows.
                     form id="entryForm" data-competition-id=(competition.id)
                          data-entry-fee=(competition.entry_fee)
@@ -255,7 +247,16 @@ pub fn entry_form(
                          data-kind=[queue.map(|_| "queued")]
                          data-pool-min-players=[queue.and_then(|queue| queue.min_players)]
                          data-pool-max-players=[queue.map(|queue| queue.max_players)] {
-                        @if !streak {
+                        @if streak {
+                            section class="streak-play" data-streak-join=(competition.id)
+                                    data-entry-limit=(competition.max_entries_per_player)
+                                    data-telemetry="off" hx-history="false" aria-label="Round 1 pick" {
+                                p class="streak-kicker" { "Weekly Streak / Survivor Pool" }
+                                h2 { "Make your Round 1 pick" }
+                                p { "Choose a weather line and a side. Pay once for the season. Return through My entries for each new round." }
+                                div data-streak-content aria-live="polite" { "Loading Round 1 lines…" }
+                            }
+                        } @else {
                             (forecast_choices(
                                 &competition.id,
                                 forecasts,
@@ -284,6 +285,11 @@ pub fn entry_form(
                         ul class="pick-summary" id="pickSummary" {}
                     }
 
+                    @if streak {
+                        p class="streak-summary" data-streak-summary data-telemetry="off" aria-live="polite" {
+                            "Choose your Round 1 pick to continue."
+                        }
+                    }
                     (payout_line(&competition.id, terms, destination))
 
                     div class="entry-submit" {
@@ -307,7 +313,7 @@ pub fn entry_form(
                         // relabels the button when the paid notice comes or goes with a log-in, and hides
                         // it while the notice says no ticket would be issued; while entries are paused
                         // there is no price to go back to.
-                        // Only forms with upfront picks wait for a selection event.
+                        // A click before selecting a side focuses the Streak picker.
                         button type="button" id="submitEntry" class=(pay_class)
                                disabled[blocked] aria-disabled=(if streak && !blocked { "false" } else { "true" })
                                data-pay-label=[paused.is_none().then_some(&pay_label)] {
@@ -373,7 +379,7 @@ fn scoring_line(competition: &CompetitionView) -> String {
                 .to_string()
         }
         ScoringRules::Streak => {
-            "Choose Not Under or Not Over each round. The longest streak wins, with cumulative margin breaking ties."
+            "One pick per round. Miss a deadline and you’re out. Streak length and winning margin break ties between survivors."
                 .to_string()
         }
         ScoringRules::Lines => format!(
@@ -1219,7 +1225,7 @@ mod tests {
     }
 
     #[test]
-    fn streak_is_ready_to_join_on_first_render_without_pick_inputs() {
+    fn streak_shows_a_round_one_picker_instead_of_single_game_inputs() {
         let mut competition = view("weekly", Phase::Upcoming, 60);
         competition.scoring_rules = ScoringRules::Streak;
         competition.number_of_values_per_entry = 1;
@@ -1242,6 +1248,10 @@ mod tests {
         let html = render(NetworkFee::Estimate(50));
         assert!(html.contains(r#"data-scoring-rules="streak""#));
         assert!(html.contains("12 weeks"));
+        assert!(html.contains("data-streak-join"));
+        assert!(html.contains("Make your Round 1 pick"));
+        assert!(html.contains("Pay once for the season"));
+        assert!(!html.contains("without making a pick"));
         for wrong in [
             "pickCount",
             "pickMeter",

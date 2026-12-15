@@ -704,7 +704,7 @@ function payingPlayer({ ticket = () => ({ ok: true, json: async () => ({ ticket_
   const tickets = () => requests.filter(({ url }) => url.endsWith("/ticket"));
   const entries = () => requests.filter(({ url }) => url.endsWith("/api/v1/entries"));
   const announce = (type, detail = {}) => [...(documentListeners[type] ?? [])].forEach((listener) => listener({ detail: { ticket_id: "ticket", ...detail } }));
-  return { sandbox, elements, modal, pay, settle, tickets, entries, polled, announce, requests };
+  return { sandbox, elements, modal, pay, settle, tickets, entries, polled, announce, requests, signer: page.nostrClient };
 }
 
 test("the payment dialog shows one all-in amount and no fee wording", async () => {
@@ -1379,14 +1379,38 @@ test("showdown entry requires starring a Captain pick and submits it in the entr
   assert.equal(entries()[0].body.captain.metric, "temp_high");
 });
 
-test("streak entry submits with empty upfront picks and no captain required", async () => {
-  const { sandbox, elements, entries } = payingPlayer({ paid: PAID });
+const opening = { target: "KORD", metric: "temp_high", prediction: "not_under" };
+
+test("Streak requires a choice before issuing a ticket and confirms the last choice shown on the invoice", async () => {
+  const { sandbox, elements, modal, pay, tickets, entries, announce, signer } = payingPlayer();
+  const form = elements.entryForm;
+  form.dataset.scoringRules = "streak";
+  await sandbox.submitEntry();
+  assert.match(elements.errorMessage.textContent, /Round 1/);
+  assert.equal(tickets().length, 0);
+  form.streakChoice = { pick: opening, label: "KORD · High · Not Under", deadline: "Edit until Friday.", signer };
+  const { done } = await pay();
+  assert.match(elements.ticketPaymentAmount.textContent, /once for this season.*Not Under/);
+  closeDialog(modal);
+  form.streakChoice = { ...form.streakChoice, pick: { ...opening, prediction: "not_over" }, label: "KORD · High · Not Over" };
+  await sandbox.submitEntry();
+  assert.match(elements.ticketPaymentAmount.textContent, /Not Over/);
+  announce("fw:ticket-paid");
+  await done;
+  assert.equal(tickets().length, 1);
+  assert.equal(entries()[0].body.opening_pick.prediction, "not_over");
+});
+
+test("a paid Streak ticket carries the opening pick without a second charge or single-game picks", async () => {
+  const { sandbox, elements, entries, tickets, signer } = payingPlayer({ paid: PAID });
   elements.entryForm.dataset.scoringRules = "streak";
-  elements.entryForm.dataset.maxValues = "1";
+  elements.entryForm.streakChoice = { pick: opening, signer };
   sandbox.showNetworkFee(52, 5302);
   assert.equal(elements.submitEntry.textContent, "Join Streak · 5,302 sats");
   await sandbox.submitEntry();
+  assert.equal(tickets().length, 0);
   assert.equal(entries().length, 1);
+  assert.deepEqual(entries()[0].body.opening_pick, opening);
   assert.deepEqual(JSON.parse(JSON.stringify(entries()[0].body.expected_observations)), []);
   assert.equal(entries()[0].body.captain, undefined);
 });

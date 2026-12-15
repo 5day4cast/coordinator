@@ -1013,6 +1013,7 @@ mod tests {
             event_id: cid,
             pubkey: pubkey.into(),
             submission: AddEventEntry {
+                opening_pick: None,
                 id,
                 event_id: cid,
                 expected_observations: vec![WeatherChoices {

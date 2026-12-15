@@ -104,7 +104,7 @@ pub fn paid_entries(paid: &[PaidRow], now: OffsetDateTime) -> Markup {
                                 Some(ticket) => {
                                     " · " (format::duration(ticket.finish_by - now)) " left "
                                     a href=(row.competition.url()) hx-get=(row.competition.url())
-                                      hx-target="#main-content" hx-push-url="true" { "Make picks" }
+                                      hx-target="#main-content" hx-push-url="true" { @if row.competition.scoring_rules.is_streak() { "Finish Round 1 · already paid" } @else { "Make picks" } }
                                 }
                                 None => { " · " (LAPSED_ENTRY) }
                             }
@@ -132,7 +132,7 @@ pub fn unpaid_entries(unpaid: &[UnpaidRow], now: OffsetDateTime) -> Markup {
                             }
                             " "
                             a href=(row.competition.url()) hx-get=(row.competition.url())
-                              hx-target="#main-content" hx-push-url="true" { "Make picks and pay" }
+                              hx-target="#main-content" hx-push-url="true" { @if row.competition.scoring_rules.is_streak() { "Pick Round 1 and pay once" } @else { "Make picks and pay" } }
                         }
                     }
                 }
@@ -235,11 +235,13 @@ fn signed_sats(value: i64) -> String {
 fn entry_row(row: &EntryRow, explorers: Explorers) -> Markup {
     let picks = detail_url(&row.entry.entry_id);
     let leaderboard = format!("/competitions/{}/leaderboard", row.entry.competition_id);
+    let streak = row.competition.is_some_and(|c| c.scoring_rules.is_streak());
     let state = row
         .competition
         .map_or("done", |competition| phase_class(competition.phase));
     html! {
-        tr class=(format!("is-clickable is-{state}")) hx-get=(picks) hx-target="#entryValues" hx-swap="innerHTML"
+        tr class=(format!("is-clickable is-{state}")) hx-get=(if streak { &leaderboard } else { &picks })
+           hx-target=(if streak { "#main-content" } else { "#entryValues" }) hx-push-url=[streak.then_some("true")] hx-swap="innerHTML"
            "hx-status:500"="swap:innerHTML" {
             td class="entry-contest" {
                 @match row.competition {
@@ -264,15 +266,23 @@ fn entry_row(row: &EntryRow, explorers: Explorers) -> Markup {
             td class="entry-status" {
                 @if let Some(competition) = row.competition {
                     (phase_badge(competition))
+                    @if streak {
+                        span class="cell-note" {
+                            @if matches!(competition.phase, Phase::Upcoming | Phase::Live) { "Streak · Make or edit a pick" }
+                            @else { "Streak · Results" }
+                        }
+                    }
                 }
             }
             td data-label="Entry fee" class="ledger-paid" { (paid(row.entry.payment.as_ref())) }
             td data-label="Returned" class="ledger-returned" { (returned(row)) }
             td class="has-text-right entry-links" {
                 (details(row, explorers))
-                button type="button" class="button is-small is-text picks-button" { "Picks" }
+                @if !streak {
+                    button type="button" class="button is-small is-text picks-button" { "Picks" }
+                }
                 a class="board-link" href=(leaderboard) hx-get=(leaderboard) hx-trigger="click consume"
-                  hx-target="#main-content" hx-push-url="true" { "Leaderboard" }
+                  hx-target="#main-content" hx-push-url="true" { @if streak { "View season" } @else { "Leaderboard" } }
             }
         }
     }

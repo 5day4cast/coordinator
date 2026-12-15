@@ -210,6 +210,7 @@ impl Coordinator {
             ephemeral_pubkey: hex::encode(key.base_point_mul().serialize()),
             payout_hash: hex::encode(hashlock::sha256(&key.serialize())),
             entry_submission: AddEventEntry {
+                opening_pick: None,
                 id,
                 event_id: competition.id,
                 expected_observations: choices,

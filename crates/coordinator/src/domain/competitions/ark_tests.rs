@@ -759,6 +759,7 @@ impl Fixture {
 
         let entry_id = ticket.id;
         let submission = serde_json::to_string(&crate::infra::oracle::AddEventEntry {
+            opening_pick: None,
             id: entry_id,
             event_id: self.competition_id,
             expected_observations: vec![],
@@ -2422,6 +2423,7 @@ async fn the_registration_sent_before_paying_is_the_one_the_entry_registers() {
     f.coordinator.check_ark_swaps().await.unwrap();
 
     let entry = |sealed: &str| AddEntry {
+        opening_pick: None,
         id: Uuid::now_v7(),
         ticket_id: ticket.id,
         ephemeral_pubkey: registration.ephemeral_pubkey.clone(),
@@ -2490,6 +2492,7 @@ async fn a_paid_ticket_is_entered_with_the_registration_sent_before_paying() {
 
     // The entry leaves the registration out; the one sent before paying is used.
     let entry = |key: String| AddEntry {
+        opening_pick: None,
         id: Uuid::now_v7(),
         ticket_id: ticket.id,
         ephemeral_pubkey: key,

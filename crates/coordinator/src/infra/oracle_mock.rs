@@ -399,6 +399,23 @@ impl Oracle for MockOracle {
             Error::NotFound(format!("Event {} not found", event_entries.event_id))
         })?;
 
+        for entry in &event_entries.entries {
+            if let Some(pick) = &entry.opening_pick {
+                event
+                    .streak_picks
+                    .entry((1, entry.id))
+                    .or_insert_with(|| StreakRoundPick {
+                        round_number: 1,
+                        entry_id: entry.id,
+                        target: pick.target.clone(),
+                        metric: pick.metric.clone(),
+                        prediction: pick.prediction,
+                        submitted_at: time::OffsetDateTime::now_utc(),
+                        outcome: StreakPickOutcome::Pending,
+                        margin_tenths: 0,
+                    });
+            }
+        }
         event.entries.push(event_entries);
         Ok(())
     }

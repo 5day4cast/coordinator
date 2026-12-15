@@ -113,6 +113,8 @@ pub struct AddEntry {
     /// Required 2× Captain pick under `showdown` scoring rules.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub captain: Option<crate::infra::oracle::CaptainPick>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub opening_pick: Option<crate::infra::oracle::OpeningPick>,
     /// User's ephemeral private key encrypted to the keymeld enclave's public key.
     /// Required for authorized server-side registration when Keymeld is enabled.
     #[serde(default)]

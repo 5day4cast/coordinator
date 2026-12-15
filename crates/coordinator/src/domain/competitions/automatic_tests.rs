@@ -495,6 +495,7 @@ impl Fixture {
                 .insert(context.user_id.clone(), signed.clone());
             let signed_json = serde_json::to_string(&signed).unwrap();
             let submission = serde_json::to_string(&AddEventEntry {
+                opening_pick: None,
                 id: entry_id,
                 event_id,
                 expected_observations: vec![],
@@ -1278,6 +1279,7 @@ fn canonical_ticket_slots_match_contract_payouts_despite_reordered_local_entry_i
                         .base_point_mul();
                     let ticket_id = Uuid::from_u128(100 + index as u128);
                     let mut entry = AddEntry {
+                        opening_pick: None,
                         id: Uuid::from_u128(1000 - index as u128),
                         ticket_id,
                         event_id: competition.id,

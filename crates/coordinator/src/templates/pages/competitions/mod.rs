@@ -1194,7 +1194,7 @@ fn featured_card(competition: &CompetitionView, lobby: &Lobby, now: OffsetDateTi
                         (format::zoned_time(competition.start, TimeStyle::Weekday)) " · "
                         (competition.duration_label()) " · "
                         @if competition.scoring_rules.is_streak() {
-                            "1 pick per round"
+                            @if competition.can_enter { "Pick Round 1 now · Pay once" } @else { "1 pick per round" }
                         } @else {
                             (competition.number_of_values_per_entry) " picks"
                         }
@@ -1232,7 +1232,9 @@ fn featured_card(competition: &CompetitionView, lobby: &Lobby, now: OffsetDateTi
                     a class="button is-primary is-fullwidth is-medium"
                       href=(competition.url()) hx-get=(competition.url())
                       hx-target="#main-content" hx-push-url="true" {
-                        @if competition.can_enter { (entry_action(competition)) } @else { "Watch live" }
+                        @if competition.can_enter { (entry_action(competition)) }
+                        @else if competition.scoring_rules.is_streak() { "View season" }
+                        @else { "Watch live" }
                     }
                 }
                 @if let Some((stations, pins)) = lobby.weather.as_ref().filter(|(_, pins)| !pins.is_empty()) {
@@ -1325,6 +1327,8 @@ fn contest_card(competition: &CompetitionView, cities: &[&str], now: OffsetDateT
         entry_action(competition)
     } else if competition.phase == Phase::Cancelled {
         "Details"
+    } else if competition.scoring_rules.is_streak() {
+        "View season"
     } else if competition.phase == Phase::Live {
         "Watch live"
     } else {
@@ -1359,17 +1363,17 @@ fn contest_card(competition: &CompetitionView, cities: &[&str], now: OffsetDateT
                     span class="cell-status" {
                         (list_badge(competition))
                         @if competition.scoring_rules.is_streak() {
-                            span class="cell-note" { "Streak / Survivor" }
+                            span class="cell-note" { "Streak / Survivor" @if competition.can_enter { " · Pick now, pay once" } }
                         }
                     }
                     span class="cell-window" {
                         span class="card-title" { (format::zoned_time(competition.start, format::TimeStyle::Weekday)) }
                         @match competition.phase {
                             Phase::Upcoming => {
-                                span class="cell-note" { "locks in " span data-countdown=(competition.start.unix_timestamp()) { (format::duration(competition.start - now)) } }
+                                span class="cell-note" { @if competition.scoring_rules.is_streak() { "entry closes in " } @else { "locks in " } span data-countdown=(competition.start.unix_timestamp()) { (format::duration(competition.start - now)) } }
                             }
                             Phase::Live => {
-                                span class="cell-note" { "observations end in " span data-countdown=(competition.end.unix_timestamp()) { (format::duration(competition.end - now)) } }
+                                span class="cell-note" { @if competition.scoring_rules.is_streak() { "season ends in up to " } @else { "observations end in " } span data-countdown=(competition.end.unix_timestamp()) { (format::duration(competition.end - now)) } }
                             }
                             Phase::AwaitingResult if competition.result_is_late(now) => { span class="cell-note" { "results are late" } }
                             Phase::Expired => { span class="cell-note" { "no result · pot shared back" } }
