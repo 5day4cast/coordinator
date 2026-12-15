@@ -205,6 +205,42 @@ fn main() -> Result<(), Box<dyn Error>> {
             public: true,
             bytes: fs::read(static_dir.join("usa-map.svg"))?,
         },
+        // The site's 54° mark, with a sun for the degree sign. The logo keeps its white and
+        // gold for dark backgrounds; the tab icon switches to dark digits on light tab bars.
+        BundledAsset {
+            constant: "LOGO_SVG",
+            stem: "logo",
+            extension: "svg",
+            content_type: "image/svg+xml",
+            public: true,
+            bytes: fs::read(static_dir.join("logo.svg"))?,
+        },
+        BundledAsset {
+            constant: "FAVICON_SVG",
+            stem: "favicon",
+            extension: "svg",
+            content_type: "image/svg+xml",
+            public: true,
+            bytes: fs::read(static_dir.join("favicon.svg"))?,
+        },
+        // For browsers without SVG tab icons; on a navy disc, since it can't switch colors.
+        BundledAsset {
+            constant: "FAVICON_ICO",
+            stem: "favicon",
+            extension: "ico",
+            content_type: "image/x-icon",
+            public: true,
+            bytes: fs::read(static_dir.join("favicon.ico"))?,
+        },
+        // A full square: iOS rounds the corners itself and fills transparency with black.
+        BundledAsset {
+            constant: "APPLE_TOUCH_ICON_PNG",
+            stem: "apple-touch-icon",
+            extension: "png",
+            content_type: "image/png",
+            public: true,
+            bytes: fs::read(static_dir.join("apple-touch-icon.png"))?,
+        },
     ];
     assets.extend(fonts);
 

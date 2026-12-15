@@ -1,7 +1,10 @@
 use maud::{html, Markup, DOCTYPE};
 
 use crate::{
-    assets::{APP_JS, BULMA_CSS, HTMX_JS, LOGIN_WORKER_JS, STYLES_CSS},
+    assets::{
+        APPLE_TOUCH_ICON_PNG, APP_JS, BULMA_CSS, FAVICON_ICO, FAVICON_SVG, HTMX_JS,
+        LOGIN_WORKER_JS, STYLES_CSS,
+    },
     components::{
         auth_modals,
         feedback::{feedback_link, feedback_modal},
@@ -85,6 +88,9 @@ pub fn base(config: &PageConfig, content: Markup) -> Markup {
                     meta name="telemetry" content="on";
                 }
                 title { (config.title) }
+                link rel="icon" href=(FAVICON_ICO.url) sizes="32x32";
+                link rel="icon" href=(FAVICON_SVG.url) type="image/svg+xml";
+                link rel="apple-touch-icon" href=(APPLE_TOUCH_ICON_PNG.url);
 
                 link rel="stylesheet" href=(BULMA_CSS.url);
                 link rel="stylesheet" href=(STYLES_CSS.url);
