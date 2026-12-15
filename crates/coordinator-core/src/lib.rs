@@ -6,6 +6,7 @@ pub mod admin_reports;
 pub mod admin_weather;
 pub mod cache;
 pub mod competition;
+pub mod coordinator_fee;
 pub mod feedback;
 pub mod leaderboard;
 pub mod mainnet_signup;

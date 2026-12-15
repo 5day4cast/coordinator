@@ -584,7 +584,7 @@ pub async fn operations_page(
                     p.eyebrow { "Operator desk" } h1 { "Competition operations" }
                     p { "Follow the next step, inspect the money, and distinguish expected waiting from a competition that needs review." }
                     (floor_andon)
-                    (state.admin_monitoring.render(&monitoring))
+                    (render_monitoring_section(&state.admin_monitoring, &monitoring))
                     @match &owed {
                         Ok(owed) => (crate::templates::admin::owed_winners::owed_winners_notice(owed)),
                         Err(_) => p.notice { "Owed winners could not be loaded." },
@@ -803,6 +803,37 @@ async fn transaction(
     crate::templates::admin::transactions::transaction_diagram(&diagram, &state.explorer_url, title)
 }
 
+fn render_monitoring_section(
+    monitoring: &crate::infra::admin_monitoring::AdminMonitoring,
+    data: &crate::infra::refresh_cache::Cached<Vec<crate::infra::admin_monitoring::Metric>>,
+) -> Markup {
+    html! {
+        section {
+            h2 { "Service signals" }
+            @if !monitoring.is_configured() {
+                p.note { @if monitoring.has_configuration_error() { "Grafana is configured but unavailable. Check the service log and token file access." } @else { "Grafana is not connected. Competition records below remain available." } }
+            } @else {
+                a href=(monitoring.dashboard_url()) rel="noreferrer" { "Open Grafana" }
+                @if let Some(latest) = &data.latest {
+                    p.note { "Queried " (latest.fetched_at.format(&Rfc3339).unwrap_or_default()) "."
+                        @if latest.age() > std::time::Duration::from_secs(120) { " Cached results are stale." }
+                    }
+                } @else { p.note { @if data.refreshing { "Fetching service signals. Reload shortly." } @else { "Monitoring is unavailable." } } }
+                div.metric-grid {
+                    @for (index, (label, _, help)) in crate::infra::admin_monitoring::QUERIES.iter().enumerate() {
+                        div.metric { span { (label) }
+                            strong { @match data.value().and_then(|metrics| metrics.get(index)).and_then(|m| m.value()) {
+                                Some(value) => (format!("{value:.0}")), None => "Unknown",
+                            } }
+                            p.note { (help) }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1003,5 +1034,26 @@ mod tests {
         assert!(next(&c, None, now + time::Duration::minutes(2)).2);
         c.funding_confirmed_at = Some(now);
         assert!(!next(&c, None, now).2);
+    }
+
+    #[test]
+    fn invalid_optional_monitoring_does_not_disable_the_operator_dashboard() {
+        let service = crate::infra::admin_monitoring::AdminMonitoring::from_settings(Some(
+            &crate::config::MonitoringSettings {
+                grafana_url: "not a URL".into(),
+                datasource_uid: "prometheus".into(),
+                token_file: "/unused".into(),
+            },
+        ));
+        let html = render_monitoring_section(
+            &service,
+            &crate::infra::refresh_cache::Cached {
+                latest: None,
+                refreshing: false,
+            },
+        )
+        .into_string();
+        assert!(html.contains("configured but unavailable"));
+        assert!(!service.is_configured());
     }
 }

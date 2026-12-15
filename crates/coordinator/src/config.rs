@@ -4,7 +4,6 @@ use fern::colors::{Color, ColoredLevelConfig};
 use log::LevelFilter;
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::BTreeMap,
     env,
     fs::{self, File},
     io::{Read, Write},
@@ -12,6 +11,13 @@ use std::{
     path::PathBuf,
 };
 use time::{format_description::well_known::Iso8601, OffsetDateTime};
+
+pub use coordinator_config::{
+    BitcoinSettings, CheckpointFormat, CpfpSettings, DBSettings, FeedbackSettings, KeymeldSettings,
+    KickoffCheckSettings, LnSettings, LogsSettings, MonitoringSettings, NetworkFeeSettings, Pacing,
+    PowSettings, RecoverySettings, Retention, SettleOnlyUnstarted, SigningStateSettings,
+    SqliteConfigSerde, DEFAULT_ARKADE_OUTAGE_SECS, PROTOCOL_PARTS_ENV,
+};
 
 #[derive(Clone, Debug, Serialize, Deserialize, Default)]
 pub struct Settings {
@@ -211,55 +217,6 @@ mod telemetry_settings_tests {
     }
 }
 
-/// Proof of work for new accounts. Off by default. See docs/REQUEST_HARDENING.md.
-///
-/// When enabled, every account creation (username and password, or a Nostr extension) must
-/// carry a solved challenge from `POST /api/v1/users/pow`: a nonce whose SHA-256 with the
-/// challenge starts with `base_bits` zero bits, plus one bit for every `step_signups` accounts
-/// created in the last hour across the whole service, up to `max_bits`. The difficulty is the
-/// same for every client address, so a crowd behind one address pays what anyone else does.
-/// 18 bits take a phone about a second; each bit doubles it.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default)]
-pub struct PowSettings {
-    pub enabled: bool,
-    pub base_bits: u8,
-    pub max_bits: u8,
-    pub step_signups: u64,
-}
-
-/// The most leading zero bits a proof of work may be asked for: four billion hashes on average.
-pub const MAX_POW_BITS: u8 = 32;
-
-impl Default for PowSettings {
-    fn default() -> Self {
-        Self {
-            enabled: false,
-            base_bits: 18,
-            max_bits: 22,
-            step_signups: 200,
-        }
-    }
-}
-
-impl PowSettings {
-    pub fn validate(&self) -> Result<(), anyhow::Error> {
-        if !self.enabled {
-            return Ok(());
-        }
-        if self.max_bits > MAX_POW_BITS {
-            return Err(anyhow!("pow.max_bits must be at most {MAX_POW_BITS}"));
-        }
-        if self.base_bits > self.max_bits {
-            return Err(anyhow!("pow.base_bits must not exceed pow.max_bits"));
-        }
-        if self.step_signups == 0 {
-            return Err(anyhow!("pow.step_signups must be at least 1"));
-        }
-        Ok(())
-    }
-}
-
 #[cfg(test)]
 mod pow_settings_tests {
     use super::*;
@@ -267,17 +224,10 @@ mod pow_settings_tests {
     #[test]
     fn proof_of_work_is_off_unless_configured_and_settings_are_checked() {
         let defaults = PowSettings::default();
-        assert!(!defaults.enabled);
-        assert_eq!(
-            (defaults.base_bits, defaults.max_bits, defaults.step_signups),
-            (18, 22, 200)
-        );
-
-        // A config written before the section existed loads with it off.
         let text = toml::to_string(&Settings::default()).unwrap();
         let without: String = text.split("[pow]").next().unwrap().to_string();
         let parsed: Settings = toml::from_str(&without).unwrap();
-        assert_eq!(parsed.pow_settings, PowSettings::default());
+        assert_eq!(parsed.pow_settings, defaults);
 
         let configured: Settings = toml::from_str(&format!(
             "{without}\n[pow]\nenabled = true\nbase_bits = 20\n"
@@ -292,10 +242,9 @@ mod pow_settings_tests {
             enabled: true,
             ..PowSettings::default()
         };
-        enabled.validate().unwrap();
         for invalid in [
             PowSettings {
-                max_bits: MAX_POW_BITS + 1,
+                max_bits: 33,
                 ..enabled.clone()
             },
             PowSettings {
@@ -304,151 +253,15 @@ mod pow_settings_tests {
             },
             PowSettings {
                 step_signups: 0,
-                ..enabled.clone()
+                ..enabled
             },
         ] {
-            assert!(invalid.validate().is_err(), "{invalid:?}");
-            // Nothing is checked while proofs are off.
-            PowSettings {
-                enabled: false,
-                ..invalid.clone()
-            }
-            .validate()
-            .unwrap();
             let settings = Settings {
                 pow_settings: invalid,
                 ..Settings::default()
             };
             assert!(settings.validate().is_err());
         }
-    }
-}
-
-/// Recovery records published to Nostr relays, and the recovery file players download. Off by
-/// default. See docs/RECOVERY.md.
-///
-/// The key in `key_file` signs and encrypts the records and is used for nothing else. It is
-/// created on first start. Every coordinator of one deployment must use the same file:
-/// players find their records by this key.
-///
-/// Once the money a record describes is settled, the record stays on the relays for
-/// `settled_retention_days` and is then deleted with a NIP-09 deletion signed by the same key,
-/// so the relays must accept kind 5 from it.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default)]
-pub struct RecoverySettings {
-    pub enabled: bool,
-    /// `wss://` relays the records go to. Empty keeps them for the recovery file only.
-    pub relays: Vec<String>,
-    pub key_file: String,
-    /// Delete records from the relays once their money is settled. On by default.
-    pub delete_settled: bool,
-    /// Days a record stays on the relays after its money is settled.
-    pub settled_retention_days: u32,
-}
-
-/// The longest `settled_retention_days` allowed: ten years.
-pub const MAX_SETTLED_RETENTION_DAYS: u32 = 3650;
-
-impl Default for RecoverySettings {
-    fn default() -> Self {
-        Self {
-            enabled: false,
-            relays: Vec::new(),
-            key_file: String::from("./creds/coordinator_recovery_key.pem"),
-            delete_settled: true,
-            settled_retention_days: 7,
-        }
-    }
-}
-
-impl RecoverySettings {
-    pub fn validate(&self, coordinator: &CoordinatorSettings) -> Result<(), anyhow::Error> {
-        if !self.enabled {
-            return Ok(());
-        }
-        if self.key_file == coordinator.private_key_file {
-            return Err(anyhow!(
-                "recovery.key_file must be its own key, not coordinator_settings.private_key_file"
-            ));
-        }
-        for relay in &self.relays {
-            let url = nostr::Url::parse(relay)
-                .map_err(|e| anyhow!("recovery relay {relay} is not a URL: {e}"))?;
-            if !matches!(url.scheme(), "wss" | "ws") || url.host_str().is_none() {
-                return Err(anyhow!(
-                    "recovery relay {relay} must be a ws:// or wss:// URL"
-                ));
-            }
-        }
-        if self.settled_retention_days > MAX_SETTLED_RETENTION_DAYS {
-            return Err(anyhow!(
-                "recovery.settled_retention_days must be at most {MAX_SETTLED_RETENTION_DAYS}"
-            ));
-        }
-        Ok(())
-    }
-
-    /// When the publisher deletes records whose money is settled.
-    pub fn retention(&self) -> crate::domain::recovery::Retention {
-        crate::domain::recovery::Retention {
-            delete_settled: self.delete_settled,
-            grace_secs: i64::from(self.settled_retention_days) * 24 * 60 * 60,
-        }
-    }
-}
-
-/// Retention of the Keymeld signing state the coordinator keeps for each competition: its
-/// checkpoint row, the row's parts and manifest nodes, and its refund invoice authorizations.
-/// See docs/protocol-checkpoints.md, "Retention".
-///
-/// Once a competition is fully paid out, its state stays for `paid_out_retention_days` and is
-/// then deleted.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default)]
-pub struct SigningStateSettings {
-    /// Delete the signing state of competitions that are fully paid out. Off by default: the
-    /// first deployment finds every competition paid out longer ago than the period due at
-    /// once, so check `coordinator_checkpoint_retention_competitions` before turning it on.
-    ///
-    /// Keep it off until the state is archived before it is deleted (issue #334): the
-    /// history of finished competitions is needed for accounting, and deleted state is gone
-    /// once the database backups' retention passes.
-    pub delete_paid_out: bool,
-    /// Days the state stays after the competition is first found fully paid out.
-    pub paid_out_retention_days: u32,
-}
-
-/// The shortest `paid_out_retention_days` allowed: a day.
-pub const MIN_PAID_OUT_RETENTION_DAYS: u32 = 1;
-/// The longest `paid_out_retention_days` allowed: ten years.
-pub const MAX_PAID_OUT_RETENTION_DAYS: u32 = 3650;
-
-impl Default for SigningStateSettings {
-    fn default() -> Self {
-        Self {
-            delete_paid_out: false,
-            paid_out_retention_days: 3,
-        }
-    }
-}
-
-impl SigningStateSettings {
-    pub fn validate(&self) -> Result<(), anyhow::Error> {
-        if !(MIN_PAID_OUT_RETENTION_DAYS..=MAX_PAID_OUT_RETENTION_DAYS)
-            .contains(&self.paid_out_retention_days)
-        {
-            return Err(anyhow!(
-                "signing_state.paid_out_retention_days must be from \
-                 {MIN_PAID_OUT_RETENTION_DAYS} to {MAX_PAID_OUT_RETENTION_DAYS}"
-            ));
-        }
-        Ok(())
-    }
-
-    /// How long the state stays after its competition is found paid out, in seconds.
-    pub fn grace_secs(&self) -> i64 {
-        i64::from(self.paid_out_retention_days) * 24 * 60 * 60
     }
 }
 
@@ -531,223 +344,6 @@ mod metrics_settings_tests {
     }
 }
 
-/// Each ticket's share of the Bitcoin network fees, added to its price as its own line.
-///
-/// A game's chain cost is `base_vbytes + vbytes_per_player × players` vbytes, plus the anchor
-/// output new contracts put on their outcome transaction (its vbytes and value). Each entry pays
-/// its share of that for a pool of `pool_players`, at the current estimate for `conf_target`
-/// blocks (at least `min_sat_per_vb`) times `multiplier_percent`. The fee is fixed on a ticket
-/// when it is issued; the coordinator keeps any surplus and absorbs any shortfall. While the fee
-/// would be more than `pause_above_entry_bps` of the entry fee, no ticket is issued (0: never).
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default)]
-pub struct NetworkFeeSettings {
-    pub enabled: bool,
-    pub pool_players: u64,
-    pub multiplier_percent: u64,
-    pub base_vbytes: u64,
-    pub vbytes_per_player: u64,
-    pub conf_target: u16,
-    pub min_sat_per_vb: u64,
-    pub pause_above_entry_bps: u64,
-}
-
-impl Default for NetworkFeeSettings {
-    fn default() -> Self {
-        Self {
-            enabled: true,
-            pool_players: 5,
-            multiplier_percent: 150,
-            base_vbytes: 342,
-            vbytes_per_player: 26,
-            conf_target: 2,
-            min_sat_per_vb: 1,
-            pause_above_entry_bps: 1_000,
-        }
-    }
-}
-
-impl NetworkFeeSettings {
-    pub fn validate(&self) -> Result<(), anyhow::Error> {
-        if !self.enabled {
-            return Ok(());
-        }
-        if self.pool_players == 0
-            || self.conf_target == 0
-            || self.min_sat_per_vb == 0
-            || self.multiplier_percent == 0
-        {
-            return Err(anyhow::anyhow!(
-                "network_fee_settings.pool_players, multiplier_percent, conf_target and \
-                 min_sat_per_vb must be at least 1"
-            ));
-        }
-        if self.base_vbytes == 0 && self.vbytes_per_player == 0 {
-            return Err(anyhow::anyhow!(
-                "network_fee_settings needs base_vbytes or vbytes_per_player"
-            ));
-        }
-        // The largest fee it can compute must not overflow, at any rate LND could report.
-        crate::domain::network_fee_sats(self, 1_000_000.0)?;
-        Ok(())
-    }
-
-    /// Whether a ticket with `network_fee_sats` for an `entry_fee_sats` entry is refused: the fee
-    /// is more than `pause_above_entry_bps` of the entry.
-    pub fn pauses(&self, network_fee_sats: u64, entry_fee_sats: u64) -> bool {
-        self.enabled
-            && self.pause_above_entry_bps > 0
-            && u128::from(network_fee_sats) * 10_000
-                > u128::from(entry_fee_sats) * u128::from(self.pause_above_entry_bps)
-    }
-}
-
-/// Fee-bumping the coordinator's own settlement transactions through their pay-to-anchor
-/// outputs: the outcome, expiry and split transactions of contracts built since dlctix 0.2.
-/// Contracts without anchors are left as they are. See docs/RECOVERY.md, "Fee bumping".
-///
-/// A transaction the coordinator broadcast that has waited `after_secs` without confirming, and
-/// pays less than the local estimate for `conf_target` blocks, gets a child that spends its
-/// anchor and one confirmed coin of the LND wallet, so the two pay the estimate. Near a deadline
-/// the target is `urgent_conf_target`: an attested outcome transaction within
-/// `urgent_within_secs` of the contract's expiry, after which the pre-signed expiry transaction
-/// is valid and could take its place. A transaction is bumped again only once the estimate is a
-/// quarter above its last child's rate, and no child pays more than `max_fee_percent` of what
-/// its parent spends; past that the child pays what the budget allows.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default)]
-pub struct CpfpSettings {
-    pub enabled: bool,
-    pub after_secs: u64,
-    pub conf_target: u16,
-    pub urgent_conf_target: u16,
-    pub urgent_within_secs: u64,
-    pub max_fee_percent: u64,
-}
-
-impl Default for CpfpSettings {
-    fn default() -> Self {
-        Self {
-            enabled: true,
-            after_secs: 1_800,
-            conf_target: 6,
-            urgent_conf_target: 1,
-            urgent_within_secs: 6 * 3_600,
-            max_fee_percent: 10,
-        }
-    }
-}
-
-impl CpfpSettings {
-    pub fn validate(&self) -> Result<(), anyhow::Error> {
-        if self.conf_target == 0 || self.urgent_conf_target == 0 {
-            return Err(anyhow!(
-                "cpfp_settings confirmation targets must be at least one block"
-            ));
-        }
-        if self.urgent_conf_target > self.conf_target {
-            return Err(anyhow!(
-                "cpfp_settings.urgent_conf_target must not exceed conf_target"
-            ));
-        }
-        if !(1..=100).contains(&self.max_fee_percent) {
-            return Err(anyhow!(
-                "cpfp_settings.max_fee_percent must be between 1 and 100"
-            ));
-        }
-        Ok(())
-    }
-}
-
-#[cfg(test)]
-mod cpfp_settings_tests {
-    use super::*;
-
-    #[test]
-    fn defaults_bump_and_settings_are_checked() {
-        let defaults = CpfpSettings::default();
-        assert!(defaults.enabled);
-        defaults.validate().unwrap();
-        let parsed: CpfpSettings = toml::from_str("enabled = false\nconf_target = 3").unwrap();
-        assert!(!parsed.enabled);
-        assert_eq!(parsed.conf_target, 3);
-        assert_eq!(parsed.max_fee_percent, defaults.max_fee_percent);
-        for invalid in [
-            CpfpSettings {
-                conf_target: 0,
-                ..CpfpSettings::default()
-            },
-            CpfpSettings {
-                urgent_conf_target: 12,
-                ..CpfpSettings::default()
-            },
-            CpfpSettings {
-                max_fee_percent: 0,
-                ..CpfpSettings::default()
-            },
-            CpfpSettings {
-                max_fee_percent: 101,
-                ..CpfpSettings::default()
-            },
-        ] {
-            assert!(invalid.validate().is_err(), "{invalid:?}");
-        }
-    }
-}
-
-/// The check an Arkade pool passes before its contract is built: what its entries paid beyond
-/// the pot, service and network fees, must cover the game's chain cost at the kickoff fee rate
-/// (the weights in `network_fee_settings`) plus `routing_and_liquidity_bps` of the pot, and the
-/// rate must be within the fee ceiling the players consented to. A pool also needs
-/// `min_players` unless the kickoff rate is at most `small_pools_max_sat_per_vb`, when its
-/// terms' own minimum holds. A pool that fails checks again until `fee_wait_secs` after
-/// registration closes, and is then cancelled and every entry refunded.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default)]
-pub struct KickoffCheckSettings {
-    pub enabled: bool,
-    pub routing_and_liquidity_bps: u64,
-    pub min_players: u64,
-    pub small_pools_max_sat_per_vb: u64,
-    /// How long after registration closes a failing pool waits for fees to fall before it is
-    /// cancelled. Every way the check fails depends on the fee rate, so a pool checks again until
-    /// then.
-    pub fee_wait_secs: u64,
-}
-
-impl Default for KickoffCheckSettings {
-    fn default() -> Self {
-        Self {
-            enabled: true,
-            routing_and_liquidity_bps: 50,
-            min_players: 5,
-            small_pools_max_sat_per_vb: 2,
-            fee_wait_secs: 3600,
-        }
-    }
-}
-
-impl KickoffCheckSettings {
-    pub fn validate(&self) -> Result<(), anyhow::Error> {
-        if self.routing_and_liquidity_bps > 10_000 {
-            return Err(anyhow::anyhow!(
-                "kickoff_check_settings.routing_and_liquidity_bps exceeds the pot"
-            ));
-        }
-        Ok(())
-    }
-
-    /// The fewest players a pool may start with at `sat_per_vb`: its terms' `template_min` while
-    /// fees are at most `small_pools_max_sat_per_vb`, otherwise at least `min_players`.
-    pub fn min_players_at(&self, template_min: u64, sat_per_vb: u64) -> u64 {
-        if !self.enabled || sat_per_vb <= self.small_pools_max_sat_per_vb {
-            template_min
-        } else {
-            template_min.max(self.min_players)
-        }
-    }
-}
-
 /// Arkade funding: each entry's buy-in is swapped into an escrow VTXO, and a competition's pool
 /// is funded in one Arkade batch. See `docs/QUEUED_COMPETITIONS.md`.
 #[derive(Clone, Debug, Serialize, Deserialize, Default)]
@@ -770,17 +366,10 @@ pub struct ArkSettings {
     #[serde(default)]
     pub swap_token_file: String,
     /// How long after the observation window starts an escrow's refund leaf opens.
-    ///
-    /// Short on purpose. An escrow VTXO inherits the expiry of the coins that paid it, and an
-    /// expired VTXO cannot be refunded offchain, so the refund must open well inside the coin's
-    /// life. It does not need to outlast the kickoff: refunds run only for a competition that
-    /// will never kick off (`docs/QUEUED_COMPETITIONS.md`, "Refunds"). It is part of the escrow's
-    /// script, so it applies to escrows issued from then on.
     #[serde(default = "default_refund_after_start_secs")]
     pub refund_after_start_secs: u64,
     /// How much longer than its refund locktime an escrow's VTXO must live, as Arkade lists it
-    /// when the ticket's payment is confirmed. A ticket paid with a shorter-lived coin is not
-    /// counted: its escrow could expire before a refund finishes.
+    /// when the ticket's payment is confirmed.
     #[serde(default = "default_escrow_expiry_margin_secs")]
     pub escrow_expiry_margin_secs: u64,
     /// The most the swap service may keep from a refunded escrow for paying the player's
@@ -814,7 +403,7 @@ fn default_max_refund_fee_sats() -> u64 {
 }
 
 fn default_arkade_outage_secs() -> u64 {
-    crate::domain::DEFAULT_ARKADE_OUTAGE_SECS
+    DEFAULT_ARKADE_OUTAGE_SECS
 }
 
 impl ArkSettings {
@@ -856,239 +445,6 @@ impl ConfigurableSettings for Settings {
     }
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
-pub struct DBSettings {
-    pub data_folder: String,
-    pub read_max_connections: u32,
-    pub read_min_connections: u32,
-    pub write_max_connections: u32,
-    pub write_min_connections: u32,
-    pub idle_timeout_secs: u64,
-    pub acquire_timeout_secs: u64,
-    pub sqlite_config: SqliteConfigSerde,
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize)]
-pub struct SqliteConfigSerde {
-    pub mode: String,
-    pub cache: String,
-    pub busy_timeout_ms: u32,
-    pub journal_mode: String,
-    pub synchronous: String,
-    pub cache_size: i32,
-    pub foreign_keys: bool,
-    pub wal_autocheckpoint: Option<u32>,
-    pub temp_store: String,
-    pub mmap_size: Option<u64>,
-    pub page_size: Option<u32>,
-}
-
-impl Default for DBSettings {
-    fn default() -> Self {
-        DBSettings {
-            data_folder: String::from("./data"),
-            read_max_connections: 12,
-            read_min_connections: 2,
-            write_max_connections: 1,
-            write_min_connections: 1,
-            idle_timeout_secs: 600,   // 10 minutes
-            acquire_timeout_secs: 15, // 15 seconds
-            sqlite_config: SqliteConfigSerde::default(),
-        }
-    }
-}
-
-impl Default for SqliteConfigSerde {
-    fn default() -> Self {
-        Self {
-            mode: "ReadWriteCreate".to_string(),
-            cache: "Private".to_string(),
-            busy_timeout_ms: 5000,
-            journal_mode: "WAL".to_string(),
-            synchronous: "NORMAL".to_string(),
-            cache_size: 1000000,
-            foreign_keys: true,
-            wal_autocheckpoint: Some(1000),
-            temp_store: "Memory".to_string(),
-            mmap_size: Some(268435456), // 256MB
-            page_size: Some(4096),
-        }
-    }
-}
-
-impl SqliteConfigSerde {
-    pub fn development() -> Self {
-        Self {
-            busy_timeout_ms: 10000,
-            cache_size: 100000,
-            ..Default::default()
-        }
-    }
-
-    pub fn production() -> Self {
-        Self {
-            synchronous: "FULL".to_string(),
-            cache_size: 2000000,
-            wal_autocheckpoint: Some(10000),
-            mmap_size: Some(1073741824), // 1GB
-            ..Default::default()
-        }
-    }
-
-    pub fn testing() -> Self {
-        Self {
-            mode: "Memory".to_string(),
-            journal_mode: "MEMORY".to_string(),
-            synchronous: "OFF".to_string(),
-            temp_store: "Memory".to_string(),
-            busy_timeout_ms: 1000,
-            cache_size: 10000,
-            wal_autocheckpoint: None,
-            mmap_size: None,
-            page_size: None,
-            ..Default::default()
-        }
-    }
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize)]
-pub struct LnSettings {
-    /// Url to find the lnd lightning node's REST api
-    pub base_url: String,
-    /// File path to the lnd macaroon that has the needed permissions
-    pub macaroon_file_path: String,
-    /// Optional file path to the lnd tls cert (typically only used in local development, with self signed certs)
-    pub tls_cert_path: Option<String>,
-    /// Accept any TLS certificate from LND. Only for local development against a
-    /// self-signed cert without matching SANs; refused on mainnet, because the
-    /// admin macaroon travels on this connection.
-    #[serde(default)]
-    pub dangerous_accept_invalid_tls: bool,
-    /// Interval in seconds to check for new invoices while the invoice subscription is down
-    pub invoice_watch_interval: u64,
-    /// Interval in seconds to check for new invoices while the invoice subscription is up;
-    /// the check only reconciles events the subscription missed
-    #[serde(default = "default_watch_interval_subscribed")]
-    pub invoice_watch_interval_subscribed: u64,
-    /// Interval in seconds to check for new payouts while the payment subscription is down
-    pub payout_watch_interval: u64,
-    /// Interval in seconds to check for new payouts while the payment subscription is up;
-    /// the check only reconciles events the subscription missed
-    #[serde(default = "default_watch_interval_subscribed")]
-    pub payout_watch_interval_subscribed: u64,
-    /// Enable mock LN client for E2E testing (no real LND required)
-    #[serde(default)]
-    pub mock_enabled: bool,
-    /// Auto-accept invoices after this many seconds (only when mock_enabled=true)
-    /// If not set, invoices must be manually accepted via test endpoints
-    #[serde(default)]
-    pub mock_auto_accept_secs: Option<u64>,
-}
-
-impl Default for LnSettings {
-    fn default() -> Self {
-        LnSettings {
-            base_url: String::from("https://localhost:9095"),
-            macaroon_file_path: String::from("./creds/admin.macaroon"),
-            tls_cert_path: Some(String::from("./creds/tls.cert")),
-            dangerous_accept_invalid_tls: false,
-            invoice_watch_interval: 5,
-            invoice_watch_interval_subscribed: default_watch_interval_subscribed(),
-            payout_watch_interval: 5,
-            payout_watch_interval_subscribed: default_watch_interval_subscribed(),
-            mock_enabled: false,
-            mock_auto_accept_secs: None,
-        }
-    }
-}
-
-fn default_watch_interval_subscribed() -> u64 {
-    60
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize)]
-pub struct KeymeldSettings {
-    /// Require payout escrow for new competitions. Existing competitions retain their original protocol.
-    #[serde(default)]
-    pub automatic_payouts: bool,
-    /// Fee ceiling signed by entrants before they pay for a ticket.
-    #[serde(default = "default_automatic_payout_fee_ceiling")]
-    pub automatic_payout_max_fee_rate_sat_vb: u64,
-    /// Trusted Nitro PCR measurements from the reviewed enclave build; PCR0 or PCR8 is required when enabled.
-    #[serde(default, with = "pcr_measurements")]
-    pub trusted_pcrs: BTreeMap<u16, String>,
-    /// URL of the Keymeld gateway server
-    pub gateway_url: String,
-    /// Gateway URL reachable by browsers for fresh enclave attestation.
-    #[serde(default)]
-    pub public_gateway_url: Option<String>,
-    /// Trust simulated enclaves that produce no Nitro attestation, as in local
-    /// development and Moto-backed staging. Refused on mainnet and alongside
-    /// pinned measurements; forwarded to browsers in the ticket response.
-    #[serde(default)]
-    pub dangerous_trust_unattested_enclaves: bool,
-    /// Whether Keymeld integration is enabled
-    pub enabled: bool,
-    /// Expiration time in seconds for keygen sessions
-    pub keygen_session_expiry_secs: u64,
-    /// Expiration time in seconds for signing sessions
-    pub signing_session_expiry_secs: u64,
-    /// Maximum polling attempts for session completion
-    pub max_polling_attempts: u32,
-    /// Initial polling delay in milliseconds
-    pub initial_polling_delay_ms: u64,
-    /// Maximum polling delay in milliseconds
-    pub max_polling_delay_ms: u64,
-    /// Polling backoff multiplier
-    pub polling_backoff_multiplier: f64,
-    /// How new confidential protocol checkpoints are written. Only `COORDINATOR_PROTOCOL_PARTS`
-    /// sets it; see [`KeymeldSettings::apply_protocol_parts_env`].
-    #[serde(skip)]
-    pub checkpoint_format: CheckpointFormat,
-}
-
-/// Environment variable that selects the confidential checkpoint format. See
-/// docs/protocol-checkpoints.md.
-pub const PROTOCOL_PARTS_ENV: &str = "COORDINATOR_PROTOCOL_PARTS";
-
-/// How the coordinator writes confidential protocol checkpoints. It reads every format.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum CheckpointFormat {
-    /// Format 1: one encrypted JSON document.
-    #[default]
-    Monolithic,
-    /// Format 2: an encrypted manifest over compressed, encrypted parts.
-    Parts,
-    /// Format 3: the parts of format 2, under a manifest kept in compressed, encrypted nodes
-    /// and an encrypted root, so a write stores what changed instead of the whole manifest.
-    Tree,
-}
-
-fn default_automatic_payout_fee_ceiling() -> u64 {
-    100
-}
-
-impl Default for KeymeldSettings {
-    fn default() -> Self {
-        KeymeldSettings {
-            automatic_payouts: false,
-            automatic_payout_max_fee_rate_sat_vb: default_automatic_payout_fee_ceiling(),
-            trusted_pcrs: BTreeMap::new(),
-            gateway_url: String::from("http://localhost:8080"),
-            public_gateway_url: None,
-            dangerous_trust_unattested_enclaves: false,
-            enabled: false,
-            keygen_session_expiry_secs: 3600,
-            signing_session_expiry_secs: 300,
-            max_polling_attempts: 60,
-            initial_polling_delay_ms: 500,
-            max_polling_delay_ms: 5000,
-            polling_backoff_multiplier: 1.5,
-            checkpoint_format: CheckpointFormat::Monolithic,
-        }
-    }
-}
-
 impl Settings {
     /// Reject configurations that are unsafe with real funds or that expose
     /// operator routes without authentication.
@@ -1103,7 +459,7 @@ impl Settings {
         self.network_fee_settings.validate()?;
         self.kickoff_check_settings.validate()?;
         self.recovery_settings
-            .validate(&self.coordinator_settings)?;
+            .validate(&self.coordinator_settings.private_key_file)?;
         self.signing_state_settings.validate()?;
         self.pow_settings.validate()?;
         self.http_context.validate()?;
@@ -1135,25 +491,6 @@ impl APISettings {
         }
         if self.replay_capacity == 0 {
             anyhow::bail!("api_settings.replay_capacity must be at least 1");
-        }
-        Ok(())
-    }
-}
-
-impl LnSettings {
-    pub fn validate(&self, network: Network) -> Result<(), anyhow::Error> {
-        if !self.mock_enabled
-            && network == Network::Bitcoin
-            && reqwest::Url::parse(&self.base_url)?.scheme() != "https"
-        {
-            return Err(anyhow::anyhow!(
-                "ln_settings.base_url must use HTTPS on mainnet"
-            ));
-        }
-        if self.dangerous_accept_invalid_tls && network == Network::Bitcoin {
-            return Err(anyhow::anyhow!(
-                "ln_settings.dangerous_accept_invalid_tls is refused on mainnet"
-            ));
         }
         Ok(())
     }
@@ -1204,7 +541,7 @@ impl CoordinatorSettings {
 pub struct AdminSettings {
     /// Optional server-side Grafana signals for the operator dashboard.
     #[serde(default)]
-    pub monitoring: Option<crate::infra::admin_monitoring::MonitoringSettings>,
+    pub monitoring: Option<MonitoringSettings>,
     /// Socket address of the operator listener, for example "127.0.0.1:9991".
     pub listen_addr: SocketAddr,
     /// File holding the operator bearer token: at least 32 characters, surrounding
@@ -1319,252 +656,22 @@ mod admin_settings_tests {
     }
 }
 
-impl KeymeldSettings {
-    /// The gateway browsers call for fresh enclave attestation: the public
-    /// URL when one is set, otherwise the one the coordinator uses.
-    pub fn browser_gateway_url(&self) -> &str {
-        self.public_gateway_url
-            .as_deref()
-            .unwrap_or(&self.gateway_url)
-    }
-
-    /// Apply `COORDINATOR_PROTOCOL_PARTS`: unset, `0` or `false` writes format 1, `1` or
-    /// `true` writes format 2, and `tree` writes format 3. Any other value is refused, so a
-    /// mistyped value stops startup instead of silently choosing a format.
-    pub fn apply_protocol_parts_env(&mut self, value: Option<String>) -> Result<(), anyhow::Error> {
-        self.checkpoint_format = match value.as_deref() {
-            None | Some("0" | "false") => CheckpointFormat::Monolithic,
-            Some("1" | "true") => CheckpointFormat::Parts,
-            Some("tree") => CheckpointFormat::Tree,
-            Some(other) => {
-                return Err(anyhow!(
-                    "{PROTOCOL_PARTS_ENV} must be unset, 0, false, 1, true or tree, not {other:?}"
-                ))
-            }
-        };
-        Ok(())
-    }
-
-    pub fn validate(&self, network: Network) -> Result<(), anyhow::Error> {
-        if self.automatic_payouts && !self.enabled {
-            return Err(anyhow::anyhow!("Automatic payouts require Keymeld"));
-        }
-        if self.automatic_payout_max_fee_rate_sat_vb == 0
-            || bitcoin::FeeRate::from_sat_per_vb(self.automatic_payout_max_fee_rate_sat_vb)
-                .is_none()
-        {
-            return Err(anyhow::anyhow!("Invalid automatic payout fee ceiling"));
-        }
-        if !self.enabled {
-            return Ok(());
-        }
-        if self.dangerous_trust_unattested_enclaves {
-            if network == Network::Bitcoin {
-                return Err(anyhow::anyhow!(
-                    "keymeld_settings.dangerous_trust_unattested_enclaves is refused on mainnet"
-                ));
-            }
-            if !self.trusted_pcrs.is_empty() {
-                return Err(anyhow::anyhow!(
-                    "keymeld_settings.trusted_pcrs must be empty when trusting unattested enclaves"
-                ));
-            }
-        } else if self.trusted_pcrs.is_empty() {
-            return Err(anyhow::anyhow!(
-                "keymeld_settings.trusted_pcrs must pin PCR0 or PCR8; set dangerous_trust_unattested_enclaves only for simulated enclaves"
-            ));
-        }
-        Ok(())
-    }
-}
-
-mod pcr_measurements {
-    use serde::{Deserialize, Deserializer, Serialize, Serializer};
-    use std::collections::BTreeMap;
-
-    pub fn serialize<S>(values: &BTreeMap<u16, String>, serializer: S) -> Result<S::Ok, S::Error>
-    where
-        S: Serializer,
-    {
-        values
-            .iter()
-            .map(|(index, value)| (index.to_string(), value))
-            .collect::<BTreeMap<_, _>>()
-            .serialize(serializer)
-    }
-
-    pub fn deserialize<'de, D>(deserializer: D) -> Result<BTreeMap<u16, String>, D::Error>
-    where
-        D: Deserializer<'de>,
-    {
-        BTreeMap::<String, String>::deserialize(deserializer)?
-            .into_iter()
-            .map(|(index, value)| {
-                index
-                    .parse()
-                    .map(|index| (index, value))
-                    .map_err(serde::de::Error::custom)
-            })
-            .collect()
-    }
-}
-
 #[cfg(test)]
-mod keymeld_config_tests {
+mod keymeld_settings_tests {
     use super::*;
 
     #[test]
-    fn trusted_measurements_round_trip_through_operator_toml() {
-        let settings = KeymeldSettings {
-            trusted_pcrs: BTreeMap::from([(0, "ab".repeat(48)), (8, "cd".repeat(48))]),
-            public_gateway_url: Some("https://keymeld.example.com".into()),
-            ..KeymeldSettings::default()
-        };
-        let text = toml::to_string(&settings).unwrap();
-        let parsed: KeymeldSettings = toml::from_str(&text).unwrap();
-        assert_eq!(parsed.trusted_pcrs, settings.trusted_pcrs);
-        assert_eq!(parsed.public_gateway_url, settings.public_gateway_url);
-    }
-
-    #[test]
-    fn protocol_parts_variable_selects_the_checkpoint_format_or_stops_startup() {
-        let selected = |value: Option<&str>| {
-            let mut settings = KeymeldSettings::default();
-            settings
-                .apply_protocol_parts_env(value.map(String::from))
-                .map(|()| settings.checkpoint_format)
-        };
-        assert_eq!(selected(None).unwrap(), CheckpointFormat::Monolithic);
-        for value in ["0", "false"] {
-            assert_eq!(selected(Some(value)).unwrap(), CheckpointFormat::Monolithic);
-        }
-        for value in ["1", "true"] {
-            assert_eq!(selected(Some(value)).unwrap(), CheckpointFormat::Parts);
-        }
-        assert_eq!(selected(Some("tree")).unwrap(), CheckpointFormat::Tree);
-        // These once fell back to format 1 without a word.
-        for value in ["", "yes", "TRUE", " 1", "2", "3", "Tree", "tree "] {
-            let refused = selected(Some(value)).unwrap_err();
-            assert!(
-                refused.to_string().contains(PROTOCOL_PARTS_ENV),
-                "{refused}"
-            );
-        }
-        // Only the variable chooses the format, never the settings file.
-        let text = toml::to_string(&KeymeldSettings::default()).unwrap();
-        let parsed: KeymeldSettings =
-            toml::from_str(&format!("checkpoint_format = \"Parts\"\n{text}")).unwrap();
-        assert_eq!(parsed.checkpoint_format, CheckpointFormat::Monolithic);
-    }
-
-    #[test]
-    fn browsers_use_the_public_gateway_when_there_is_one() {
-        let mut settings = KeymeldSettings {
-            gateway_url: "http://keymeld.internal:8080".into(),
-            ..KeymeldSettings::default()
-        };
-        assert_eq!(
-            settings.browser_gateway_url(),
-            "http://keymeld.internal:8080"
-        );
-        settings.public_gateway_url = Some("https://keymeld.example.com".into());
-        assert_eq!(
-            settings.browser_gateway_url(),
-            "https://keymeld.example.com"
-        );
-    }
-
-    #[test]
-    fn simulation_trust_is_explicit_and_refused_on_mainnet_or_with_pins() {
+    fn simulation_settings_validate_inside_full_settings() {
         let simulation = KeymeldSettings {
             enabled: true,
             dangerous_trust_unattested_enclaves: true,
             ..KeymeldSettings::default()
         };
-        let parsed: KeymeldSettings =
-            toml::from_str(&toml::to_string(&simulation).unwrap()).unwrap();
-        assert!(parsed.dangerous_trust_unattested_enclaves);
-        let mut without_flag = toml::to_string(&simulation).unwrap();
-        without_flag = without_flag
-            .lines()
-            .filter(|line| !line.starts_with("dangerous_trust_unattested_enclaves"))
-            .collect::<Vec<_>>()
-            .join("\n");
-        let legacy: KeymeldSettings = toml::from_str(&without_flag).unwrap();
-        assert!(!legacy.dangerous_trust_unattested_enclaves);
-
-        assert!(simulation.validate(Network::Regtest).is_ok());
-        assert!(simulation.validate(Network::Signet).is_ok());
-        assert!(simulation.validate(Network::Bitcoin).is_err());
-        let pinned_and_unattested = KeymeldSettings {
-            trusted_pcrs: BTreeMap::from([(0, "ab".repeat(48))]),
-            ..simulation.clone()
-        };
-        assert!(pinned_and_unattested.validate(Network::Regtest).is_err());
-
-        let unpinned = KeymeldSettings {
-            enabled: true,
-            ..KeymeldSettings::default()
-        };
-        assert!(unpinned.validate(Network::Regtest).is_err());
-        let pinned = KeymeldSettings {
-            trusted_pcrs: BTreeMap::from([(0, "ab".repeat(48))]),
-            ..unpinned
-        };
-        assert!(pinned.validate(Network::Bitcoin).is_ok());
-        assert!(KeymeldSettings::default()
-            .validate(Network::Bitcoin)
-            .is_ok());
         let settings = Settings {
             keymeld_settings: simulation,
             ..Settings::default()
         };
         assert!(settings.validate().is_ok());
-    }
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize)]
-pub struct BitcoinSettings {
-    /// On-chain network to use
-    pub network: Network,
-    /// Electrum server (electrs) used for chain lookups LND cannot answer,
-    /// such as escrow and outcome transactions: "tcp://host:50001" or "ssl://host:50002"
-    pub electrum_url: String,
-    /// Optional public block explorer, such as `https://mempool.space`. The admin pages link
-    /// transactions to `<url>/tx/<txid>`, and so do players' entries and leaderboards for a
-    /// contract's funding transaction, so it must be reachable by players.
-    #[serde(default)]
-    pub explorer_url: Option<String>,
-    /// Path to the coordinator's private key (can be the same as the nostr private key file).
-    /// It signs DLC escrow inputs and nostr events; the on-chain wallet itself lives in LND.
-    pub seed_path: String,
-    /// Frequency in seconds for how often to refresh block data with on-chain
-    /// (usually want to set to half as often as a block on average will come in, 10min block time -> refresh every 5min)
-    pub refresh_blocks_secs: u64,
-    /// Frequency in seconds of the same refresh while the Electrum block header
-    /// subscription is up; a new block also triggers a refresh at once
-    #[serde(default = "default_refresh_blocks_secs_subscribed")]
-    pub refresh_blocks_secs_subscribed: u64,
-    /// Enable mock Bitcoin client for E2E testing (no real Bitcoin infrastructure required)
-    #[serde(default)]
-    pub mock_enabled: bool,
-}
-
-fn default_refresh_blocks_secs_subscribed() -> u64 {
-    120
-}
-
-impl Default for BitcoinSettings {
-    fn default() -> Self {
-        BitcoinSettings {
-            network: Network::Regtest,
-            electrum_url: String::from("tcp://127.0.0.1:50001"),
-            explorer_url: None,
-            seed_path: String::from("./creds/coordinator_private_key.pem"),
-            refresh_blocks_secs: 15,
-            refresh_blocks_secs_subscribed: default_refresh_blocks_secs_subscribed(),
-            mock_enabled: false,
-        }
     }
 }
 
@@ -1577,26 +684,12 @@ pub struct CoordinatorSettings {
     pub private_key_file: String,
 
     /// A reasonable number of blocks within which a transaction can confirm.
-    /// Used for enforcing relative locktime timeout spending conditions.
-    /// We keep this the same for all competitions so it is a known behavior to the users/players
-    /// Default is 432 blocks or about 72 hours on mainnet
-    /// Reasonable values are:
-    ///
-    /// - `72`:  ~12 hours
-    /// - `144`: ~24 hours
-    /// - `432`: ~72 hours
-    /// - `1008`: ~1 week
-    ///
-    /// It is also the window for paying winners over Lightning: a payout HTLC must expire
-    /// inside it, and each hop of the route claims about 80 blocks of that, so 144 only
-    /// reaches winners one hop away while 432 reaches most of the network.
     pub relative_locktime_block_delta: u16,
 
     /// The number of confirmations required for a transaction to be considered confirmed
     /// by the coordinator system
     pub required_confirmations: u32,
-    /// The longest a waiting competition sleeps before it is checked again. Events such as a
-    /// paid ticket wake it sooner.
+    /// The longest a waiting competition sleeps before it is checked again.
     pub sync_interval_secs: u64,
 
     /// How often the competition runners' sweep restarts missing runners and cleans up dead
@@ -1604,8 +697,7 @@ pub struct CoordinatorSettings {
     #[serde(default = "default_sweep_interval_secs")]
     pub sweep_interval_secs: u64,
 
-    /// How long a coordinator's lease on a competition lasts without renewal. When a
-    /// coordinator stops without releasing its leases, another takes over after this.
+    /// How long a coordinator's lease on a competition lasts without renewal.
     #[serde(default = "default_lease_ttl_secs")]
     pub lease_ttl_secs: u64,
 
@@ -1618,9 +710,6 @@ pub struct CoordinatorSettings {
     pub instance_name: Option<String>,
 
     /// Enable on-chain escrow transactions (default: false)
-    /// When disabled, only HODL invoices protect against non-completion.
-    /// With keymeld signing, escrow is typically not needed since signing is fast.
-    /// Enable this as a safety net if HODL invoice timing becomes an issue.
     #[serde(default)]
     pub escrow_enabled: bool,
 
@@ -1629,27 +718,19 @@ pub struct CoordinatorSettings {
     pub mock_oracle: bool,
 
     /// Number of confirmations to wait before settling hold invoices after funding broadcast.
-    /// Set to 0 to settle immediately at broadcast time (riskier but faster).
-    /// Set to 1+ for more safety (wait for confirmations before settling).
-    /// Default is 0 (settle immediately at broadcast).
     #[serde(default)]
     pub invoice_settlement_confirmations: u32,
 
-    /// Settle what is owed and take no new money, as after a restore from backups: no
-    /// competition, ticket or entry is accepted, while kickoffs, attestations, settlement
-    /// transactions, payouts, refunds and reclaims carry on. See `docs/ops/disaster-recovery.md`.
-    /// `COORDINATOR_SETTLE_ONLY` overrides it.
+    /// Settle what is owed and take no new money, as after a restore from backups.
     #[serde(default)]
     pub settle_only: bool,
 
-    /// In settle-only mode, what happens to a competition or pool that has not kicked off:
-    /// "refund" (the default) cancels it and refunds every entry; "kickoff" lets those whose
-    /// entries are already paid start as usual.
+    /// In settle-only mode, what happens to a competition or pool that has not kicked off.
     #[serde(default)]
     pub settle_only_unstarted: SettleOnlyUnstarted,
 
     /// The most winning places a new competition or queued competition may pay: 1 (the
-    /// default) or 2. Competitions created earlier keep their places.
+    /// default) or 2.
     #[serde(default = "default_max_winning_places")]
     pub max_winning_places: usize,
 }
@@ -1661,24 +742,10 @@ fn default_max_winning_places() -> usize {
 /// Environment variable that sets `coordinator_settings.settle_only`, overriding the file.
 pub const SETTLE_ONLY_ENV: &str = "COORDINATOR_SETTLE_ONLY";
 
-/// What settle-only mode does with a competition that has not kicked off yet.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum SettleOnlyUnstarted {
-    /// Cancel it before its contract is built, and refund its entries.
-    #[default]
-    Refund,
-    /// Kick it off as usual once its paid entries are in.
-    Kickoff,
-}
-
 fn default_sweep_interval_secs() -> u64 {
     60
 }
 
-// Each held lease is renewed every third of this, and every renewal is a write that
-// replication has to ship. A clean shutdown releases leases at once, so the length
-// only delays takeover after a crash.
 fn default_lease_ttl_secs() -> u64 {
     120
 }
@@ -1688,8 +755,8 @@ fn default_max_concurrent_steps() -> usize {
 }
 
 impl CoordinatorSettings {
-    pub fn pacing(&self) -> crate::domain::Pacing {
-        crate::domain::Pacing {
+    pub fn pacing(&self) -> Pacing {
+        Pacing {
             idle: std::time::Duration::from_secs(self.sync_interval_secs.max(1)),
             sweep: std::time::Duration::from_secs(self.sweep_interval_secs.max(1)),
             lease_ttl: std::time::Duration::from_secs(self.lease_ttl_secs.max(3)),
@@ -1737,54 +804,22 @@ pub struct UISettings {
     pub private_url: String,
     pub remote_url: String,
     pub ui_dir: String,
-    /// Optional Satchel wallet, a Lightning wallet for test networks, as an `https://` origin
-    /// such as `https://wallet.5day4cast.com`. Pages then offer "Pay with Satchel" beside the
-    /// invoice, "Open Satchel" in the account menu, and the player's Satchel Lightning Address
-    /// on the Payouts page, signing the player in there with their Nostr key. Refused on
-    /// mainnet.
     #[serde(default)]
     pub satchel_url: Option<String>,
-    /// Optional chat relay for the watch party, as a `wss://` address such as
-    /// `wss://5day4cast.com/chat-relay`. Pages open it from the browser and publish each
-    /// player's own signed message. Without it the watch party says chat is off. This is a
-    /// relay of its own: chat must never fill the relay holding recovery records, which stops
-    /// storing them at its size cap.
     #[serde(default)]
     pub chat_relay_url: Option<String>,
-    /// Relays a Nostr-extension sign-up's own profile (kind 0) is read from, so the player
-    /// arrives with the name their other Nostr clients show. A username sign-up needs none: its
-    /// username is the name it is known by. Empty reads no profile, and such an account shows
-    /// as its npub until it sets a leaderboard name.
-    ///
-    /// These must be public relays that carry profiles. This site's own relays do not: the
-    /// recovery relay stores kinds 5 and 30078, and the chat relay kinds 5 and 9. Each is added
-    /// to the pages' `connect-src`, so keep the list short.
     #[serde(default)]
     pub profile_relays: Vec<String>,
-    /// Optional songs for the site's music button, which players' browsers stream from its `url`.
     #[serde(default)]
     pub music: Option<MediaFolderSettings>,
-    /// Optional satellite loops for the Watch party's monitors, which players' browsers stream
-    /// from its `url`. Each file is named for its date and description, which the monitor shows.
     #[serde(default)]
     pub loops: Option<MediaFolderSettings>,
-    /// Optional CDN-backed bucket of mirrored NOAA GOES loops (`manifest.json` + immutable
-    /// `v/<slug>/<hash>.mp4` files populated by `coordinator sync-satellite`). When unset or
-    /// still loading, pages fall back to `/satellite.mp4` and `/satellite/{sector}/{view}`.
     #[serde(default)]
     pub satellite: Option<MediaFolderSettings>,
-    /// Optional Google Cloud OAuth 2.0 Web Client ID for backing up passphrase-sealed recovery
-    /// keys directly from the player's browser to their Google Drive (`drive.file` scope).
-    /// The coordinator never receives the OAuth token, Google identity, passphrase, or key.
     #[serde(default)]
     pub google_drive_client_id: Option<String>,
-    /// Optional override for the Google OAuth 2.0 authorization endpoint (defaults to
-    /// `https://accounts.google.com/o/oauth2/v2/auth`). Loopback `http://` is permitted off mainnet
-    /// for stubbed browser tests.
     #[serde(default)]
     pub google_drive_oauth_url: Option<String>,
-    /// Optional override for the Google Drive API origin (defaults to `https://www.googleapis.com`).
-    /// Added to CSP `connect-src` when `google_drive_client_id` is set.
     #[serde(default)]
     pub google_drive_api_url: Option<String>,
 }
@@ -1875,24 +910,18 @@ impl UISettings {
         satchel_origin(url).map(|_| ())
     }
 
-    /// Satchel's origin as pages link to it, `https://host[:port]` with no trailing slash;
-    /// `None` when none is configured, or it is not valid (see [`Self::validate`]).
     pub fn satchel_origin(&self) -> Option<String> {
         self.satchel_url
             .as_deref()
             .and_then(|url| satchel_origin(url).ok())
     }
 
-    /// The chat relay as the browser opens it; `None` when none is configured, or it is not
-    /// valid (see [`Self::validate`]).
     pub fn chat_relay(&self) -> Option<String> {
         self.chat_relay_url
             .as_deref()
             .and_then(|url| chat_relay_address(url).ok())
     }
 
-    /// The relays a sign-up's profile is read from, as the browser opens them. An invalid entry
-    /// is left out rather than failing the others (see [`Self::validate`]).
     pub fn profile_relays(&self) -> Vec<String> {
         self.profile_relays
             .iter()
@@ -1908,7 +937,6 @@ impl UISettings {
             .map(str::to_owned)
     }
 
-    /// The Drive REST API origin added to CSP `connect-src` whenever Google Drive backup is on.
     pub fn google_drive_connect_origin(&self) -> Option<String> {
         self.google_drive_client_id()?;
         Some(
@@ -1948,14 +976,10 @@ fn google_drive_endpoint(
     Ok(parsed.as_str().trim_end_matches('/').to_owned())
 }
 
-/// `url` as the browser opens the chat relay (see [`relay_address`]).
 fn chat_relay_address(url: &str) -> Result<String, anyhow::Error> {
     relay_address("ui_settings.chat_relay_url", url)
 }
 
-/// `url` as the browser opens a relay: a `wss://` address, or `ws://` on a loopback host for
-/// local development. It keeps its path, since a relay may take one path on a shared name.
-/// Credentials, a query and a fragment are refused. `setting` names it in any error.
 fn relay_address(setting: &str, url: &str) -> Result<String, anyhow::Error> {
     let parsed = reqwest::Url::parse(url)
         .map_err(|error| anyhow!("{setting} {url:?} is not a URL: {error}"))?;
@@ -1978,7 +1002,6 @@ fn relay_address(setting: &str, url: &str) -> Result<String, anyhow::Error> {
     Ok(parsed.as_str().trim_end_matches('/').to_owned())
 }
 
-/// `url` as a bare `https://` origin: no credentials, path, query or fragment.
 fn satchel_origin(url: &str) -> Result<String, anyhow::Error> {
     let parsed = reqwest::Url::parse(url)
         .map_err(|error| anyhow!("ui_settings.satchel_url {url:?} is not a URL: {error}"))?;
@@ -2249,28 +1272,6 @@ mod mainnet_guards {
     use super::*;
 
     #[test]
-    fn unverified_lnd_tls_is_refused_on_mainnet_only() {
-        let unverified = LnSettings {
-            dangerous_accept_invalid_tls: true,
-            ..Default::default()
-        };
-        assert!(unverified.validate(Network::Bitcoin).is_err());
-        assert!(unverified.validate(Network::Signet).is_ok());
-        assert!(LnSettings::default().validate(Network::Bitcoin).is_ok());
-    }
-
-    #[test]
-    fn plaintext_lnd_connections_are_refused_on_mainnet() {
-        let plaintext = LnSettings {
-            base_url: "http://localhost:9095".into(),
-            ..Default::default()
-        };
-        assert!(plaintext.validate(Network::Bitcoin).is_err());
-        assert!(plaintext.validate(Network::Signet).is_ok());
-        assert!(LnSettings::default().validate(Network::Bitcoin).is_ok());
-    }
-
-    #[test]
     fn escrow_mode_is_refused_on_mainnet_only() {
         let escrow = CoordinatorSettings {
             escrow_enabled: true,
@@ -2319,7 +1320,6 @@ mod settle_only_settings_tests {
         assert!(!defaults.settle_only);
         assert_eq!(defaults.settle_only_unstarted, SettleOnlyUnstarted::Refund);
 
-        // A config written before the setting existed loads with it off.
         let text = toml::to_string(&Settings::default()).unwrap();
         let without: String = text
             .lines()
@@ -2436,7 +1436,6 @@ mod satchel_settings_tests {
     fn satchel_is_off_unless_configured() {
         assert_eq!(UISettings::default().satchel_url, None);
         assert_eq!(UISettings::default().satchel_origin(), None);
-        // A config written before the setting existed loads without it.
         let text = toml::to_string(&Settings::default()).unwrap();
         assert!(!text.contains("satchel_url"));
         let parsed: Settings = toml::from_str(&text).unwrap();
@@ -2461,7 +1460,6 @@ mod satchel_settings_tests {
         for network in [Network::Signet, Network::Testnet, Network::Regtest] {
             assert!(with_satchel(url, network).validate().is_ok(), "{network}");
         }
-        // Without Satchel, mainnet is not refused for it.
         assert!(UISettings::default().validate(Network::Bitcoin).is_ok());
     }
 
@@ -2527,172 +1525,8 @@ impl Default for MainnetSignupSettings {
     }
 }
 
-/// The feedback form and its alerts. Off by default.
-///
-/// Each key can also be set by an environment variable, which wins: `COORDINATOR_FEEDBACK_`
-/// and the key in capitals, for example `COORDINATOR_FEEDBACK_NTFY_URL`. Without an ntfy URL
-/// messages are stored and shown on the operator's Feedback page, and no alert is sent.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default)]
-pub struct FeedbackSettings {
-    pub enabled: bool,
-    /// The ntfy server alerts are posted to, for example `https://ntfy.example.com`.
-    pub ntfy_url: Option<String>,
-    pub ntfy_topic: String,
-    /// File holding an ntfy access token allowed to publish to the topic.
-    pub ntfy_token_file: Option<String>,
-    /// Sent as ntfy's `Email` header, so the server emails a copy too.
-    pub notify_email: Option<String>,
-    /// The operator origin alerts link to, for example `https://admin.example.com:9443`.
-    pub admin_url: Option<String>,
-}
-
-pub const FEEDBACK_ENV_PREFIX: &str = "COORDINATOR_FEEDBACK_";
-
-impl Default for FeedbackSettings {
-    fn default() -> Self {
-        Self {
-            enabled: false,
-            ntfy_url: None,
-            ntfy_topic: String::from("feedback"),
-            ntfy_token_file: None,
-            notify_email: None,
-            admin_url: None,
-        }
-    }
-}
-
-impl FeedbackSettings {
-    /// Apply the `COORDINATOR_FEEDBACK_*` variables `var` finds. An empty value unsets an
-    /// optional key.
-    pub fn apply_env(&mut self, var: impl Fn(&str) -> Option<String>) -> Result<(), anyhow::Error> {
-        let var = |key: &str| var(&format!("{FEEDBACK_ENV_PREFIX}{key}"));
-        if let Some(enabled) = var("ENABLED") {
-            self.enabled = match enabled.trim().to_ascii_lowercase().as_str() {
-                "1" | "true" | "yes" | "on" => true,
-                "0" | "false" | "no" | "off" | "" => false,
-                other => {
-                    return Err(anyhow!(
-                        "{FEEDBACK_ENV_PREFIX}ENABLED must be true or false, not {other:?}"
-                    ))
-                }
-            };
-        }
-        let optional = |value: String| Some(value.trim().to_owned()).filter(|v| !v.is_empty());
-        if let Some(value) = var("NTFY_URL") {
-            self.ntfy_url = optional(value);
-        }
-        if let Some(value) = var("NTFY_TOPIC").and_then(optional) {
-            self.ntfy_topic = value;
-        }
-        if let Some(value) = var("NTFY_TOKEN_FILE") {
-            self.ntfy_token_file = optional(value);
-        }
-        if let Some(value) = var("NOTIFY_EMAIL") {
-            self.notify_email = optional(value);
-        }
-        if let Some(value) = var("ADMIN_URL") {
-            self.admin_url = optional(value);
-        }
-        Ok(())
-    }
-
-    pub fn validate(&self) -> Result<(), anyhow::Error> {
-        if !self.enabled {
-            return Ok(());
-        }
-        if self.ntfy_topic.is_empty()
-            || self.ntfy_topic.len() > 64
-            || !self
-                .ntfy_topic
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
-        {
-            return Err(anyhow!(
-                "feedback.ntfy_topic must be 1-64 letters, digits, - or _"
-            ));
-        }
-        for (key, url) in [
-            ("feedback.ntfy_url", &self.ntfy_url),
-            ("feedback.admin_url", &self.admin_url),
-        ] {
-            if let Some(url) = url {
-                let parsed = reqwest::Url::parse(url).map_err(|e| anyhow!("{key}: {e}"))?;
-                if !matches!(parsed.scheme(), "http" | "https")
-                    || parsed.query().is_some()
-                    || parsed.fragment().is_some()
-                    || !parsed.username().is_empty()
-                {
-                    return Err(anyhow!(
-                        "{key} must be an http(s) URL without credentials, query or fragment"
-                    ));
-                }
-            }
-        }
-        if let Some(email) = &self.notify_email {
-            if email.len() > 254 || email.contains(char::is_whitespace) || !email.contains('@') {
-                return Err(anyhow!("feedback.notify_email is not an email address"));
-            }
-        }
-        Ok(())
-    }
-}
-
-/// Where the operator's Visitors page reads visitor logs: a Grafana-shaped base URL whose
-/// `query_path` answers Loki's `query_range`. Unset, the page says logs are not configured.
-/// Environment variables win: `COORDINATOR_LOGS_URL`, `COORDINATOR_LOGS_QUERY_PATH` and
-/// `COORDINATOR_LOGS_EXPLORE_URL`.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default)]
-pub struct LogsSettings {
-    pub url: Option<String>,
-    pub query_path: String,
-    /// The operator's Grafana, for "Open in Explore" links.
-    pub explore_url: Option<String>,
-}
-
-pub const DEFAULT_LOGS_QUERY_PATH: &str =
-    "/api/datasources/proxy/uid/visitors/loki/api/v1/query_range";
-
-impl Default for LogsSettings {
-    fn default() -> Self {
-        Self {
-            url: None,
-            query_path: String::from(DEFAULT_LOGS_QUERY_PATH),
-            explore_url: None,
-        }
-    }
-}
-
-impl LogsSettings {
-    pub fn apply_env(&mut self, var: impl Fn(&str) -> Option<String>) {
-        let optional = |value: String| Some(value.trim().to_owned()).filter(|v| !v.is_empty());
-        if let Some(value) = var("COORDINATOR_LOGS_URL") {
-            self.url = optional(value);
-        }
-        if let Some(value) = var("COORDINATOR_LOGS_QUERY_PATH").and_then(optional) {
-            self.query_path = value;
-        }
-        if let Some(value) = var("COORDINATOR_LOGS_EXPLORE_URL") {
-            self.explore_url = optional(value);
-        }
-    }
-
-    pub fn validate(&self) -> Result<(), anyhow::Error> {
-        if !self.query_path.starts_with('/')
-            || self.query_path.contains(['?', '#'])
-            || self.query_path.contains("..")
-        {
-            return Err(anyhow!(
-                "admin_settings.logs.query_path must be an absolute path without a query"
-            ));
-        }
-        Ok(())
-    }
-}
-
 #[cfg(test)]
-mod feedback_settings_tests {
+mod server_loader_tests {
     use super::*;
     use std::collections::HashMap;
 
@@ -2754,104 +1588,12 @@ mod feedback_settings_tests {
     }
 
     #[test]
-    fn feedback_is_off_by_default_and_read_from_toml_and_the_environment() {
-        let defaults = FeedbackSettings::default();
-        assert!(!defaults.enabled);
-        assert_eq!(defaults.ntfy_topic, "feedback");
-        assert!(defaults.validate().is_ok());
-
-        let mut settings: FeedbackSettings =
-            toml::from_str("enabled = true\nntfy_url = \"https://ntfy.example.com\"\n").unwrap();
-        assert!(settings.enabled);
-        assert_eq!(settings.ntfy_topic, "feedback");
-        settings
-            .apply_env(env(&[
-                ("COORDINATOR_FEEDBACK_NTFY_TOPIC", "feedback-test"),
-                ("COORDINATOR_FEEDBACK_NTFY_URL", ""),
-                (
-                    "COORDINATOR_FEEDBACK_ADMIN_URL",
-                    "https://admin.example.com:9443",
-                ),
-                ("COORDINATOR_FEEDBACK_NOTIFY_EMAIL", "ops@example.com"),
-            ]))
-            .unwrap();
-        assert_eq!(settings.ntfy_topic, "feedback-test");
-        assert_eq!(settings.ntfy_url, None);
-        assert_eq!(
-            settings.admin_url.as_deref(),
-            Some("https://admin.example.com:9443")
-        );
-        assert!(settings.validate().is_ok());
-
-        settings
-            .apply_env(env(&[("COORDINATOR_FEEDBACK_ENABLED", "false")]))
-            .unwrap();
-        assert!(!settings.enabled);
-        assert!(settings
-            .apply_env(env(&[("COORDINATOR_FEEDBACK_ENABLED", "maybe")]))
-            .is_err());
-    }
-
-    #[test]
-    fn bad_feedback_settings_are_refused_when_enabled() {
-        for bad in [
-            FeedbackSettings {
-                ntfy_topic: "a/b".into(),
-                ..FeedbackSettings::default()
-            },
-            FeedbackSettings {
-                ntfy_url: Some("ftp://ntfy.example.com".into()),
-                ..FeedbackSettings::default()
-            },
-            FeedbackSettings {
-                admin_url: Some("https://user:pw@admin.example.com".into()),
-                ..FeedbackSettings::default()
-            },
-            FeedbackSettings {
-                notify_email: Some("not an email".into()),
-                ..FeedbackSettings::default()
-            },
-        ] {
-            assert!(bad.validate().is_ok(), "ignored while disabled");
-            let enabled = FeedbackSettings {
-                enabled: true,
-                ..bad
-            };
-            assert!(enabled.validate().is_err(), "{enabled:?}");
-        }
-    }
-
-    #[test]
-    fn logs_settings_default_to_the_visitors_datasource() {
-        let mut logs = LogsSettings::default();
-        assert_eq!(logs.url, None);
-        assert_eq!(logs.query_path, DEFAULT_LOGS_QUERY_PATH);
-        logs.apply_env(env(&[
-            ("COORDINATOR_LOGS_URL", "https://monitoring.example.com"),
-            (
-                "COORDINATOR_LOGS_EXPLORE_URL",
-                "https://grafana.example.com",
-            ),
-        ]));
-        assert_eq!(logs.url.as_deref(), Some("https://monitoring.example.com"));
-        assert!(logs.validate().is_ok());
-        logs.query_path = "/x?y=1".into();
-        assert!(logs.validate().is_err());
-    }
-}
-
-#[cfg(test)]
-mod signing_state_settings_tests {
-    use super::*;
-
-    #[test]
-    fn paid_out_signing_state_is_kept_by_default_with_a_three_day_period() {
+    fn signing_state_round_trips_inside_settings() {
         let defaults = SigningStateSettings::default();
         assert!(!defaults.delete_paid_out);
         assert_eq!(defaults.paid_out_retention_days, 3);
         assert_eq!(defaults.grace_secs(), 3 * 24 * 60 * 60);
 
-        // A config written before the section existed loads with the defaults.
         let text = toml::to_string(&Settings::default()).unwrap();
         let without: String = text
             .split("\n[")
@@ -2871,29 +1613,13 @@ mod signing_state_settings_tests {
             configured.signing_state_settings.paid_out_retention_days,
             14
         );
-    }
 
-    #[test]
-    fn retention_must_be_between_a_day_and_ten_years() {
-        for days in [1, 3, MAX_PAID_OUT_RETENTION_DAYS] {
-            let settings = SigningStateSettings {
-                paid_out_retention_days: days,
-                ..SigningStateSettings::default()
-            };
-            assert!(settings.validate().is_ok(), "{days}");
-        }
-        for days in [0, MAX_PAID_OUT_RETENTION_DAYS + 1] {
-            let settings = SigningStateSettings {
-                paid_out_retention_days: days,
-                ..SigningStateSettings::default()
-            };
-            let refused = settings.validate().unwrap_err();
-            assert!(
-                refused.to_string().contains("paid_out_retention_days"),
-                "{refused}"
-            );
+        for days in [0, 3651] {
             let whole = Settings {
-                signing_state_settings: settings,
+                signing_state_settings: SigningStateSettings {
+                    paid_out_retention_days: days,
+                    ..SigningStateSettings::default()
+                },
                 ..Settings::default()
             };
             let refused = whole.validate().unwrap_err();

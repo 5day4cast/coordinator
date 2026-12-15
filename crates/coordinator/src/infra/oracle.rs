@@ -23,12 +23,9 @@ use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use thiserror::Error;
 use uuid::Uuid;
 
-use coordinator_core::nip98::create_auth_event;
+use coordinator_core::{competition::CreateEvent, nip98::create_auth_event};
 
-use crate::{
-    domain::{AddEntry, CreateEvent},
-    infra::secrets::get_key,
-};
+use crate::infra::secrets::get_key;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Event {
@@ -437,18 +434,6 @@ pub struct AddEventEntry {
     pub captain: Option<CaptainPick>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub opening_pick: Option<OpeningPick>,
-}
-
-impl From<AddEntry> for AddEventEntry {
-    fn from(value: AddEntry) -> Self {
-        Self {
-            id: value.id,
-            event_id: value.event_id,
-            expected_observations: value.expected_observations,
-            captain: value.captain,
-            opening_pick: value.opening_pick,
-        }
-    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -962,7 +947,7 @@ mod tests {
             number_of_places_win: 1,
             total_allowed_entries: 2,
             entry_fee: 1_000,
-            coordinator_fee: crate::domain::CoordinatorFee::whole_percent(10),
+            coordinator_fee: coordinator_core::coordinator_fee::CoordinatorFee::whole_percent(10),
             total_competition_pool: 1_800,
             relative_locktime_block_delta: None,
             unlisted: false,

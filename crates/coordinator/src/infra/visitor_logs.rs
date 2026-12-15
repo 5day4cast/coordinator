@@ -20,7 +20,7 @@ pub use coordinator_core::visitor_logs::{
     VisitorLogsView, Window, LINE_LIMIT, SLOW_MS,
 };
 
-use crate::config::LogsSettings;
+use coordinator_config::LogsSettings;
 
 /// Bytes read of one answer.
 const MAX_BODY: usize = 1024 * 1024;

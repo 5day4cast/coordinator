@@ -79,23 +79,7 @@ fn unix_now() -> i64 {
     OffsetDateTime::now_utc().unix_timestamp()
 }
 
-/// When records whose money is settled are deleted from the relays.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Retention {
-    /// Publish NIP-09 deletions for them at all.
-    pub delete_settled: bool,
-    /// Seconds a record stays after its money is settled.
-    pub grace_secs: i64,
-}
-
-impl Default for Retention {
-    fn default() -> Self {
-        Self {
-            delete_settled: true,
-            grace_secs: 7 * 24 * 60 * 60,
-        }
-    }
-}
+pub use coordinator_config::Retention;
 
 /// Seconds between connection attempts to a relay that could not be reached. Meanwhile the
 /// events due for it count as failed without a connection, so a relay that is gone does not hold

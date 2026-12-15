@@ -12,6 +12,7 @@ keymeld = ["dep:keymeld-sdk", "dep:coordinator-escrow", "dep:hex"]
 server = [
     "dep:anyhow",
     "dep:axum",
+    "dep:coordinator-escrow",
     "dep:dlctix",
     "dep:hex",
     "dep:nostr",

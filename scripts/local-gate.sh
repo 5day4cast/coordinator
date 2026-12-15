@@ -165,7 +165,7 @@ changed_files_match_phase() {
                 case $path in
                     fuzz/*|scripts/fuzz/*|\
                     crates/coordinator-ark/*|crates/coordinator-ark-escrow/*|crates/coordinator-ark-swap/*|\
-                    crates/coordinator-core/*|crates/coordinator-escrow/*|crates/coordinator-escrow-verifier/*|\
+                    crates/coordinator-config/*|crates/coordinator-core/*|crates/coordinator-escrow/*|crates/coordinator-escrow-verifier/*|\
                     crates/coordinator-payout-witness/*|crates/coordinator-recover/*|\
                     crates/coordinator/src/domain/competitions/*|crates/coordinator/src/infra/*|\
                     crates/coordinator/src/startup.rs|crates/coordinator/src/config.rs|crates/coordinator/migrations/*|\
@@ -183,7 +183,7 @@ changed_files_match_phase() {
                     crates/coordinator/src/startup.rs|crates/coordinator/src/config.rs|\
                     crates/coordinator/migrations/*|crates/coordinator/Cargo.toml|\
                     crates/coordinator-ark/*|crates/coordinator-ark-escrow/*|crates/coordinator-ark-swap/*|\
-                    crates/coordinator-core/*|crates/coordinator-escrow/*|crates/coordinator-escrow-verifier/*|\
+                    crates/coordinator-config/*|crates/coordinator-core/*|crates/coordinator-escrow/*|crates/coordinator-escrow-verifier/*|\
                     crates/coordinator-payout-witness/*|crates/coordinator-recover/*|\
                     Cargo.toml|Cargo.lock|flake.nix|flake.lock)
                         return 0

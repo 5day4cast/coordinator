@@ -12,7 +12,7 @@
 //! footprint has grown by [`TRIM_AFTER_GROWTH`] since the last trim and has stopped growing,
 //! after a burst rather than during it, it trims. Growth that turns out to be live data is
 //! trimmed for once and becomes the new baseline.
-use crate::metrics::{allocator_trimmed, anonymous_footprint_bytes};
+use coordinator_metrics::{allocator_trimmed, anonymous_footprint_bytes};
 use log::{info, warn};
 use std::time::Duration;
 use tokio::time::MissedTickBehavior;

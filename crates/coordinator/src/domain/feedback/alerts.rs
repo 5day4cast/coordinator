@@ -18,13 +18,10 @@ use time::OffsetDateTime;
 use tokio_util::{sync::CancellationToken, task::TaskTracker};
 use zeroize::Zeroizing;
 
-use crate::{
-    config::FeedbackSettings,
-    domain::{
-        feedback::{excerpt, FeedbackRow, FeedbackStore, DUPLICATE_WINDOW_SECS},
-        WorkerLeases,
-    },
-};
+use coordinator_config::FeedbackSettings;
+
+use super::{excerpt, FeedbackRow, FeedbackStore, DUPLICATE_WINDOW_SECS};
+use crate::domain::WorkerLeases;
 
 /// The shortest time between two pushes.
 pub const PUSH_EVERY: Duration = Duration::from_secs(120);
@@ -271,8 +268,8 @@ mod tests {
     use time::macros::datetime;
     use uuid::Uuid;
 
+    use super::super::FeedbackStatus;
     use super::*;
-    use crate::domain::feedback::FeedbackStatus;
 
     fn row(message: &str, page: Option<&str>) -> FeedbackRow {
         FeedbackRow {

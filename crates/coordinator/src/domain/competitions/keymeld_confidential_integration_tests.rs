@@ -1,17 +1,21 @@
 //! Production Coordinator service and trusted DLC verifier, connected through the
 //! real encrypted HTTP transport. Deterministic enclave keys simulate custody;
 //! this test does not exercise Nitro attestation, KMS, or a Lightning node.
-use super::*;
 use crate::{
-    config::CheckpointFormat,
-    infra::db::{DatabasePoolConfig, DatabaseType},
+    config::{CheckpointFormat, KeymeldSettings},
+    infra::{
+        db::{DBConnection, DatabasePoolConfig, DatabaseType},
+        keymeld::*,
+    },
 };
+use async_trait::async_trait;
 use axum::{
     extract::State,
     routing::{get, post},
     Json, Router,
 };
 use coordinator_escrow::{
+    authorization::PayoutPolicy,
     generic,
     payout::{self, ContractAuthorization},
     payout_protocol::{InvoiceAuthorizationContext, PayoutMethod, SignedInvoiceAuthorization},
@@ -20,7 +24,7 @@ use coordinator_escrow_verifier::CoordinatorVerifier;
 use dlctix::{
     bitcoin::{hashes::Hash, Amount, FeeRate, Network, OutPoint},
     secp::Scalar,
-    ContractParameters, ContractSignatures, EventLockingConditions, MarketMaker, Player,
+    ContractParameters, ContractSignatures, EventLockingConditions, MarketMaker, Outcome, Player,
     TicketedDLC,
 };
 use keymeld_core::{
@@ -30,8 +34,11 @@ use keymeld_core::{
 };
 use keymeld_enclave::{escrow_verifier::VerifierRegistry, EnclaveOperator};
 use keymeld_sdk::dlctix::DlcSubsetBuilder;
+use keymeld_sdk::{prelude::*, types::RegistrationContext};
 use lightning_invoice::{Currency, InvoiceBuilder, PaymentSecret};
 use std::sync::Mutex;
+use std::{collections::BTreeMap, sync::Arc, time::Duration};
+use uuid::Uuid;
 
 #[derive(Clone)]
 struct Relay {

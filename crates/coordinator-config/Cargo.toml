@@ -1,0 +1,16 @@
+[package]
+name = "coordinator-config"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Pure configuration structs and validation shared across coordinator workspace crates"
+
+[dependencies]
+anyhow.workspace = true
+bitcoin.workspace = true
+reqwest.workspace = true
+serde.workspace = true
+
+[dev-dependencies]
+toml.workspace = true

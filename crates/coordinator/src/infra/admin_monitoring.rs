@@ -1,22 +1,13 @@
 //! Optional, bounded Grafana reads. Credentials and queries stay on the server.
-use std::{io::Read, sync::Arc, time::Duration};
+use std::{future::Future, io::Read, sync::Arc, time::Duration};
 
 use anyhow::{ensure, Context};
+use coordinator_config::MonitoringSettings;
 use coordinator_core::request_context::ParentRequestId;
 use futures::{stream, StreamExt};
-use maud::{html, Markup};
-use serde::{Deserialize, Serialize};
-use time::format_description::well_known::Rfc3339;
 use zeroize::Zeroizing;
 
 use super::refresh_cache::{Cached, RefreshCache};
-
-#[derive(Clone, Debug, Serialize, Deserialize)]
-pub struct MonitoringSettings {
-    pub grafana_url: String,
-    pub datasource_uid: String,
-    pub token_file: String,
-}
 
 /// Pages wait for a refresh of values older than this, for up to [`PAGE_WAIT`].
 pub(super) const PAGE_TTL: Duration = Duration::from_secs(60);
@@ -26,7 +17,7 @@ pub(super) const PREWARM_TTL: Duration = Duration::from_secs(40);
 /// Capability support is configuration; it is rechecked every ten minutes.
 pub const CAPABILITIES_TTL: Duration = Duration::from_secs(600);
 
-const QUERIES: &[(&str, &str, &str)] = &[
+pub const QUERIES: &[(&str, &str, &str)] = &[
     (
         "Coordinator scrape",
         "min(up{job=\"coordinator\"})",
@@ -62,6 +53,12 @@ const QUERIES: &[(&str, &str, &str)] = &[
 #[derive(Debug)]
 pub struct Metric {
     value: Option<f64>,
+}
+
+impl Metric {
+    pub fn value(&self) -> Option<f64> {
+        self.value
+    }
 }
 
 pub struct AdminMonitoring {
@@ -166,6 +163,18 @@ impl AdminMonitoring {
         Ok(service)
     }
 
+    pub fn is_configured(&self) -> bool {
+        self.client.is_some()
+    }
+
+    pub fn has_configuration_error(&self) -> bool {
+        self.configuration_error
+    }
+
+    pub fn dashboard_url(&self) -> &str {
+        &self.dashboard_url
+    }
+
     pub async fn read(self: &Arc<Self>) -> Cached<Vec<Metric>> {
         self.read_within(PAGE_TTL, PAGE_WAIT).await
     }
@@ -173,16 +182,22 @@ impl AdminMonitoring {
     /// Keep the operator cards fresh in the background, so opening a page does not
     /// wait for Grafana. Values are refreshed before pages would count them overdue.
     /// Keymeld capabilities use real enclave requests, so they are checked less often.
-    pub fn spawn_refresher(
+    pub fn spawn_refresher<F, Fut>(
         self: &Arc<Self>,
         tracker: &tokio_util::task::TaskTracker,
         cancel: tokio_util::sync::CancellationToken,
-        coordinator: Arc<crate::domain::Coordinator>,
-    ) {
+        fetch_capabilities: Option<F>,
+    ) where
+        F: Fn() -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = anyhow::Result<crate::infra::keymeld::PayoutCapabilities>>
+            + Send
+            + 'static,
+    {
         if self.client.is_none() {
             return;
         }
         let service = self.clone();
+        let fetch_capabilities = fetch_capabilities.map(Arc::new);
         tracker.spawn(async move {
             let mut tick = tokio::time::interval(Duration::from_secs(15));
             tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
@@ -196,9 +211,14 @@ impl AdminMonitoring {
                         for panel in [super::admin_signals::Panel::Services, super::admin_signals::Panel::Keymeld] {
                             service.read_signals_within(panel, PREWARM_TTL, Duration::ZERO).await;
                         }
-                        if coordinator.is_keymeld_enabled() {
+                        if let Some(fetch) = fetch_capabilities.as_ref() {
+                            let fetch = fetch.clone();
                             service
-                                .read_capabilities_within(coordinator.clone(), CAPABILITIES_TTL, Duration::ZERO)
+                                .read_capabilities_within(
+                                    move || fetch(),
+                                    CAPABILITIES_TTL,
+                                    Duration::ZERO,
+                                )
                                 .await;
                         }
                     }
@@ -256,34 +276,6 @@ impl AdminMonitoring {
             })
             .await
     }
-
-    pub fn render(&self, data: &Cached<Vec<Metric>>) -> Markup {
-        html! {
-            section {
-                h2 { "Service signals" }
-                @if self.client.is_none() {
-                    p.note { @if self.configuration_error { "Grafana is configured but unavailable. Check the service log and token file access." } @else { "Grafana is not connected. Competition records below remain available." } }
-                } @else {
-                    a href=(&self.dashboard_url) rel="noreferrer" { "Open Grafana" }
-                    @if let Some(latest) = &data.latest {
-                        p.note { "Queried " (latest.fetched_at.format(&Rfc3339).unwrap_or_default()) "."
-                            @if latest.age() > Duration::from_secs(120) { " Cached results are stale." }
-                        }
-                    } @else { p.note { @if data.refreshing { "Fetching service signals. Reload shortly." } @else { "Monitoring is unavailable." } } }
-                    div.metric-grid {
-                        @for (index, (label, _, help)) in QUERIES.iter().enumerate() {
-                            div.metric { span { (label) }
-                                strong { @match data.value().and_then(|metrics| metrics.get(index)).and_then(|m| m.value) {
-                                    Some(value) => (format!("{value:.0}")), None => "Unknown",
-                                } }
-                                p.note { (help) }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
 }
 
 fn metric_value(response: &serde_json::Value) -> Option<f64> {
@@ -305,22 +297,6 @@ fn metric_value(response: &serde_json::Value) -> Option<f64> {
 mod tests {
     use super::*;
 
-    #[test]
-    fn invalid_optional_monitoring_does_not_disable_the_operator_dashboard() {
-        let service = AdminMonitoring::from_settings(Some(&MonitoringSettings {
-            grafana_url: "not a URL".into(),
-            datasource_uid: "prometheus".into(),
-            token_file: "/unused".into(),
-        }));
-        let html = service
-            .render(&Cached {
-                latest: None,
-                refreshing: false,
-            })
-            .into_string();
-        assert!(html.contains("configured but unavailable"));
-        assert!(service.client.is_none());
-    }
     #[test]
     fn absent_and_nonfinite_metrics_never_become_healthy_zeroes() {
         for samples in [

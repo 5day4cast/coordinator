@@ -9,10 +9,7 @@
 //! Fee estimates use its long-target historical estimate, current mempool, and relay minimum.
 //! The coordinator's own key (the seed file) is still used for DLC escrow
 //! signatures, which no wallet can produce on its behalf.
-use crate::{
-    config::{BitcoinSettings, LnSettings},
-    infra::secrets::get_key,
-};
+use crate::infra::secrets::get_key;
 use anyhow::anyhow;
 use async_trait::async_trait;
 use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
@@ -29,6 +26,7 @@ use bitcoin::{
     Address, Amount, Network, NetworkKind, OutPoint, Psbt, PublicKey, ScriptBuf, Sequence,
     Transaction, TxIn, TxOut, Txid, Weight, Witness,
 };
+use coordinator_config::{BitcoinSettings, LnSettings};
 use dlctix::{bitcoin::FeeRate, secp::Scalar};
 use electrum_client::{Client as ElectrumClient, ConfigBuilder, ElectrumApi};
 use log::{debug, error, info, warn};

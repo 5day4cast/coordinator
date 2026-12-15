@@ -153,6 +153,16 @@ pub struct RegisterPayload {
     pub display_name: Option<String>,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum PaymentStatus {
+    Unknown,
+    InFlight,
+    Succeeded,
+    Failed,
+    Initiated,
+}
+
 #[cfg(feature = "server")]
 #[derive(Debug, Clone, Deserialize)]
 pub struct FinalSignatures {

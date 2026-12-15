@@ -18,8 +18,11 @@ mod arkade_health;
 pub use arkade_health::{arkade_unavailable, ArkadeHealth, DEFAULT_ARKADE_OUTAGE_SECS};
 mod automatic_store;
 mod coordinator;
-mod coordinator_fee;
 mod eligible_payouts;
+#[cfg(test)]
+mod keymeld_confidential_integration_tests;
+#[cfg(test)]
+mod keymeld_queued_integration_tests;
 mod lease_store;
 mod names;
 pub use names::{competition_name, COMPETITION_NAME_LENGTH};
@@ -44,6 +47,8 @@ mod reported;
 mod runners;
 pub mod states;
 mod store;
+#[cfg(test)]
+mod store_tests;
 mod ticket_preimage;
 pub use ticket_preimage::{TicketCipher, TicketPreimageError, TICKET_PREIMAGE_BATCH};
 mod ticket_registration;
@@ -52,15 +57,15 @@ use crate::infra::{
         parse_optional_blob_json, parse_optional_datetime, parse_optional_sqlite_datetime,
         parse_required_blob_json, parse_required_datetime,
     },
-    oracle::{AddEventEntry, ScoringRules, StreakConfig, WeatherChoices},
+    oracle::{AddEventEntry, WeatherChoices},
 };
 use anyhow::anyhow;
 pub use ark_kickoff::*;
 pub use ark_store::*;
 pub use automatic_store::*;
 pub use coordinator::*;
+pub use coordinator_core::coordinator_fee::{CoordinatorFee, CoordinatorFeeError};
 pub use coordinator_escrow::contract_options::ContractOptions;
-pub use coordinator_fee::*;
 use dlctix::{
     bitcoin::{hex::DisplayHex, OutPoint, Transaction},
     hashlock,
@@ -91,7 +96,6 @@ pub use store::*;
 pub use ticket_registration::*;
 use time::{Duration, OffsetDateTime};
 
-use crate::domain::leaderboard::Metric;
 use uuid::Uuid;
 
 use super::Error;
@@ -399,8 +403,18 @@ impl FromRow<'_, SqliteRow> for UserEntryView {
 }
 
 impl AddEntry {
+    pub fn to_event_entry(&self) -> AddEventEntry {
+        AddEventEntry {
+            id: self.id,
+            event_id: self.event_id,
+            expected_observations: self.expected_observations.clone(),
+            captain: self.captain.clone(),
+            opening_pick: self.opening_pick.clone(),
+        }
+    }
+
     fn into_user_entry(self, pubkey: String) -> UserEntry {
-        let entry_submission = self.clone().into();
+        let entry_submission = self.to_event_entry();
         UserEntry {
             id: self.id,
             event_id: self.event_id,
@@ -633,7 +647,9 @@ impl Ticket {
     }
 }
 
-pub use coordinator_core::competition::{TicketStatus, WindowShape};
+pub use coordinator_core::competition::{
+    CreateEvent, TicketStatus, WindowShape, ONE_ENTRY_PER_PLAYER,
+};
 
 //TODO: add pagination when it's needed
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -643,233 +659,10 @@ pub struct SearchBy {
     pub event_ids: Option<Vec<Uuid>>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct CreateEvent {
-    /// Client needs to provide a valid Uuidv7
-    pub id: Uuid,
-    #[serde(with = "time::serde::rfc3339")]
-    /// Time at which the attestation will be added to the event, needs to be after the end observation date
-    pub signing_date: OffsetDateTime,
-    #[serde(with = "time::serde::rfc3339")]
-    /// Time when the weather observations start, all entries must be made before this time, must be before the end observation date
-    pub start_observation_date: OffsetDateTime,
-    #[serde(with = "time::serde::rfc3339")]
-    /// Time when the weather observations ends, must be before the signing date
-    pub end_observation_date: OffsetDateTime,
-    /// NOAA observation stations used in this event
-    pub locations: Vec<String>,
-    /// How many picks each entry makes: 1 to the location count times the metrics the window
-    /// scores (three for a full day: high, low and wind; two for a day or night half).
-    pub number_of_values_per_entry: usize,
-    /// The number of ranks that can win, 1st -> 40%, 2nd -> 35%, 3rd -> 25% (something like that from the prize pool)
-    pub number_of_places_win: usize,
-    /// Total number of allowed entries into the event
-    pub total_allowed_entries: usize,
-    /// Total sats required per entry for ticket
-    pub entry_fee: usize,
-    /// The coordinator's fee on each entry, added to the ticket price and not
-    /// part of the pool. Stored in basis points; see [`CoordinatorFee`].
-    #[serde(flatten)]
-    pub coordinator_fee: CoordinatorFee,
-    /// Total sats in competition pool to be won
-    pub total_competition_pool: usize,
-    /// Relative locktime block delta for this competition.
-    /// Controls how many blocks to wait between outcome and delta transactions.
-    /// If not set, uses the coordinator-level default from config.
-    #[serde(default)]
-    pub relative_locktime_block_delta: Option<u16>,
-    /// Ask the oracle to keep the event off its public events list, as for the test
-    /// competitions synth runs. It stays reachable by id. Defaults to false; oracles before
-    /// 2.3.0 ignore it.
-    #[serde(default)]
-    pub unlisted: bool,
-    /// How the oracle scores picks. New competitions use `lines` unless they ask for `fixed`
-    /// (see [`crate::domain::Coordinator::create_competition`]); competitions stored before
-    /// lines have none and were created with `fixed`.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub scoring_rules: Option<ScoringRules>,
-    /// The oracle metric ids the competition scores, set from its window when it is created
-    /// (see [`WindowShape`]). Competitions stored before have none and score all three.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub scoring_fields: Option<Vec<String>>,
-    /// How many entries one player (one Nostr key) may make. Competitions stored before this
-    /// rule, and any that don't set it, allow one.
-    #[serde(default = "one_entry_per_player")]
-    pub max_entries_per_player: u32,
-    /// The dlctix options the competition's contract is built with: outcome-bound splits and
-    /// P2A anchors for competitions created since dlctix 0.2.0 ([`ContractOptions::NEW`], set
-    /// by [`crate::domain::Coordinator::create_competition`] when the request leaves them out).
-    /// Competitions stored before have none and build their contracts as dlctix 0.1.0 did; see
-    /// [`Self::contract_options`].
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub contract_options: Option<ContractOptions>,
-    /// Multi-round schedule and elimination settings when `scoring_rules` is `streak`.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub streak: Option<StreakConfig>,
-}
-
-/// Unless a competition says otherwise, each player enters it once.
-pub const ONE_ENTRY_PER_PLAYER: u32 = 1;
-
-fn one_entry_per_player() -> u32 {
-    ONE_ENTRY_PER_PLAYER
-}
-
-impl CreateEvent {
-    /// The options the competition's contract is built with: none for a competition stored
-    /// before contract options existed.
-    pub fn contract_options(&self) -> ContractOptions {
-        self.contract_options.unwrap_or(ContractOptions::LEGACY)
-    }
-
-    /// The rules the oracle scores this competition's picks with.
-    pub fn scoring_rules(&self) -> ScoringRules {
-        self.scoring_rules.unwrap_or_default()
-    }
-
-    /// The shape of the observation window, or `None` for one NOAA Oracle cannot attest.
-    pub fn window_shape(&self) -> Option<WindowShape> {
-        if let Some(streak) = self.streak {
-            let round1_end =
-                self.start_observation_date + Duration::seconds(streak.round_interval_secs as i64);
-            let round1_start =
-                round1_end - Duration::seconds(streak.observation_window_secs as i64);
-            return WindowShape::of(round1_start, round1_end);
-        }
-        WindowShape::of(self.start_observation_date, self.end_observation_date)
-    }
-
-    /// The metrics the competition scores, in [`Metric::ALL`] order.
-    pub fn metrics(&self) -> Vec<Metric> {
-        match &self.scoring_fields {
-            Some(fields) => Metric::ALL
-                .into_iter()
-                .filter(|metric| fields.iter().any(|field| field == metric.id()))
-                .collect(),
-            None => Metric::ALL.to_vec(),
-        }
-    }
-
-    /// Checks the window is one the oracle attests and records the metrics it holds. Called
-    /// when a competition is created.
-    pub(crate) fn fix_window_metrics(&mut self) -> Result<WindowShape, &'static str> {
-        let shape = self.window_shape().ok_or(WindowShape::RULE)?;
-        self.scoring_fields = Some(
-            shape
-                .metrics()
-                .iter()
-                .map(|metric| metric.id().to_owned())
-                .collect(),
-        );
-        Ok(shape)
-    }
-}
-
-impl CreateEvent {
-    /// Mirror NOAA Oracle 2.0's event bounds before allocating tickets, signer
-    /// subsets, or funds. The coordinator uses NOAA's three default weather metrics.
-    pub(crate) fn validate_oracle_settings(&self) -> Result<(), &'static str> {
-        if self.id.get_version_num() != 7 {
-            return Err("event id must be a UUIDv7");
-        }
-        if self.start_observation_date >= self.end_observation_date
-            || self.end_observation_date > self.signing_date
-        {
-            return Err(
-                "observation start must precede its end, and the end must not follow signing",
-            );
-        }
-        if self
-            .signing_date
-            .checked_add(Duration::DAY)
-            .and_then(|expiry| u32::try_from(expiry.unix_timestamp()).ok())
-            .is_none()
-        {
-            return Err("signing date is outside the oracle's DLC expiry range");
-        }
-        let entries = self.total_allowed_entries;
-        let places = self.number_of_places_win;
-        if !(2..=25).contains(&entries) {
-            return Err("total_allowed_entries must be between 2 and 25");
-        }
-        // One place for up to 25 entries, or two for up to 20: the shapes the game offers.
-        if places >= entries || !coordinator_escrow::capacity::supported_shape(entries, places) {
-            return Err(
-                "a competition pays one winning place, or two winning places with at most 20 \
-                 entries, and fewer places than entries",
-            );
-        }
-        if !(1..=50).contains(&self.locations.len()) {
-            return Err("an event must contain between 1 and 50 locations");
-        }
-        if self.max_entries_per_player == 0 {
-            return Err("max_entries_per_player must be at least 1");
-        }
-        let mut distinct = std::collections::HashSet::new();
-        for location in &self.locations {
-            if location.is_empty()
-                || location.len() > 16
-                || !location
-                    .bytes()
-                    .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_')
-            {
-                return Err(
-                    "station IDs must contain 1–16 ASCII letters, digits, hyphens, or underscores",
-                );
-            }
-            if !distinct.insert(location) {
-                return Err("event locations must be distinct");
-            }
-        }
-        if !(1..=self.locations.len() * self.metrics().len())
-            .contains(&self.number_of_values_per_entry)
-        {
-            return Err(
-                "number_of_values_per_entry must be between 1 and the location count times the metrics scored",
-            );
-        }
-        if self.scoring_rules().is_streak() {
-            let Some(streak) = self.streak else {
-                return Err("streak scoring rules require a streak configuration");
-            };
-            if !(2..=52).contains(&streak.total_rounds) {
-                return Err("streak total_rounds must be between 2 and 52");
-            }
-            if !(43_200..=1_209_600).contains(&streak.round_interval_secs) {
-                return Err("streak round_interval_secs must be between 12 hours and 14 days");
-            }
-            if streak.observation_window_secs == 0
-                || streak.observation_window_secs > streak.round_interval_secs
-            {
-                return Err(
-                    "streak observation_window_secs must be positive and no longer than round_interval_secs",
-                );
-            }
-            if streak.strikes_allowed > 3 {
-                return Err("streak strikes_allowed must be at most 3");
-            }
-            let expected = i64::from(streak.total_rounds)
-                .checked_mul(i64::try_from(streak.round_interval_secs).unwrap_or(i64::MAX));
-            if expected
-                != Some((self.end_observation_date - self.start_observation_date).whole_seconds())
-            {
-                return Err(
-                    "streak end_observation_date - start_observation_date must equal total_rounds * round_interval_secs",
-                );
-            }
-            if self.number_of_values_per_entry != 1 {
-                return Err("streak competitions must have number_of_values_per_entry = 1");
-            }
-        } else if self.streak.is_some() {
-            return Err("streak configuration is only valid with streak scoring rules");
-        }
-        Ok(())
-    }
-}
-
 #[cfg(test)]
 mod oracle_event_validation_tests {
     use super::*;
+    use crate::domain::leaderboard::Metric;
 
     fn event() -> CreateEvent {
         let start = OffsetDateTime::from_unix_timestamp(1_900_000_000).unwrap();

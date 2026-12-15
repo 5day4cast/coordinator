@@ -21,7 +21,8 @@ use time::{format_description::well_known::Rfc3339, OffsetDateTime};
 use tokio::sync::mpsc;
 use uuid::Uuid;
 
-use crate::{domain::PaymentStatus, LnSettings};
+use coordinator_config::LnSettings;
+use coordinator_core::PaymentStatus;
 
 /// Reserve blocks for payment resolution and publishing the DLC close before
 /// the participant's earliest relative-locktime spend. This is a safety margin,

@@ -2,6 +2,8 @@
 members = [
     "crates/coordinator",
     "crates/coordinator-cli",
+    "crates/coordinator-config",
+    "crates/coordinator-metrics",
     "crates/coordinator-templates",
     "crates/coordinator-ui-assets",
     "crates/coordinator-core",
@@ -20,7 +22,7 @@ members = [
 ]
 # Nitro enclave and VSock relay binaries build only when selected explicitly.
 default-members = [
-    "crates/coordinator", "crates/coordinator-cli", "crates/coordinator-templates", "crates/coordinator-ui-assets", "crates/coordinator-core",
+    "crates/coordinator", "crates/coordinator-cli", "crates/coordinator-config", "crates/coordinator-metrics", "crates/coordinator-templates", "crates/coordinator-ui-assets", "crates/coordinator-core",
     "crates/coordinator-wasm", "crates/synth", "crates/coordinator-escrow",
     "crates/coordinator-ark-escrow", "crates/coordinator-ark", "crates/coordinator-ark-swap",
     "crates/coordinator-recover", "crates/coordinator-recover-wasm",
@@ -39,6 +41,8 @@ name = "coordinator"
 [workspace.dependencies]
 # Internal crates
 coordinator = { path = "crates/coordinator" }
+coordinator-config = { path = "crates/coordinator-config" }
+coordinator-metrics = { path = "crates/coordinator-metrics" }
 coordinator-templates = { path = "crates/coordinator-templates" }
 coordinator-ui-assets = { path = "crates/coordinator-ui-assets" }
 coordinator-core = { path = "crates/coordinator-core" }

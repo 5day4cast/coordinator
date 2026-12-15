@@ -256,7 +256,7 @@ impl Manifest {
         // part's content MAC, compression trailer, and reconstructed size.
         let state = serde_json::from_reader(checkpoint_reader::Buffered::new(&mut reader))
             .map_err(|_| failure("Invalid or unauthenticated confidential checkpoint"))?;
-        crate::metrics::checkpoint_bytes("parts", operation, reader.bytes_read());
+        coordinator_metrics::checkpoint_bytes("parts", operation, reader.bytes_read());
         Ok((state, reader.lengths))
     }
 

@@ -1626,9 +1626,11 @@ dependencies = [
  "config",
  "coordinator-ark",
  "coordinator-ark-escrow",
+ "coordinator-config",
  "coordinator-core",
  "coordinator-escrow",
  "coordinator-escrow-verifier",
+ "coordinator-metrics",
  "coordinator-recover",
  "coordinator-templates",
  "coordinator-ui-assets",
@@ -1794,6 +1796,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "coordinator-config"
+version = "2.34.0"
+dependencies = [
+ "anyhow",
+ "bitcoin",
+ "reqwest 0.12.28",
+ "serde",
+ "toml",
+]
+
+[[package]]
 name = "coordinator-core"
 version = "2.34.0"
 dependencies = [
@@ -1881,6 +1894,15 @@ dependencies = [
  "tokio",
  "tokio-vsock",
  "tracing",
+]
+
+[[package]]
+name = "coordinator-metrics"
+version = "2.34.0"
+dependencies = [
+ "prometheus",
+ "time",
+ "tokio",
 ]
 
 [[package]]
