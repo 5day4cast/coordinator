@@ -64,6 +64,9 @@ fn main() -> Result<(), Box<dyn Error>> {
     // Bulma, vendored the same way; served from this site rather than a CDN.
     let bulma = Path::new(&manifest).join("../../vendor/bulma/1.0.2/bulma.min.css");
     println!("cargo::rerun-if-changed={}", bulma.display());
+    // hls.js, vendored the same way, which the Watch party imports to play live cameras.
+    let hls = Path::new(&manifest).join("../../vendor/hls.js/1.7.5/hls.light.min.mjs");
+    println!("cargo::rerun-if-changed={}", hls.display());
     // The public pages' typefaces; styles.css names each as `url("font:<stem>")`.
     let fonts_dir = Path::new(&manifest).join("../../vendor/fonts");
     println!("cargo::rerun-if-changed={}", fonts_dir.display());
@@ -196,6 +199,14 @@ fn main() -> Result<(), Box<dyn Error>> {
             content_type: "text/javascript; charset=utf-8",
             public: true,
             bytes: fs::read(&htmx)?,
+        },
+        BundledAsset {
+            constant: "HLS_JS",
+            stem: "hls",
+            extension: "js",
+            content_type: "text/javascript; charset=utf-8",
+            public: true,
+            bytes: fs::read(&hls)?,
         },
         BundledAsset {
             constant: "USA_MAP_SVG",

@@ -62,6 +62,7 @@ use crate::infra::{
     bitcoin_mock::MockBitcoinClient, lightning_mock::MockLnClient, lnurl_mock::MockLnurlPay,
     oracle_mock::MockOracle,
 };
+use crate::templates::pages::watch::CITY_CAMS;
 use anyhow::anyhow;
 #[cfg(test)]
 use axum::{body::Body, extract::Request};
@@ -1555,7 +1556,8 @@ pub fn app(app_state: Arc<AppState>, api: &APISettings) -> Result<Router, anyhow
     // The songs play from their own site.
     let satchel = app_state.satchel_url.as_deref().unwrap_or_default();
     // The watch party opens the chat relay's WebSocket from the page, and a
-    // Nostr-extension sign-up reads its own profile from the profile relays.
+    // Nostr-extension sign-up reads its own profile from the profile relays. Its Street Level
+    // channel fetches and plays each camera's stream from the camera's own site.
     let chat_relay = app_state.chat_relay_url.as_deref().unwrap_or_default();
     let drive_api = app_state
         .google_drive_connect_origin
@@ -1571,8 +1573,9 @@ pub fn app(app_state: Arc<AppState>, api: &APISettings) -> Result<Router, anyhow
     ]
     .into_iter()
     .chain(app_state.profile_relays.iter().map(String::as_str))
+    .chain(CITY_CAMS.iter().map(|cam| cam.url))
     .collect();
-    let media = [
+    let media: Vec<&str> = [
         app_state
             .music
             .as_ref()
@@ -1588,7 +1591,10 @@ pub fn app(app_state: Arc<AppState>, api: &APISettings) -> Result<Router, anyhow
             .as_ref()
             .map(|manifest| manifest.base_url())
             .unwrap_or_default(),
-    ];
+    ]
+    .into_iter()
+    .chain(CITY_CAMS.iter().map(|cam| cam.url))
+    .collect();
     let public_headers = Arc::new(PublicHeaders::new(&connect, &[satchel], &media));
 
     let http_context = app_state.http_context.clone();

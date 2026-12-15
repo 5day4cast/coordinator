@@ -191,6 +191,45 @@ test("the tuner searches every city, and the room swaps monitors and goes theate
   await expect(page.locator("#watchRoom [data-theater]").filter({ visible: true })).toHaveCount(0);
 });
 
+test("Street Level offers the tuned city's camera and lists every city that has one", async ({
+  page,
+}) => {
+  await page.goto("/");
+  await page.locator("#watchPartyNavClick").click();
+  const first = page.locator("#watchRoom .monitor").first();
+  await expect(first).toBeVisible({ timeout: 10000 });
+
+  // The Showing list names the camera of the city the tuner shows, else how many cities have one.
+  await first.locator(".tune").click();
+  const live = first.locator("select[name=channel] option[value=cam]");
+  await first.locator("select[name=city]").selectOption("Kansas City, MO");
+  await expect(live).toHaveText(/^Street Level · \d+ cities$/);
+  await first.locator("select[name=city]").selectOption("Seattle, WA");
+  await expect(live).toHaveText("Street Level: Seattle, WA");
+
+  // Picking it swaps the city search for a list of the cities with cameras, at this one's.
+  await first.locator("select[name=channel]").selectOption("cam");
+  await expect(first.locator(".tuner-city")).toBeHidden();
+  await expect(first.locator(".tuner-cam")).toBeVisible();
+  await expect(first.locator("select[name=cam]")).toHaveValue("Seattle, WA");
+  await first.getByRole("button", { name: "Tune in" }).click();
+
+  await expect(first.locator(".plate-city")).toHaveText("Seattle, WA");
+  await expect(first.locator(".plate-channel")).toHaveText("Street Level");
+  await expect(first.locator("iframe")).toHaveAttribute("src", "about:blank");
+  await expect(first.locator(".cam")).toBeVisible();
+  await expect(first.locator(".cam .loop-title")).toHaveText("3rd Ave & Columbia St");
+  await expect(first.locator(".cam .loop-about")).toHaveText("Live · Seattle DOT");
+
+  // Tuning back to WeatherStar stops the camera.
+  await first.locator(".tune").click();
+  await first.locator("select[name=channel]").selectOption("current");
+  await first.getByRole("button", { name: "Tune in" }).click();
+  await expect(first.locator(".cam")).toBeHidden();
+  await expect(first.locator(".cam video")).not.toHaveAttribute("src", /./);
+  await expect(first.locator("iframe")).toHaveAttribute("src", /^\/weatherstar\//);
+});
+
 test("the Watch party tab appears only when a chat relay is configured", async ({ page }) => {
   await page.goto("/");
   const configured = await page.evaluate(() => Boolean(document.body.dataset.chatRelay));

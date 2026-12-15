@@ -2,10 +2,13 @@ use maud::{html, Markup};
 use serde::Serialize;
 
 use crate::{
-    assets::AVATARS,
+    assets::{AVATARS, HLS_JS},
     components::{avatar_image, spoken},
 };
 use coordinator_core::watch_videos::WatchLoopItem;
+
+mod cams;
+pub use cams::{CityCam, CITY_CAMS};
 
 /// A city a monitor can be tuned to, where WeatherStar reads its weather.
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -124,8 +127,9 @@ pub fn watch_page(
             // chat.
             // Each satellite channel is offered when it has loops to play: `data-loops` holds
             // auto-updating NOAA GOES views ("Orbit Today") and `data-highlights` holds
-            // operator-curated clips ("Satellite Classics").
-            div id="watchRoom"
+            // operator-curated clips ("Satellite Classics"). `data-hls` is hls.js, which the City
+            // cam channel imports to play its cameras' streams.
+            div id="watchRoom" data-hls=(HLS_JS.url)
                 data-loops=[(!loops.is_empty()).then(|| serde_json::to_string(loops).unwrap_or_default())]
                 data-highlights=[(!highlights.is_empty()).then(|| serde_json::to_string(highlights).unwrap_or_default())] {
                 div class="room-bar" {
@@ -333,6 +337,14 @@ fn monitor(channel: usize, cities: &[TuningGroup], entries: &[TrackedEntry]) -> 
                         small class="loop-about" {}
                     }
                 }
+                // The Street Level channel plays a live camera here, captioned with where it looks.
+                div class="cam" hidden {
+                    video muted playsinline {}
+                    p class="loop-caption" {
+                        span class="loop-title" {}
+                        small class="loop-about" {}
+                    }
+                }
                 // WeatherStar runs as a kiosk, so taps and clicks land here: a tap shows the
                 // theater and fullscreen buttons, a double tap goes fullscreen.
                 div class="screen-tap" aria-hidden="true" {}
@@ -404,6 +416,18 @@ fn monitor(channel: usize, cities: &[TuningGroup], entries: &[TrackedEntry]) -> 
                                     }
                                 }
                             }
+                        }
+                    }
+                }
+                // The Street Level channel follows a camera instead of a city, from a list of only
+                // the cities that have one.
+                label class="tuner-cam" hidden {
+                    "City"
+                    select name="cam" {
+                        @for cam in CITY_CAMS {
+                            option value=(cam.city) data-city=(cam.city) data-lat=(cam.lat)
+                                   data-lon=(cam.lon) data-url=(cam.url) data-place=(cam.place)
+                                   data-source=(cam.source) { (cam.city) }
                         }
                     }
                 }
@@ -563,6 +587,26 @@ mod tests {
     }
 
     #[test]
+    fn each_tuner_offers_every_city_camera_by_its_city() {
+        let html = watch_page("lobby", Viewer::SignedOut, &[], &NONE, &[], &[], &[]).into_string();
+        assert!(html.contains(&format!(r#"data-hls="{}""#, HLS_JS.url)));
+        for cam in CITY_CAMS {
+            assert!(cam.url.starts_with("https://"), "{}", cam.city);
+            assert_eq!(
+                html.matches(&format!(r#"data-url="{}""#, cam.url)).count(),
+                4,
+                "{}",
+                cam.city
+            );
+        }
+        // The tuner picks a camera by its city, so no city has two.
+        let mut cities: Vec<_> = CITY_CAMS.iter().map(|cam| cam.city).collect();
+        cities.sort();
+        cities.dedup();
+        assert_eq!(cities.len(), CITY_CAMS.len());
+    }
+
+    #[test]
     fn the_room_reaches_the_script_and_nothing_is_an_inline_handler() {
         let html = watch_page(
             "competition:0193f3a0",
@@ -633,7 +677,7 @@ mod tests {
         // With no contest running, the cities across the country are all there is.
         let html = watch_page("lobby", Viewer::Named, &[], &NONE, &[], &[], &[]).into_string();
         assert_eq!(html.matches("<optgroup").count(), 4);
-        assert_eq!(html.matches(r#"value="Seattle, WA""#).count(), 4);
+        assert_eq!(html.matches(r#"value="Seattle, WA" data-lat"#).count(), 4);
         assert!(!html.contains("tuner-contest"));
     }
 

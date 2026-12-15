@@ -80,9 +80,11 @@ fn origin(url: &str) -> Option<String> {
 ///   and `pow-worker`, which admits only the sign-up proof-of-work worker's
 ///   (components/modals/signup_pow.js); workers fall under `script-src`;
 /// - styles and fonts: this site's only (Bulma and the fonts are vendored); no inline styles;
-/// - connections: this site, the API, oracle, configured Keymeld gateway and chat relay;
+/// - connections: this site, the API, oracle, configured Keymeld gateway, chat relay and the
+///   Watch party's live cameras, whose streams hls.js fetches;
 /// - forms: this site, and the sites in `forms`;
-/// - audio and video: this site, and the sites in `media`.
+/// - audio and video: this site, the sites in `media`, and `blob:`, from which hls.js plays a
+///   live camera to a `<video>`.
 pub fn content_security_policy(connect: &[&str], forms: &[&str], media: &[&str]) -> String {
     let sources = |urls: &[&str]| {
         let mut sources = vec!["'self'".to_owned()];
@@ -99,9 +101,9 @@ pub fn content_security_policy(connect: &[&str], forms: &[&str], media: &[&str])
         "style-src 'self'".to_owned(),
         "font-src 'self'".to_owned(),
         "img-src 'self' data:".to_owned(),
-        // The satellite loop behind the page, from this site (api/satellite.rs), and the lobby's
-        // songs.
-        format!("media-src {}", sources(media)),
+        // The satellite loop behind the page, from this site (api/satellite.rs), the lobby's
+        // songs, and the Watch party's live cameras.
+        format!("media-src {} blob:", sources(media)),
         // The lobby frames WeatherStar, from this site.
         "frame-src 'self'".to_owned(),
         format!("connect-src {}", sources(connect)),
@@ -217,7 +219,7 @@ mod tests {
         assert!(policy.contains("style-src 'self';"));
         assert!(policy.contains("font-src 'self';"));
         assert!(policy.contains("frame-src 'self';"));
-        assert!(policy.contains("media-src 'self';"));
+        assert!(policy.contains("media-src 'self' blob:;"));
         assert!(!WEATHERSTAR_POLICY.contains("unsafe"));
         assert!(WEATHERSTAR_POLICY.contains("frame-ancestors 'self'"));
         for directive in [
@@ -239,7 +241,7 @@ mod tests {
             "https://songs.example/5day/B%20C.mp3",
         ];
         let policy = content_security_policy(&["https://5day4cast.com"], &[], &songs);
-        assert!(policy.contains("media-src 'self' https://songs.example;"));
+        assert!(policy.contains("media-src 'self' https://songs.example blob:;"));
         assert_eq!(policy.matches("songs.example").count(), 1);
     }
 
