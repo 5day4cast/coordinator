@@ -3,10 +3,12 @@
 //! Synth's players enter through the API, which takes their picks without looking at a
 //! forecast, so its runs passed while the public form showed "no forecast yet" on every line and
 //! let nobody pick. This asks for what the form asks for, the forecasts fragment the coordinator
-//! renders at `/competitions/{id}/entry-forecasts`, and reads it as the page shows it. The
-//! coordinator leaves a line without a forecast unless the oracle has one for every day of the
-//! competition's window, and a line without one has no pick anyone can make.
-//! Streak skips forecasts, so check the actual signup button on the entry page.
+//! renders at `/competitions/{id}/entry-forecasts`, and reads it as the page shows it. For daily
+//! competitions the coordinator leaves a line without a forecast unless the oracle has one for
+//! every day of the window, disabling its picks. For Streak / Survivor Pool competitions the
+//! coordinator renders the open round's city cards (`data-streak-round`), whose picks stay
+//! enabled whenever frozen round lines exist even before NOAA's forecast horizon reaches the
+//! round day; those also check the Join button on `/competitions/{id}/entry-form`.
 
 use std::time::Duration;
 
@@ -34,6 +36,14 @@ pub enum EntryForm {
         lines: usize,
         missing: Vec<String>,
     },
+    /// A Streak / Survivor Pool round's city cards: each row is pickable as long as its frozen
+    /// round line is present (radio inputs not `disabled`), even while NOAA's forecast for a
+    /// future round day has not been issued yet.
+    StreakPicks {
+        stations: Vec<String>,
+        lines: usize,
+        disabled: Vec<String>,
+    },
     /// The coordinator is still fetching the forecasts.
     Loading,
     /// The page says there are no forecasts to show, in these words.
@@ -43,7 +53,8 @@ pub enum EntryForm {
     /// The page says the competition is full: every seat is paid for or held for an unpaid
     /// invoice. Nobody can enter it, as nobody should.
     Full,
-    /// A Streak competition takes no upfront picks at entry; picks are submitted round-by-round.
+    /// A Streak competition fragment without inline city cards (`data-streak-entry="true"`), or
+    /// a verified Streak signup page.
     Streak,
 }
 
@@ -59,9 +70,9 @@ pub struct FormCheck {
 }
 
 impl EntryForm {
-    /// Read the fragment as the coordinator renders it: a `pick-row` for each line, whose
-    /// forecast is marked `is-missing` and whose picks are `disabled` when the coordinator has
-    /// no forecast for it.
+    /// Read the fragment as the coordinator renders it: a `pick-row` for each line. Daily forms
+    /// mark lines without a forecast `is-missing` and `disabled`; Streak round cards
+    /// (`data-streak-round`) only disable a row when its frozen round line is missing.
     pub fn read(html: &str) -> Self {
         let mut parts = html.split("class=\"pick-row\"");
         let before = parts.next().unwrap_or_default();
@@ -73,6 +84,8 @@ impl EntryForm {
                 EntryForm::Full
             } else if before.contains("Entries have closed") {
                 EntryForm::Closed
+            } else if before.contains("No round is open for picks") {
+                EntryForm::Unavailable("the Streak form has no round open for picks".into())
             } else if before.contains("Still loading") {
                 EntryForm::Loading
             } else if before.contains("unavailable right now") {
@@ -83,19 +96,36 @@ impl EntryForm {
                 EntryForm::Unavailable("the form shows no picks".into())
             };
         }
-        let missing = lines
-            .iter()
-            .enumerate()
-            .filter(|(_, line)| line.contains("is-missing") || line.contains(" disabled"))
-            .map(|(index, line)| {
-                attribute(line, "name").map_or_else(|| format!("line {}", index + 1), str::to_owned)
-            })
-            .collect();
+        let streak = before.contains("data-streak-round=\"");
+        let line_name = |(index, line): (usize, &&str)| {
+            attribute(line, "data-pick-key")
+                .or_else(|| attribute(line, "name"))
+                .map_or_else(|| format!("line {}", index + 1), str::to_owned)
+        };
         let stations = html
             .split("<fieldset")
             .skip(1)
             .filter_map(|station| attribute(station, "data-station"))
             .map(str::to_owned)
+            .collect();
+        if streak {
+            let disabled = lines
+                .iter()
+                .enumerate()
+                .filter(|(_, line)| line.contains(" disabled"))
+                .map(line_name)
+                .collect();
+            return EntryForm::StreakPicks {
+                stations,
+                lines: lines.len(),
+                disabled,
+            };
+        }
+        let missing = lines
+            .iter()
+            .enumerate()
+            .filter(|(_, line)| line.contains("is-missing") || line.contains(" disabled"))
+            .map(line_name)
             .collect();
         EntryForm::Picks {
             stations,
@@ -105,7 +135,7 @@ impl EntryForm {
     }
 
     /// Whether a visitor can enter a competition on `stations` through this form: it shows
-    /// each station, and a forecast on every line.
+    /// each station, and a forecast on every line (or an enabled round line for Streak).
     pub fn check(&self, stations: &[String]) -> FormCheck {
         match self {
             EntryForm::Picks {
@@ -136,6 +166,37 @@ impl EntryForm {
                 FormCheck {
                     lines: *lines,
                     missing: missing.len(),
+                    blocked,
+                }
+            }
+            EntryForm::StreakPicks {
+                stations: shown,
+                lines,
+                disabled,
+            } => {
+                let absent: Vec<&str> = stations
+                    .iter()
+                    .filter(|station| !shown.contains(station))
+                    .map(String::as_str)
+                    .collect();
+                let blocked = if !disabled.is_empty() {
+                    Some(format!(
+                        "{} of {lines} Streak lines on the entry form have no round line, so \
+                         their picks are disabled: {}",
+                        disabled.len(),
+                        disabled.join(", ")
+                    ))
+                } else if !absent.is_empty() {
+                    Some(format!(
+                        "the entry form shows no picks for {}",
+                        absent.join(", ")
+                    ))
+                } else {
+                    None
+                };
+                FormCheck {
+                    lines: *lines,
+                    missing: disabled.len(),
                     blocked,
                 }
             }
@@ -246,14 +307,20 @@ impl CoordinatorClient {
         let mut asked = 0;
         loop {
             let form = EntryForm::read(&self.entry_forecasts(competition_id, asked).await?);
-            if form == EntryForm::Streak {
-                return self.streak_signup(competition_id).await;
+            match form {
+                EntryForm::Streak => return self.streak_signup(competition_id).await,
+                EntryForm::StreakPicks { .. } => {
+                    return match self.streak_signup(competition_id).await? {
+                        EntryForm::Streak => Ok(form),
+                        blocked => Ok(blocked),
+                    };
+                }
+                EntryForm::Loading if asked < MAX_ASKS => {
+                    asked += 1;
+                    tokio::time::sleep(ASK_AGAIN).await;
+                }
+                other => return Ok(other),
             }
-            if form != EntryForm::Loading || asked >= MAX_ASKS {
-                return Ok(form);
-            }
-            asked += 1;
-            tokio::time::sleep(ASK_AGAIN).await;
         }
     }
 
@@ -401,6 +468,175 @@ mod tests {
             None
         );
         assert!(matches!(EntryForm::read(""), EntryForm::Unavailable(_)));
+        let no_round =
+            "<div id=\"entryForecasts\"><p class=\"notice\">No round is open for picks.</p></div>";
+        assert!(EntryForm::read(no_round)
+            .check(&[])
+            .blocked
+            .unwrap()
+            .contains("no round open for picks"));
+    }
+
+    /// A Streak round row as `streak_row` renders it: enabled whenever its frozen round line
+    /// exists, even before NOAA's forecast horizon covers the round day.
+    fn streak_line(station: &str, metric: &str, forecast: Option<&str>, has_rule: bool) -> String {
+        let key = format!("{station}_{metric}");
+        let value = match forecast {
+            Some(value) => format!("<strong class=\"pick-forecast\">{value}</strong>"),
+            None => "<span class=\"pick-forecast is-missing\">no forecast yet</span>".into(),
+        };
+        let disabled = if has_rule { "" } else { " disabled" };
+        let options: String = [("not_over", "Cooler"), ("not_under", "Warmer")]
+            .iter()
+            .map(|(side, label)| {
+                format!(
+                    "<label class=\"pick-option\"><input type=\"radio\" name=\"streak-pick\" \
+                     value=\"{side}\" data-target=\"{station}\" data-metric=\"{metric}\"{disabled}>\
+                     <span>{label}</span></label>"
+                )
+            })
+            .collect();
+        format!(
+            "<div class=\"pick-row\" data-pick-key=\"{key}\"><div class=\"pick-metric\">{metric} \
+             {value}</div><div class=\"pick-line is-streak\"><div class=\"pick-options\" \
+             role=\"group\">{options}</div></div></div>"
+        )
+    }
+
+    struct StreakStation<'a> {
+        id: &'a str,
+        high: (Option<&'a str>, bool),
+        wind: (Option<&'a str>, bool),
+    }
+
+    fn streak_form(stations: &[StreakStation<'_>]) -> String {
+        let stations: String = stations
+            .iter()
+            .map(|station| {
+                format!(
+                    "<fieldset class=\"station-picks\" id=\"station-{id}\" \
+                     data-station=\"{id}\"><legend>{id}</legend>{}{}</fieldset>",
+                    streak_line(station.id, "temp_high", station.high.0, station.high.1),
+                    streak_line(station.id, "wind_speed", station.wind.0, station.wind.1),
+                    id = station.id,
+                )
+            })
+            .collect();
+        format!(
+            "<div id=\"entryForecasts\" data-streak-round=\"1\">\
+             <div class=\"streak-day\"><p><b>Round 1 plays</b></p></div>{stations}</div>"
+        )
+    }
+
+    #[test]
+    fn streak_round_with_missing_forecasts_but_enabled_lines_is_enterable() {
+        let html = streak_form(&[
+            StreakStation {
+                id: "KBML",
+                high: (None, true),
+                wind: (None, true),
+            },
+            StreakStation {
+                id: "KPQI",
+                high: (None, true),
+                wind: (Some("9 kt"), true),
+            },
+        ]);
+        let read = EntryForm::read(&html);
+        assert_eq!(
+            read,
+            EntryForm::StreakPicks {
+                stations: stations(&["KBML", "KPQI"]),
+                lines: 4,
+                disabled: Vec::new(),
+            }
+        );
+        let check = read.check(&stations(&["KBML", "KPQI"]));
+        assert_eq!((check.lines, check.missing, check.blocked), (4, 0, None));
+    }
+
+    #[test]
+    fn streak_round_with_disabled_line_blocks_and_names_pick_key() {
+        let html = streak_form(&[
+            StreakStation {
+                id: "KBML",
+                high: (None, true),
+                wind: (None, true),
+            },
+            StreakStation {
+                id: "KPQI",
+                high: (None, true),
+                wind: (None, false),
+            },
+        ]);
+        let check = EntryForm::read(&html).check(&stations(&["KBML", "KPQI"]));
+        assert_eq!((check.lines, check.missing), (4, 1));
+        let why = check.blocked.unwrap();
+        assert!(why.contains("1 of 4 Streak lines"), "{why}");
+        assert!(why.contains("KPQI_wind_speed"), "{why}");
+        assert!(!why.contains("streak-pick"), "{why}");
+    }
+
+    #[test]
+    fn streak_round_missing_a_station_blocks_entry() {
+        let html = streak_form(&[StreakStation {
+            id: "KBML",
+            high: (None, true),
+            wind: (None, true),
+        }]);
+        let check = EntryForm::read(&html).check(&stations(&["KBML", "KPQI"]));
+        assert_eq!(check.missing, 0);
+        assert_eq!(
+            check.blocked.as_deref(),
+            Some("the entry form shows no picks for KPQI")
+        );
+    }
+
+    #[tokio::test]
+    async fn streak_round_cards_still_check_the_join_button() {
+        let fragment = streak_form(&[StreakStation {
+            id: "KBML",
+            high: (None, true),
+            wind: (None, true),
+        }]);
+        let ready_page = r#"<form data-scoring-rules="streak"></form><button type="button" id="submitEntry" aria-disabled="false">Join Survivor Pool · 5,300 sats</button>"#;
+        let blocked_page = ready_page.replace("false", "true");
+
+        for (page, expect_enterable) in [(ready_page, true), (blocked_page.as_str(), false)] {
+            let fragment = fragment.clone();
+            let page = page.to_owned();
+            let router = Router::new()
+                .route(
+                    "/competitions/{id}/entry-forecasts",
+                    get(move || {
+                        let fragment = fragment.clone();
+                        async move { fragment }
+                    }),
+                )
+                .route(
+                    "/competitions/{id}/entry-form",
+                    get(move || {
+                        let page = page.clone();
+                        async move { page }
+                    }),
+                );
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let url = format!("http://{}", listener.local_addr().unwrap());
+            let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+            let client = CoordinatorClient::new(&url, None);
+            let check = client
+                .entry_form(&Uuid::now_v7())
+                .await
+                .unwrap()
+                .check(&stations(&["KBML"]));
+            if expect_enterable {
+                assert_eq!((check.lines, check.missing, check.blocked), (2, 0, None));
+            } else {
+                assert!(check.blocked.is_some());
+            }
+            server.abort();
+            let _ = server.await;
+        }
     }
 
     #[tokio::test]
