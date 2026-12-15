@@ -34,33 +34,6 @@
   line-height: 1.1;
 }
 
-/* The regional forecast, at most WeatherStar's own widescreen size so its type stays sharp. */
-.weatherstar {
-  display: block;
-  width: 100%;
-  max-width: 854px;
-  aspect-ratio: 854 / 480;
-  margin: 0 auto 1.5rem;
-  border: 1px solid var(--wx-edge);
-  border-radius: 14px;
-  background: var(--wx-b);
-}
-
-.weatherstar-controls {
-  display: flex;
-  justify-content: flex-end;
-  max-width: 854px;
-  margin: -1rem auto 1.5rem;
-}
-
-/* Desktop only. */
-@media (max-width: 768px) {
-  .weatherstar,
-  .weatherstar-controls {
-    display: none;
-  }
-}
-
 .intro {
   display: grid;
   gap: 1rem;
@@ -204,6 +177,39 @@
   font-size: 1.5rem;
   letter-spacing: 0.01em;
   transform: skewX(-10deg);
+}
+
+/* A daily contest and a weekly pool, one above the other, each laid out as a lone one. */
+.featured-pair {
+  display: grid;
+  gap: 1rem;
+}
+
+/* Side by side on a wide screen, the same size: each puts its map over its details, and its
+   button at the bottom so the two line up. */
+@media screen and (min-width: 1001px) {
+  .featured-pair {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .featured-pair .featured-body {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: auto 1fr;
+    height: 100%;
+  }
+
+  .featured-pair .featured-map {
+    order: -1;
+  }
+
+  .featured-pair .featured-main {
+    display: flex;
+    flex-direction: column;
+  }
+
+  .featured-pair .featured-main > .button {
+    margin-top: auto;
+  }
 }
 
 @media screen and (max-width: 900px) {

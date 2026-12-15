@@ -72,7 +72,7 @@ use crate::{
         layouts::base::{base, PageConfig},
         pages::{
             competitions::{
-                featured_id, listed, lobby_page, shown_ids, CompetitionView, ListOptions, Lobby,
+                featured_ids, listed, lobby_page, shown_ids, CompetitionView, ListOptions, Lobby,
                 Queue, Tab,
             },
             entries::{
@@ -452,7 +452,7 @@ pub async fn competitions_fragment(
     let (mut competitions, named) = tokio::join!(competition_views(&state, now), named);
     options.stations = named;
     let shown = shown_ids(&competitions, &options);
-    let featured = featured_id(&competitions, &options);
+    let featured = featured_ids(&competitions, &options);
     let (_, lobby) = tokio::join!(
         complete(&state, &mut competitions, &shown),
         lobby(&state, featured),
@@ -472,22 +472,23 @@ pub async fn competitions_fragment(
     )
 }
 
-/// The lobby's cities, from the oracle's stations, and the featured competition's forecasts
+/// The lobby's cities, from the oracle's stations, and each featured competition's forecasts
 /// for its map, when the caches have them in time.
-async fn lobby(state: &AppState, featured: Option<String>) -> Lobby {
-    let featured = async {
-        let id = Uuid::parse_str(&featured?).ok()?;
-        let competition = find_competition(state, id).await.ok().flatten()?;
+async fn lobby(state: &AppState, featured: Vec<String>) -> Lobby {
+    let weather = futures::future::join_all(featured.into_iter().map(|id| async move {
+        let competition = find_competition(state, Uuid::parse_str(&id).ok()?)
+            .await
+            .ok()
+            .flatten()?;
         match forecasts(state, &competition, FIRST_READ_WAIT).await {
-            Forecasts::Ready { stations, pins } => Some((stations, pins)),
+            Forecasts::Ready { stations, pins } => Some((id, (stations, pins))),
             Forecasts::Pending(_) => None,
         }
-    };
-    let (cities, weather) = tokio::join!(cities(state), featured);
+    }));
+    let (cities, weather) = tokio::join!(cities(state), weather);
     Lobby {
         cities,
-        weather,
-        music: !songs(state).is_empty(),
+        weather: weather.into_iter().flatten().collect(),
     }
 }
 

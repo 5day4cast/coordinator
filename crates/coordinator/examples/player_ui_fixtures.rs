@@ -64,6 +64,8 @@ fn main() -> Result<(), Box<dyn Error>> {
     live.paid_places = 2;
     live.name = Some("Lake Effect Cup".into());
     let finished = competition("done", Phase::Scored, now - Duration::days(2), 6);
+    let mut weekly = competition("weekly", Phase::Upcoming, now + Duration::hours(30), 12);
+    weekly.scoring_rules = ScoringRules::Streak;
 
     let stations = vec![
         station("KORD", "Chicago/O'Hare International, IL", 77.0, 55.0, 7.0),
@@ -97,8 +99,9 @@ fn main() -> Result<(), Box<dyn Error>> {
         cities: [("KORD", "Chicago, IL"), ("KJFK", "New York, NY")]
             .map(|(id, city)| (id.to_owned(), city.to_owned()))
             .into(),
-        weather: Some((stations.clone(), pins.clone())),
-        music: true,
+        weather: ["open", "weekly"]
+            .map(|id| (id.to_owned(), (stations.clone(), pins.clone())))
+            .into(),
     };
     let pins_for_board = pins.clone();
     let forecasts = Forecasts::Ready { stations, pins };
@@ -388,7 +391,13 @@ fn main() -> Result<(), Box<dyn Error>> {
     };
     let entries = entries_page(&entry_rows, &totals, 31, None, explorers, &[], &[]);
 
-    let lobby_competitions = [open.clone(), queued.clone(), live.clone(), finished.clone()];
+    let lobby_competitions = [
+        open.clone(),
+        queued.clone(),
+        weekly,
+        live.clone(),
+        finished.clone(),
+    ];
     let open_tab = ListOptions {
         tab: Tab::Open,
         ..Default::default()
