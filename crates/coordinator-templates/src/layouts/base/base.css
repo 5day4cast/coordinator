@@ -218,7 +218,9 @@ tr.is-own td {
   padding: 0.55rem 1.5rem calc(0.55rem + 4px);
 }
 
+/* Never squeezed under the wordmark: the player's name shortens instead. */
 .site-brand {
+  flex-shrink: 0;
   line-height: 1;
 }
 
@@ -235,6 +237,15 @@ tr.is-own td {
 .wordmark b {
   color: var(--gold);
   font-weight: 700;
+}
+
+/* Sized in em so it shrinks with the wordmark on phones. Its digits stand as tall as the
+   wordmark's and share its baseline (the image reaches 4.7% of its height below it). */
+.wordmark-mark {
+  width: auto;
+  height: 0.92em;
+  margin-right: 0.3em;
+  vertical-align: -0.044em;
 }
 
 /* Slanted words like the lobby's tabs; the current page is the cream slab with the stripes. */

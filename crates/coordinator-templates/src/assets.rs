@@ -1,9 +1,9 @@
 //! Browser assets bundled by `coordinator-ui-assets` and embedded in the binary.
 
 pub use coordinator_ui_assets::{
-    avatar, find, Asset, Avatar, ADMIN_THEME_JS, ALL, APP_JS, AVATARS, BULMA_CSS, HTMX_JS,
-    LOGIN_WORKER_JS, POW_WORKER_JS, RECOVER_CSS, RECOVER_JS, STYLES_CSS, USA_MAP_SVG,
-    WEATHER_MAP_JS,
+    avatar, find, Asset, Avatar, ADMIN_THEME_JS, ALL, APPLE_TOUCH_ICON_PNG, APP_JS, AVATARS,
+    BULMA_CSS, FAVICON_ICO, FAVICON_SVG, HTMX_JS, LOGIN_WORKER_JS, LOGO_SVG, POW_WORKER_JS,
+    RECOVER_CSS, RECOVER_JS, STYLES_CSS, USA_MAP_SVG, WEATHER_MAP_JS,
 };
 
 #[cfg(test)]
