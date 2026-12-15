@@ -21,8 +21,8 @@ async fn registration_migration_preserves_legacy_entries_and_new_context_roundtr
     let directory = tempfile::tempdir().unwrap();
     let legacy_migrations = directory.path().join("legacy-migrations");
     std::fs::create_dir(&legacy_migrations).unwrap();
-    let migration_source =
-        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("migrations/competitions");
+    let migration_source = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../coordinator-infra/migrations/competitions");
     for file in std::fs::read_dir(migration_source).unwrap() {
         let file = file.unwrap();
         if file.file_name().to_str().unwrap() >= "20260916000000" {

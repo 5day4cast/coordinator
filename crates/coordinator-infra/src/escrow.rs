@@ -12,7 +12,7 @@
 //! The escrow transaction is built and broadcast only once the ticket's HODL
 //! invoice is accepted, never handed out beforehand.
 
-use crate::infra::bitcoin::{fee_rate_from_estimate, Bitcoin};
+use crate::bitcoin::{fee_rate_from_estimate, Bitcoin};
 use anyhow::anyhow;
 use bitcoin::{
     absolute::LockTime,

@@ -96,6 +96,7 @@ jobs:
               - 'crates/coordinator/**'
               - 'crates/coordinator-cli/**'
               - 'crates/coordinator-config/**'
+              - 'crates/coordinator-infra/**'
               - 'crates/coordinator-metrics/**'
               - 'crates/coordinator-templates/**'
               - 'crates/coordinator-ui-assets/**'

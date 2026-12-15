@@ -25,7 +25,7 @@ use uuid::Uuid;
 
 use coordinator_core::{competition::CreateEvent, nip98::create_auth_event};
 
-use crate::infra::secrets::get_key;
+use crate::secrets::get_key;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Event {
@@ -692,19 +692,6 @@ impl OracleClient {
             .await?;
 
         response.json::<T>().await.map_err(Into::into)
-    }
-
-    pub async fn send_authenticated_request_ignore_body(
-        &self,
-        method: Method,
-        url: Url,
-        body: Option<Vec<u8>>,
-        not_found_message: String,
-    ) -> Result<(), Error> {
-        self.send_authenticated_request_internal(method, url, body, not_found_message, None)
-            .await?;
-
-        Ok(())
     }
 }
 

@@ -1,4 +1,4 @@
-use crate::infra::db::DBConnection;
+use crate::db::DBConnection;
 use async_trait::async_trait;
 use coordinator_config::KeymeldSettings;
 use coordinator_core::RegistrationAssignment;

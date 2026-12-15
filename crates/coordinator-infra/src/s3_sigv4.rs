@@ -70,17 +70,6 @@ impl S3Client {
         Ok(Self { config, http })
     }
 
-    /// Full object key with the configured prefix applied.
-    pub fn prefixed_key(&self, key: &str) -> String {
-        let prefix = self.config.prefix.trim_matches('/');
-        let key = key.trim_start_matches('/');
-        if prefix.is_empty() {
-            key.to_owned()
-        } else {
-            format!("{prefix}/{key}")
-        }
-    }
-
     /// Validate `key` and apply the configured prefix, rejecting empty keys, leading/trailing
     /// slashes, empty segments, dot-segment traversals (`.`/`..`), backslashes, and control chars.
     fn checked_prefixed_key(&self, key: &str) -> anyhow::Result<String> {

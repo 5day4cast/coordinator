@@ -359,6 +359,17 @@ pub struct LnClient {
 }
 
 impl LnClient {
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn new_for_test(base_url: Url) -> Self {
+        Self {
+            base_url,
+            client: reqwest_middleware::ClientBuilder::new(reqwest::Client::new()).build(),
+            payment_client: reqwest::Client::new(),
+            macaroon: SecretString::from("test-macaroon"),
+            sync: std::sync::Arc::default(),
+        }
+    }
+
     async fn operator_read<T: serde::de::DeserializeOwned>(&self, path: &str) -> anyhow::Result<T> {
         Ok(self
             .payment_client
@@ -631,33 +642,11 @@ pub struct InvoiceAddResponse {
 }
 
 #[derive(Debug, Serialize, Deserialize)]
-pub struct PaymentResponse {
-    pub payment_error: String,
-    pub payment_preimage: String,
-    pub payment_route: Route,
-    pub payment_hash: String,
-}
-
-#[derive(Debug, Serialize, Deserialize)]
-pub struct Route {
-    pub total_time_lock: u32,
-    pub total_fees: String,
-    pub total_amt: String,
-}
-
-#[derive(Debug, Serialize, Deserialize)]
 pub struct HoldInvoiceRequest {
     pub hash: String,         // Base64 encoded payment hash
     pub value: String,        // Amount in satoshis
     pub expiry: String,       // Expiry time in seconds
     pub memo: Option<String>, // Holds refund transaction and competition id, encrypted to the invoice preimage
-}
-
-#[derive(Debug, Serialize, Deserialize)]
-pub struct InvoiceRequest {
-    pub value: String,  // Amount in satoshis
-    pub expiry: String, // Expiry time in seconds
-    pub memo: String,   // Memo field (description)
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -1238,18 +1227,19 @@ pub fn extract_payment_hash_from_invoice(payment_request: &str) -> Result<String
 }
 
 /// The node an invoice pays: the key it names, or else the one that signed it.
-pub(crate) fn invoice_payee_node_id(invoice: &Bolt11Invoice) -> String {
+pub fn invoice_payee_node_id(invoice: &Bolt11Invoice) -> String {
     invoice.get_payee_pub_key().to_string()
 }
 
-pub(crate) fn invoice_is_expired(invoice: &Bolt11Invoice) -> bool {
+pub fn invoice_is_expired(invoice: &Bolt11Invoice) -> bool {
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap_or_default();
     invoice.would_expire(now)
 }
 
-pub fn extract_amount_from_invoice(payment_request: &str) -> Result<Option<u64>, anyhow::Error> {
+#[cfg(test)]
+fn extract_amount_from_invoice(payment_request: &str) -> Result<Option<u64>, anyhow::Error> {
     let invoice = Bolt11Invoice::from_str(payment_request)
         .map_err(|e| anyhow::anyhow!("Failed to parse BOLT11 invoice: {}", e))?;
 

@@ -155,12 +155,10 @@ impl AdminMonitoring {
     pub async fn read_capabilities_with<F, Fut>(
         self: &Arc<Self>,
         fetch: F,
-    ) -> Cached<crate::infra::keymeld::PayoutCapabilities>
+    ) -> Cached<crate::keymeld::PayoutCapabilities>
     where
         F: FnOnce() -> Fut + Send + 'static,
-        Fut: Future<Output = anyhow::Result<crate::infra::keymeld::PayoutCapabilities>>
-            + Send
-            + 'static,
+        Fut: Future<Output = anyhow::Result<crate::keymeld::PayoutCapabilities>> + Send + 'static,
     {
         self.read_capabilities_within(fetch, CAPABILITIES_TTL, PAGE_WAIT)
             .await
@@ -171,12 +169,10 @@ impl AdminMonitoring {
         fetch: F,
         ttl: Duration,
         wait: Duration,
-    ) -> Cached<crate::infra::keymeld::PayoutCapabilities>
+    ) -> Cached<crate::keymeld::PayoutCapabilities>
     where
         F: FnOnce() -> Fut + Send + 'static,
-        Fut: Future<Output = anyhow::Result<crate::infra::keymeld::PayoutCapabilities>>
-            + Send
-            + 'static,
+        Fut: Future<Output = anyhow::Result<crate::keymeld::PayoutCapabilities>> + Send + 'static,
     {
         self.capabilities
             .get((), ttl, wait, move || async move {

@@ -558,6 +558,80 @@ class LocalGateScopingTest(unittest.TestCase):
         self.assertIn("proptest: skipping (no matching changed files)", stdout)
         self.assertIn("ui-unit: skipping (no matching changed files)", stdout)
 
+    def test_infra_crate_scopes_with_fuzz_and_proptest_and_skips_ui_unit(self):
+        stdout, _, cmds = self.run_gate(
+            env_overrides={
+                "ORDER_UP_TIER": "scoped",
+                "ORDER_UP_PACKAGES": "coordinator coordinator-infra",
+                "ORDER_UP_CARGO_P_ARGS": "-p coordinator -p coordinator-infra",
+                "ORDER_UP_CHANGED_FILES": "crates/coordinator-infra/src/db.rs",
+            }
+        )
+        self.assertEqual(
+            cmds,
+            [
+                ["cargo", "fmt", "--all", "--check"],
+                [
+                    "nix",
+                    "develop",
+                    ".#fuzz",
+                    "--no-update-lock-file",
+                    "--command",
+                    "bash",
+                    "scripts/fuzz/fuzz.sh",
+                    "check",
+                ],
+                [
+                    "cargo",
+                    "clippy",
+                    "--locked",
+                    "-p",
+                    "coordinator",
+                    "-p",
+                    "coordinator-infra",
+                    "--all-targets",
+                    "--",
+                    "-D",
+                    "warnings",
+                    "-A",
+                    "clippy::double_must_use",
+                ],
+                [
+                    "env",
+                    "PROPTEST_CASES=256",
+                    "cargo",
+                    "test",
+                    "--locked",
+                    "-p",
+                    "coordinator",
+                    "--test",
+                    "properties",
+                ],
+                [
+                    "cargo",
+                    "nextest",
+                    "run",
+                    "--locked",
+                    "-p",
+                    "coordinator",
+                    "-p",
+                    "coordinator-infra",
+                    "--no-tests=fail",
+                ],
+                [
+                    "cargo",
+                    "test",
+                    "--locked",
+                    "-p",
+                    "coordinator",
+                    "-p",
+                    "coordinator-infra",
+                    "--doc",
+                ],
+            ],
+        )
+        self.assertIn("ui-unit: skipping (no matching changed files)", stdout)
+
     def test_custody_path_runs_full_coordinator_proptest_and_fuzz(self):
         _, _, cmds = self.run_gate(
             env_overrides={

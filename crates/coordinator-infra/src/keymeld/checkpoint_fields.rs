@@ -25,14 +25,14 @@ struct CachedEntry {
 
 /// Authenticated metadata only. This cache belongs to one durable writer.
 #[derive(Default)]
-pub(in crate::infra::keymeld) struct EntryCache(BTreeMap<(String, String), CachedEntry>);
+pub(in crate::keymeld) struct EntryCache(BTreeMap<(String, String), CachedEntry>);
 
 impl EntryCache {
     /// The stored encoding of each entry of a journal a load just decoded from `manifest`,
     /// under the identity that load gave the entry. A writer resumed from the load reuses an
     /// entry only while it keeps that identity, so only while nothing has changed it.
     /// A collection that the manifest stores as one part seeds none of its entries.
-    pub(in crate::infra::keymeld) fn loaded(
+    pub(in crate::keymeld) fn loaded(
         manifest: &Manifest,
         journal: &ConfidentialJournal,
         lengths: &PartLengths,

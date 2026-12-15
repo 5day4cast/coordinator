@@ -19,11 +19,11 @@ use keymeld_core::crypto::EncryptedData;
 use std::{collections::btree_map, io::Read};
 
 /// Nodes and nested values below a root, at most. A writer's trees stay far shallower.
-pub(in crate::infra::keymeld) const MAX_DEPTH: usize = 128;
+pub(in crate::keymeld) const MAX_DEPTH: usize = 128;
 
 /// A content address, written as hex in roots and nodes.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub(in crate::infra::keymeld) struct Digest(pub [u8; 32]);
+pub(in crate::keymeld) struct Digest(pub [u8; 32]);
 
 impl Serialize for Digest {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
@@ -42,7 +42,7 @@ impl<'de> Deserialize<'de> for Digest {
 
 /// A format-3 manifest: a [`Manifest`] whose subtrees and chunks may be kept in nodes.
 #[derive(Clone, Serialize, Deserialize)]
-pub(in crate::infra::keymeld) enum Tree {
+pub(in crate::keymeld) enum Tree {
     /// A part, as in a [`Manifest`].
     Part(Digest),
     Object(BTreeMap<String, Tree>),
@@ -97,7 +97,7 @@ impl Tree {
 
 /// How a writer splits a manifest. Readers accept any shape.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(in crate::infra::keymeld) struct Shape {
+pub(in crate::keymeld) struct Shape {
     /// A chunk holds 2^`fanout_bits` fields or elements on average, and four times that at most.
     pub fanout_bits: u32,
     /// A packed object or array whose text is longer than this is stored as a node.
@@ -177,7 +177,7 @@ fn json_len(tree: &Tree) -> Result<usize, KeymeldError> {
 }
 
 /// A manifest packed for one write.
-pub(in crate::infra::keymeld) struct Packed {
+pub(in crate::keymeld) struct Packed {
     /// The tree the row seals.
     pub root: Tree,
     /// Every node the root reaches.
@@ -189,7 +189,7 @@ pub(in crate::infra::keymeld) struct Packed {
 /// Pack `manifest` into a root and nodes. A node whose address `known` lists is stored already,
 /// so it is not sealed again. Packing is deterministic: an unchanged subtree gets the same
 /// nodes, and so the same addresses, at every write.
-pub(in crate::infra::keymeld) fn pack(
+pub(in crate::keymeld) fn pack(
     key: &SessionSecret,
     session: &SessionId,
     manifest: &Manifest,
@@ -362,7 +362,7 @@ impl Packer<'_> {
 
 /// The nodes a load fetched for one root, and the text they took.
 #[derive(Default)]
-pub(in crate::infra::keymeld) struct Nodes {
+pub(in crate::keymeld) struct Nodes {
     trees: BTreeMap<[u8; 32], Tree>,
     bytes: usize,
 }

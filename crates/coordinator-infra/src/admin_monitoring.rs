@@ -68,7 +68,7 @@ pub struct AdminMonitoring {
     pub(super) dashboard_url: String,
     pub(super) signals:
         Arc<RefreshCache<super::admin_signals::Panel, super::admin_signals::Snapshot>>,
-    pub(super) capabilities: Arc<RefreshCache<(), crate::infra::keymeld::PayoutCapabilities>>,
+    pub(super) capabilities: Arc<RefreshCache<(), crate::keymeld::PayoutCapabilities>>,
     cache: Arc<RefreshCache<(), Vec<Metric>>>,
 }
 
@@ -189,9 +189,7 @@ impl AdminMonitoring {
         fetch_capabilities: Option<F>,
     ) where
         F: Fn() -> Fut + Send + Sync + 'static,
-        Fut: Future<Output = anyhow::Result<crate::infra::keymeld::PayoutCapabilities>>
-            + Send
-            + 'static,
+        Fut: Future<Output = anyhow::Result<crate::keymeld::PayoutCapabilities>> + Send + 'static,
     {
         if self.client.is_none() {
             return;

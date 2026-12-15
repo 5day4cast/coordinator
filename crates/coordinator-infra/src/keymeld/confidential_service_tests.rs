@@ -134,8 +134,8 @@ async fn service_with_state(parts: i64) -> (tempfile::TempDir, KeymeldService, S
     let db = DBConnection::new(
         directory.path().to_str().unwrap(),
         "competitions",
-        crate::infra::db::DatabasePoolConfig::default(),
-        crate::infra::db::DatabaseType::Competitions,
+        crate::db::DatabasePoolConfig::default(),
+        crate::db::DatabaseType::Competitions,
     )
     .await
     .unwrap();

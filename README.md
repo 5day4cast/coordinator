@@ -468,7 +468,7 @@ Run the HTTP compatibility test against a disposable oracle with the test coordi
 ```bash
 COORDINATOR_TEST_ORACLE_URL=http://127.0.0.1:9800 \
 COORDINATOR_TEST_ORACLE_KEY=/path/to/test-coordinator.pem \
-cargo test -p coordinator live_noaa_v2_create_read_and_submit_entries -- --ignored
+cargo test -p coordinator-infra live_noaa_v2_create_read_and_submit_entries -- --ignored
 ```
 
 The test creates an event, reads its announcement, and submits two entries.

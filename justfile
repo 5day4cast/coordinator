@@ -82,12 +82,12 @@ check-all: fmt-check clippy test
 
 # Run database migrations
 migrate:
-    sqlx migrate run --source crates/coordinator/migrations/competitions
-    sqlx migrate run --source crates/coordinator/migrations/users
+    sqlx migrate run --source crates/coordinator-infra/migrations/competitions
+    sqlx migrate run --source crates/coordinator-infra/migrations/users
 
 # Create a new migration
 migrate-add name:
-    sqlx migrate add -r {{name}} --source crates/coordinator/migrations/competitions
+    sqlx migrate add -r {{name}} --source crates/coordinator-infra/migrations/competitions
 
 # Prepare SQLx offline data
 sqlx-prepare:

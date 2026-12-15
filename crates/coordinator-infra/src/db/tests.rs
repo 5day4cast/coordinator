@@ -232,10 +232,13 @@ fn write_transactions_take_the_write_lock_when_they_begin() {
             }
         }
     }
+    let manifest_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
     let mut found = Vec::new();
-    sources(
-        &std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src"),
-        &mut found,
+    sources(&manifest_dir.join("src"), &mut found);
+    assert!(
+        found.len() >= 20,
+        "expected to audit coordinator-infra sources, found only {}",
+        found.len()
     );
     let manual_tx: Vec<String> = found
         .iter()

@@ -1,7 +1,7 @@
 pub mod api;
 pub mod config;
 pub mod domain;
-pub mod infra;
+pub use coordinator_infra as infra;
 #[cfg(test)]
 mod layer_boundary_tests;
 pub mod metrics;
