@@ -11,7 +11,6 @@ use axum::{
 };
 use hyper::StatusCode;
 use serde_json::json;
-use std::borrow::Borrow;
 
 use crate::{
     api::extractors::AuthError,
@@ -58,7 +57,7 @@ impl From<SocialError> for ApiError {
 impl IntoResponse for ApiError {
     fn into_response(self) -> Response {
         match self {
-            Self::Domain(error) => error.into_response(),
+            Self::Domain(error) => domain_error_into_response(error),
             Self::Auth(error) => error.into_response(),
             Self::Pow(rejection) => (
                 StatusCode::BAD_REQUEST,
@@ -78,70 +77,66 @@ impl IntoResponse for ApiError {
     }
 }
 
-impl IntoResponse for Error {
-    fn into_response(self) -> Response {
-        let (status, error_message) = match self.borrow() {
-            Error::NoAvailableTickets => (StatusCode::BAD_REQUEST, self.to_string()),
-            Error::CompetitionFull => (StatusCode::BAD_REQUEST, self.to_string()),
-            Error::BadRequest(_) => (StatusCode::BAD_REQUEST, self.to_string()),
-            Error::Conflict(_) => (StatusCode::CONFLICT, self.to_string()),
-            Error::PaymentFailed(_) => (StatusCode::BAD_REQUEST, self.to_string()),
-            Error::NotFound(_) => (StatusCode::NOT_FOUND, self.to_string()),
-            Error::InvalidSignature(_) => (StatusCode::FORBIDDEN, self.to_string()),
-            Error::FeeEstimateUnavailable => (StatusCode::SERVICE_UNAVAILABLE, self.to_string()),
-            Error::EntriesPaused => (StatusCode::SERVICE_UNAVAILABLE, self.to_string()),
-            Error::ArkadeUnavailable => (StatusCode::SERVICE_UNAVAILABLE, self.to_string()),
-            Error::SwapsUnavailable => (StatusCode::SERVICE_UNAVAILABLE, self.to_string()),
-            Error::SettleOnly => (StatusCode::SERVICE_UNAVAILABLE, self.to_string()),
-            // Retryable: the oracle is restarting or has not fitted its lines yet. Its message
-            // may name internal addresses, so it is logged rather than returned.
-            Error::OracleFailed(error) => {
-                log::warn!("Oracle request failed: {error}");
-                (
+fn domain_error_into_response(error: Error) -> Response {
+    let (status, error_message) = match &error {
+        Error::NoAvailableTickets => (StatusCode::BAD_REQUEST, error.to_string()),
+        Error::CompetitionFull => (StatusCode::BAD_REQUEST, error.to_string()),
+        Error::BadRequest(_) => (StatusCode::BAD_REQUEST, error.to_string()),
+        Error::Conflict(_) => (StatusCode::CONFLICT, error.to_string()),
+        Error::PaymentFailed(_) => (StatusCode::BAD_REQUEST, error.to_string()),
+        Error::NotFound(_) => (StatusCode::NOT_FOUND, error.to_string()),
+        Error::InvalidSignature(_) => (StatusCode::FORBIDDEN, error.to_string()),
+        Error::FeeEstimateUnavailable => (StatusCode::SERVICE_UNAVAILABLE, error.to_string()),
+        Error::EntriesPaused => (StatusCode::SERVICE_UNAVAILABLE, error.to_string()),
+        Error::ArkadeUnavailable => (StatusCode::SERVICE_UNAVAILABLE, error.to_string()),
+        Error::SwapsUnavailable => (StatusCode::SERVICE_UNAVAILABLE, error.to_string()),
+        Error::SettleOnly => (StatusCode::SERVICE_UNAVAILABLE, error.to_string()),
+        // Retryable: the oracle is restarting or has not fitted its lines yet. Its message
+        // may name internal addresses, so it is logged rather than returned.
+        Error::OracleFailed(oracle_error) => {
+            log::warn!("Oracle request failed: {oracle_error}");
+            (
+                StatusCode::SERVICE_UNAVAILABLE,
+                String::from("the oracle is unavailable right now; try again in a moment"),
+            )
+        }
+        Error::DatabaseWrite(write_error) => {
+            log::error!("Database write failed: {write_error}");
+            match write_error {
+                DatabaseWriteError::Unavailable => (
                     StatusCode::SERVICE_UNAVAILABLE,
-                    String::from("the oracle is unavailable right now; try again in a moment"),
-                )
-            }
-            Error::DatabaseWrite(error) => {
-                log::error!("Database write failed: {error}");
-                match error {
-                    DatabaseWriteError::Unavailable => (
-                        StatusCode::SERVICE_UNAVAILABLE,
-                        String::from("database write was not accepted"),
-                    ),
-                    DatabaseWriteError::Database(sqlx_error) if is_sqlite_busy(sqlx_error) => (
-                        StatusCode::SERVICE_UNAVAILABLE,
-                        String::from("database is busy; please retry shortly"),
-                    ),
-                    DatabaseWriteError::OutcomeUnknown => (
-                        StatusCode::INTERNAL_SERVER_ERROR,
-                        String::from(
-                            "database write outcome is unknown; do not retry automatically",
-                        ),
-                    ),
-                    DatabaseWriteError::Database(_) | DatabaseWriteError::Invariant(_) => (
-                        StatusCode::INTERNAL_SERVER_ERROR,
-                        String::from("internal server error"),
-                    ),
-                }
-            }
-            Error::DbError(sqlx_error) if is_sqlite_busy(sqlx_error) => {
-                log::warn!("Database read busy: {sqlx_error}");
-                (
+                    String::from("database write was not accepted"),
+                ),
+                DatabaseWriteError::Database(sqlx_error) if is_sqlite_busy(sqlx_error) => (
                     StatusCode::SERVICE_UNAVAILABLE,
                     String::from("database is busy; please retry shortly"),
-                )
+                ),
+                DatabaseWriteError::OutcomeUnknown => (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    String::from("database write outcome is unknown; do not retry automatically"),
+                ),
+                DatabaseWriteError::Database(_) | DatabaseWriteError::Invariant(_) => (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    String::from("internal server error"),
+                ),
             }
-            _ => (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                String::from("internal server error"),
-            ),
-        };
-        let body = Json(json!({
-            "error": error_message,
-        }));
-        (status, body).into_response()
-    }
+        }
+        Error::DbError(sqlx_error) if is_sqlite_busy(sqlx_error) => {
+            log::warn!("Database read busy: {sqlx_error}");
+            (
+                StatusCode::SERVICE_UNAVAILABLE,
+                String::from("database is busy; please retry shortly"),
+            )
+        }
+        _ => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            String::from("internal server error"),
+        ),
+    };
+    let body = Json(json!({
+        "error": error_message,
+    }));
+    (status, body).into_response()
 }
 
 #[cfg(test)]
@@ -215,12 +210,17 @@ mod tests {
                 "internal server error",
             ),
             (
+                Error::BadRequest("Ticket has already been used".into()),
+                StatusCode::BAD_REQUEST,
+                "Ticket has already been used",
+            ),
+            (
                 Error::Thread("worker".into()),
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "internal server error",
             ),
         ] {
-            let response = error.into_response();
+            let response = ApiError::from(error).into_response();
             assert_eq!(response.status(), status);
             let body = to_bytes(response.into_body(), 1024).await.unwrap();
             let body: serde_json::Value = serde_json::from_slice(&body).unwrap();
@@ -318,7 +318,7 @@ mod tests {
                 "internal server error",
             ),
         ] {
-            let response = error.into_response();
+            let response = ApiError::from(error).into_response();
             assert_eq!(response.status(), status);
             let body = to_bytes(response.into_body(), 1024).await.unwrap();
             let body: serde_json::Value = serde_json::from_slice(&body).unwrap();

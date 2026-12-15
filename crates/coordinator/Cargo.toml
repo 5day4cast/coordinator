@@ -15,6 +15,7 @@ e2e-testing = ["coordinator-infra/e2e-testing"]
 ignored = ["blake2", "h2", "hex", "libsqlite3-sys", "openssl"]
 
 [dependencies]
+coordinator-competitions.workspace = true
 coordinator-config.workspace = true
 coordinator-infra.workspace = true
 coordinator-metrics.workspace = true
@@ -22,7 +23,6 @@ coordinator-social.workspace = true
 coordinator-templates.workspace = true
 coordinator-ui-assets.workspace = true
 coordinator-ark.workspace = true
-coordinator-ark-escrow.workspace = true
 coordinator-escrow.workspace = true
 coordinator-core = { workspace = true, features = ["keymeld", "server"] }
 
@@ -43,34 +43,24 @@ h2.workspace = true
 bitcoin.workspace = true
 dlctix.workspace = true
 
-# Keymeld
-keymeld-sdk = { workspace = true, features = ["client", "dlctix"] }
-
 # Async
 tokio.workspace = true
 tokio-util.workspace = true
 futures.workspace = true
-dashmap.workspace = true
 async-trait.workspace = true
 
 # Serialization
 serde.workspace = true
-# Raw values let the protocol store split a serialized state without re-encoding it.
-serde_json = { workspace = true, features = ["raw_value"] }
+serde_json.workspace = true
 toml.workspace = true
 
 # Database
 sqlx.workspace = true
-sole-writer.workspace = true
 # Not used directly: sets the bundled SQLite version (see the workspace manifest).
 libsqlite3-sys.workspace = true
 
 # Nostr
 nostr.workspace = true
-# Recovery records go to Nostr relays over WebSockets; see domain/recovery/relay.rs.
-rustls.workspace = true
-tokio-rustls = { version = "0.26", default-features = false }
-webpki-roots = "1"
 
 # Logging
 log.workspace = true
@@ -85,10 +75,7 @@ thiserror.workspace = true
 
 # Crypto
 blake2.workspace = true
-# Seals ticket preimages at rest; see domain/competitions/ticket_preimage.rs.
-aes-gcm.workspace = true
 rand.workspace = true
-rand_chacha.workspace = true
 
 # Time
 time.workspace = true
@@ -97,41 +84,24 @@ time.workspace = true
 uuid.workspace = true
 hex.workspace = true
 base64.workspace = true
-itertools.workspace = true
 secrecy.workspace = true
 zeroize.workspace = true
-# Compresses protocol state parts before they are sealed.
-flate2 = "1"
 
 # CLI
 clap.workspace = true
-config.workspace = true
-
-# Lightning
-lightning-invoice.workspace = true
 
 # Misc
 # Hashes the WASM package, whose URLs carry it so browsers can cache them.
-sha2 = "0.10"
+sha2.workspace = true
 openssl.workspace = true
 
 [dev-dependencies]
+coordinator-competitions = { workspace = true, features = ["test-support"] }
 coordinator-infra = { workspace = true, features = ["test-support"] }
 coordinator-social = { workspace = true, features = ["test-support"] }
-electrum-client.workspace = true
-keymeld-core.workspace = true
+lightning-invoice.workspace = true
 proptest.workspace = true
-coordinator-ark = { workspace = true, features = ["test-utils"] }
-coordinator-recover.workspace = true
-# The LNURL provider fixtures let enclave tests exercise a refund end to end.
-coordinator-escrow-verifier = { path = "../coordinator-escrow-verifier", features = ["test-support"] }
-keymeld-enclave = { git = "https://github.com/tee8z/keymeld", rev = "3adce67a9d4d3c5667c5b7c2c1733f37973111c1", default-features = false, features = ["escrow", "test-support"] }
 tempfile = "3"
+tokio = { workspace = true, features = ["test-util"] }
 # Drives routers directly in route-isolation tests.
 tower = { version = "0.5", features = ["util"] }
-# Synthetic gateways must strip the SDK's gzip request bodies like the real gateway.
-tower-http = { workspace = true, features = ["decompression-gzip"] }
-maplit = "1.0.2"
-mockall = "0.11"
-tokio-test = "0.4"
-env_logger = "0.11.6"

@@ -13,7 +13,7 @@ use axum::{
     routing::get,
     Router,
 };
-use coordinator_metrics::{memory, ArkWalletSnapshot};
+use coordinator_metrics::memory;
 use log::warn;
 use prometheus::{Encoder, IntGauge, IntGaugeVec, Opts, Registry, TextEncoder};
 use std::{
@@ -25,7 +25,7 @@ use tokio::{sync::Mutex, task::JoinHandle};
 
 use crate::{
     domain::{ArkadeHealth, CompetitionStore, Coordinator, TicketStatus},
-    infra::{ark_swap::SwapWallet, lightning::PAYMENT_FAILURE_REASONS},
+    infra::lightning::PAYMENT_FAILURE_REASONS,
 };
 
 pub use coordinator_metrics::{
@@ -92,22 +92,7 @@ fn ticket_status_label(status: &TicketStatus) -> &'static str {
     }
 }
 
-/// Record what a read of ark-swapd's wallet reported. A field an older ark-swapd leaves out
-/// reads NaN.
-pub fn record_ark_wallet(wallet: &SwapWallet, read_at: time::OffsetDateTime) {
-    coordinator_metrics::record_ark_wallet_snapshot(
-        &ArkWalletSnapshot {
-            payable_sat: wallet.payable_sat,
-            boarding_sat: wallet.boarding_sat,
-            expiring_sat: wallet.expiring_sat,
-            recoverable_sat: wallet.recoverable_sat,
-            earliest_expiry: wallet.earliest_expiry,
-            last_board_success_at: wallet.last_board_success_at,
-            last_board_failure_at: wallet.last_board_failure.as_ref().map(|failure| failure.at),
-        },
-        read_at,
-    );
-}
+pub use coordinator_infra::ark_swap::record_ark_wallet;
 
 /// The coordinator's metrics and what they are computed from.
 pub struct Metrics {
@@ -365,7 +350,10 @@ async fn serve_metrics(State(metrics): State<Arc<Metrics>>) -> impl IntoResponse
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::infra::db::{DBConnection, DatabasePoolConfig, DatabaseType};
+    use crate::infra::{
+        ark_swap::SwapWallet,
+        db::{DBConnection, DatabasePoolConfig, DatabaseType},
+    };
     use axum::{body::Body, http::Request};
     use tower::ServiceExt;
 

@@ -16,7 +16,8 @@ pub use coordinator_config::{
     BitcoinSettings, CheckpointFormat, CpfpSettings, DBSettings, FeedbackSettings, KeymeldSettings,
     KickoffCheckSettings, LnSettings, LogsSettings, MonitoringSettings, NetworkFeeSettings, Pacing,
     PowSettings, RecoverySettings, Retention, SettleOnlyUnstarted, SigningStateSettings,
-    SqliteConfigSerde, DEFAULT_ARKADE_OUTAGE_SECS, PROTOCOL_PARTS_ENV,
+    SqliteConfigSerde, DEFAULT_ARKADE_OUTAGE_SECS, DEFAULT_ESCROW_EXPIRY_MARGIN_SECS,
+    DEFAULT_REFUND_AFTER_START_SECS, PROTOCOL_PARTS_ENV,
 };
 
 #[derive(Clone, Debug, Serialize, Deserialize, Default)]
@@ -382,14 +383,6 @@ pub struct ArkSettings {
     pub arkade_outage_secs: u64,
 }
 
-/// 45 minutes: a kickoff runs within minutes of the start, and a pool waits at most an hour for
-/// fees to fall before it is cancelled.
-pub const DEFAULT_REFUND_AFTER_START_SECS: u64 = 45 * 60;
-
-/// Six hours: time for the competition to fail, the chain's time to pass the locktime, and the
-/// refund to be signed and paid.
-pub const DEFAULT_ESCROW_EXPIRY_MARGIN_SECS: u64 = 6 * 60 * 60;
-
 fn default_refund_after_start_secs() -> u64 {
     DEFAULT_REFUND_AFTER_START_SECS
 }
@@ -672,6 +665,18 @@ mod keymeld_settings_tests {
             ..Settings::default()
         };
         assert!(settings.validate().is_ok());
+    }
+
+    #[test]
+    fn network_fee_and_kickoff_check_default_when_omitted_from_settings() {
+        let config = toml::to_string(&Settings::default()).unwrap();
+        let parsed: Settings =
+            toml::from_str(config.split("[network_fee_settings]").next().unwrap()).unwrap();
+        assert_eq!(parsed.network_fee_settings, NetworkFeeSettings::default());
+        assert_eq!(
+            parsed.kickoff_check_settings,
+            KickoffCheckSettings::default()
+        );
     }
 }
 

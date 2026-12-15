@@ -165,10 +165,9 @@ changed_files_match_phase() {
                 case $path in
                     fuzz/*|scripts/fuzz/*|\
                     crates/coordinator-ark/*|crates/coordinator-ark-escrow/*|crates/coordinator-ark-swap/*|\
-                    crates/coordinator-config/*|crates/coordinator-core/*|crates/coordinator-escrow/*|crates/coordinator-escrow-verifier/*|\
+                    crates/coordinator-competitions/*|crates/coordinator-config/*|crates/coordinator-core/*|crates/coordinator-escrow/*|crates/coordinator-escrow-verifier/*|\
                     crates/coordinator-infra/*|crates/coordinator-payout-witness/*|crates/coordinator-recover/*|\
                     crates/coordinator-social/src/users/*|crates/coordinator-social/src/lib.rs|crates/coordinator-social/Cargo.toml|\
-                    crates/coordinator/src/domain/competitions/*|\
                     crates/coordinator/src/startup.rs|crates/coordinator/src/config.rs|\
                     Cargo.toml|Cargo.lock|flake.nix|flake.lock)
                         return 0
@@ -178,13 +177,11 @@ changed_files_match_phase() {
             proptest)
                 case $path in
                     crates/coordinator/tests/properties.rs|\
-                    crates/coordinator/src/domain/competitions/*|crates/coordinator/src/domain/leaderboard/*|\
-                    crates/coordinator/src/domain/invoices/*|crates/coordinator/src/domain/recovery/*|\
                     crates/coordinator/src/domain/mod.rs|\
                     crates/coordinator/src/startup.rs|crates/coordinator/src/config.rs|\
                     crates/coordinator/Cargo.toml|\
                     crates/coordinator-ark/*|crates/coordinator-ark-escrow/*|crates/coordinator-ark-swap/*|\
-                    crates/coordinator-config/*|crates/coordinator-core/*|crates/coordinator-escrow/*|crates/coordinator-escrow-verifier/*|\
+                    crates/coordinator-competitions/*|crates/coordinator-config/*|crates/coordinator-core/*|crates/coordinator-escrow/*|crates/coordinator-escrow-verifier/*|\
                     crates/coordinator-infra/*|crates/coordinator-payout-witness/*|crates/coordinator-recover/*|\
                     crates/coordinator-social/src/users/*|crates/coordinator-social/src/lib.rs|crates/coordinator-social/Cargo.toml|\
                     Cargo.toml|Cargo.lock|flake.nix|flake.lock)

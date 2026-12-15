@@ -767,13 +767,94 @@ class LocalGateScopingTest(unittest.TestCase):
                 )
                 self.assertIn("ui-unit: skipping (no matching changed files)", stdout)
 
+    def test_competitions_crate_scopes_with_fuzz_and_proptest_and_skips_ui_unit(self):
+        for changed in (
+            "crates/coordinator-competitions/src/competitions/payout.rs",
+            "crates/coordinator-competitions/src/invoices/payout_watcher.rs",
+            "crates/coordinator-competitions/src/recovery/publisher.rs",
+            "crates/coordinator-competitions/src/leaderboard/mod.rs",
+        ):
+            with self.subTest(changed=changed):
+                stdout, _, cmds = self.run_gate(
+                    env_overrides={
+                        "ORDER_UP_TIER": "scoped",
+                        "ORDER_UP_PACKAGES": "coordinator coordinator-competitions",
+                        "ORDER_UP_CARGO_P_ARGS": "-p coordinator -p coordinator-competitions",
+                        "ORDER_UP_CHANGED_FILES": changed,
+                    }
+                )
+                self.assertEqual(
+                    cmds,
+                    [
+                        ["cargo", "fmt", "--all", "--check"],
+                        [
+                            "nix",
+                            "develop",
+                            ".#fuzz",
+                            "--no-update-lock-file",
+                            "--command",
+                            "bash",
+                            "scripts/fuzz/fuzz.sh",
+                            "check",
+                        ],
+                        [
+                            "cargo",
+                            "clippy",
+                            "--locked",
+                            "-p",
+                            "coordinator",
+                            "-p",
+                            "coordinator-competitions",
+                            "--all-targets",
+                            "--",
+                            "-D",
+                            "warnings",
+                            "-A",
+                            "clippy::double_must_use",
+                        ],
+                        [
+                            "env",
+                            "PROPTEST_CASES=256",
+                            "cargo",
+                            "test",
+                            "--locked",
+                            "-p",
+                            "coordinator",
+                            "--test",
+                            "properties",
+                        ],
+                        [
+                            "cargo",
+                            "nextest",
+                            "run",
+                            "--locked",
+                            "-p",
+                            "coordinator",
+                            "-p",
+                            "coordinator-competitions",
+                            "--no-tests=fail",
+                        ],
+                        [
+                            "cargo",
+                            "test",
+                            "--locked",
+                            "-p",
+                            "coordinator",
+                            "-p",
+                            "coordinator-competitions",
+                            "--doc",
+                        ],
+                    ],
+                )
+                self.assertIn("ui-unit: skipping (no matching changed files)", stdout)
+
     def test_custody_path_runs_full_coordinator_proptest_and_fuzz(self):
         _, _, cmds = self.run_gate(
             env_overrides={
                 "ORDER_UP_TIER": "scoped",
                 "ORDER_UP_PACKAGES": "coordinator",
                 "ORDER_UP_CARGO_P_ARGS": "-p coordinator",
-                "ORDER_UP_CHANGED_FILES": "crates/coordinator/src/domain/competitions/payout.rs",
+                "ORDER_UP_CHANGED_FILES": "crates/coordinator/src/startup.rs",
             }
         )
         self.assertEqual(

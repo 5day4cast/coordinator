@@ -637,18 +637,6 @@ pub mod scorecard {
             self.oracle_issues.iter().filter(|i| i.is_action).count()
         }
     }
-
-    #[derive(Clone, Debug, Default, PartialEq, Eq)]
-    pub struct ScorecardAndonSummary {
-        pub payout_holds: usize,
-        pub unpaid_owed_winners: usize,
-        pub unpaid_owed_sats: u64,
-        pub failing_payout_jobs: usize,
-        pub late_oracle: usize,
-        pub expired_unsigned_30d: usize,
-        pub revised_oracle_30d: usize,
-        pub troubled_stations: usize,
-    }
 }
 
 pub mod stats {

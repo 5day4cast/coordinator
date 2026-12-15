@@ -77,7 +77,7 @@ The browser and synth share [coordinator-core's registration module](../crates/c
 It passes the complete `RegistrationContext` to `UserCredentials::prepare_registration(context, enclave_public_key)`.
 The SDK returns an ECIES envelope containing the key, context, and a versioned possession proof.
 
-The [TicketResponse](../crates/coordinator/src/domain/competitions/coordinator.rs) carries a `RegistrationAssignment` with this context:
+The [TicketResponse](../crates/coordinator-competitions/src/competitions/coordinator.rs) carries a `RegistrationAssignment` with this context:
 
 | Context field | Source |
 | --- | --- |
@@ -98,7 +98,7 @@ Coordinator needs the exact context when authorizing the registration later.
 [Synth registration preparation](../crates/synth/src/crypto/keymeld.rs) generates the same envelope.
 
 Registration credentials stay on the coordinator during ticket reservation.
-Unpaid reservations can be reassigned after ten minutes in [get_and_reserve_ticket](../crates/coordinator/src/domain/competitions/store.rs).
+Unpaid reservations can be reassigned after ten minutes in [get_and_reserve_ticket](../crates/coordinator-competitions/src/competitions/store.rs).
 A permanent credential given to an earlier reserver would also authorize the reassigned ticket.
 
 For a future direct-registration flow, deliver an invitation only after ticket ownership becomes final.
@@ -165,7 +165,7 @@ Coordinator additionally compares the complete roster with its accepted entries:
 Any failed comparison stops the competition before signing or broadcasting.
 `keymeld_keygen_completed_at` is set only after the comparison succeeds.
 
-[verify_accepted_keymeld_roster](../crates/coordinator/src/domain/competitions/coordinator.rs) implements the comparison.
+[verify_accepted_keymeld_roster](../crates/coordinator-competitions/src/competitions/coordinator.rs) implements the comparison.
 It runs in `complete_keymeld_keygen`, before `sign_and_broadcast_funding_tx()`, before DLC batch signing, and before invoice settlement.
 
 The default funding flow uses HODL invoices with escrow disabled.
