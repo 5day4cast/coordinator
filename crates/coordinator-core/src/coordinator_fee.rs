@@ -31,8 +31,6 @@ pub enum CoordinatorFeeError {
 }
 
 impl CoordinatorFee {
-    pub const ZERO: Self = Self { basis_points: 0 };
-
     pub fn from_basis_points(basis_points: u32) -> Result<Self, CoordinatorFeeError> {
         if u64::from(basis_points) > FULL {
             return Err(CoordinatorFeeError::OutOfRange);
@@ -296,7 +294,9 @@ mod tests {
                 .unwrap();
         assert_eq!(event.coordinator_fee, fee(250));
         let both: Event = serde_json::from_value(
-            json!({"entry_fee": 1, "coordinator_fee_basis_points": 250, "coordinator_fee_percentage": 2.5})).unwrap();
+            json!({"entry_fee": 1, "coordinator_fee_basis_points": 250, "coordinator_fee_percentage": 2.5}),
+        )
+        .unwrap();
         assert_eq!(both.coordinator_fee, fee(250));
         let round_trip: Event =
             serde_json::from_str(&serde_json::to_string(&both).unwrap()).unwrap();

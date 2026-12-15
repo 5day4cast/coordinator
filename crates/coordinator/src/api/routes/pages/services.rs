@@ -77,9 +77,10 @@ pub async fn keymeld_page(
 ) -> Html<String> {
     let (data, capabilities, competitions) = tokio::join!(
         state.admin_monitoring.read_signals(Panel::Keymeld),
-        state
-            .admin_monitoring
-            .read_capabilities(state.coordinator.clone()),
+        state.admin_monitoring.read_capabilities_with({
+            let coordinator = state.coordinator.clone();
+            move || async move { coordinator.admin_keymeld_capabilities().await }
+        }),
         state.coordinator.list_operator_competitions(),
     );
     let competitions = competitions.map(|mut competitions| {

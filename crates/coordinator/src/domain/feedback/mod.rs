@@ -11,6 +11,7 @@
 //! Text is cleaned of control characters and capped ([`clean_text`]). Pages render it only
 //! as escaped text.
 
+pub mod alerts;
 mod limits;
 mod store;
 

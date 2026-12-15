@@ -1,5 +1,5 @@
-use crate::config::{DBSettings, SqliteConfigSerde};
 use anyhow::ensure;
+use coordinator_config::{DBSettings, SqliteConfigSerde};
 use futures::future::BoxFuture;
 use log::{error, warn};
 use sole_writer::{Database, NoopObserver, OpenOptions};

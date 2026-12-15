@@ -687,4 +687,29 @@ mod tests {
             None
         );
     }
+
+    #[test]
+    fn the_observed_mutinynet_mempool_allows_the_three_player_pool() {
+        let contract_rate = crate::infra::bitcoin::fee_rate_from_estimate(1.029).unwrap();
+        assert_eq!(contract_rate.to_sat_per_kwu(), 320);
+        assert_eq!(contract_rate.to_sat_per_vb_ceil(), 2);
+
+        let check = KickoffCheck::evaluate(
+            &NetworkFeeSettings::default(),
+            &KickoffCheckSettings::default(),
+            KickoffPool {
+                players: 3,
+                paid_places: 1,
+                pot_sats: 15_000,
+                paid_sats: 1794,
+                template_min_players: 2,
+                anchor_vbytes: 0,
+            },
+            contract_rate,
+            FeeRate::from_sat_per_vb_u32(100),
+            NOW,
+        )
+        .unwrap();
+        assert!(check.passed);
+    }
 }

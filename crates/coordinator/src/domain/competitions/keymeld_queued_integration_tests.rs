@@ -4,10 +4,12 @@
 //! session registers its members' deposits, binds the contract the oracle's statement gives, and
 //! signs it at an Arkade commitment's outpoint. Deterministic enclave keys simulate custody; this
 //! does not exercise Nitro attestation, KMS, an oracle server or an Arkade server.
-use super::*;
 use crate::{
-    config::CheckpointFormat,
-    infra::db::{DatabasePoolConfig, DatabaseType},
+    config::{CheckpointFormat, KeymeldSettings},
+    infra::{
+        db::{DBConnection, DatabasePoolConfig, DatabaseType},
+        keymeld::*,
+    },
 };
 use axum::{
     extract::{Path, State},
@@ -17,7 +19,7 @@ use axum::{
 use coordinator_ark::testing::{keypair, mock_info, xonly};
 use coordinator_ark::{escrow_terms, server_rules, DlcKickoff};
 use coordinator_escrow::{
-    authorization::ArkEscrowPolicy,
+    authorization::{ArkEscrowPolicy, PayoutPolicy},
     oracle_statement::{
         LineTerms, ObservationTerms, Outcomes, RankingOutcomes, ScoringRules, SignedStatement,
         Statement, Terms,
@@ -39,7 +41,10 @@ use keymeld_core::{
     EnclaveId,
 };
 use keymeld_enclave::{escrow_verifier::VerifierRegistry, EnclaveOperator};
+use keymeld_sdk::prelude::*;
 use std::collections::BTreeSet;
+use std::{collections::BTreeMap, sync::Arc};
+use uuid::Uuid;
 
 const ORACLE_SECRET: [u8; 32] = [7; 32];
 /// The coordinator's key, which is the contract's market maker and every escrow's coordinator.

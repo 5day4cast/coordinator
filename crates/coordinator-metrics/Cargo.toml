@@ -1,0 +1,12 @@
+[package]
+name = "coordinator-metrics"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Process-wide Prometheus metric statics and memory accounting for coordinator"
+
+[dependencies]
+prometheus.workspace = true
+time.workspace = true
+tokio.workspace = true

@@ -4,13 +4,10 @@ use super::{
     protocol_parts::{self, EntryCache, Manifest, Nodes, PartLengths, Parts, Shape, Tree},
     DeletedSigningState, KeymeldError, StoredDlcKeygenSession,
 };
-use crate::{
-    config::CheckpointFormat,
-    infra::db::DBConnection,
-    metrics::{
-        checkpoint_bytes, checkpoint_deleted, checkpoint_encode_buffer_bytes,
-        checkpoint_written_bytes,
-    },
+use crate::infra::db::DBConnection;
+use coordinator_config::CheckpointFormat;
+use coordinator_metrics::{
+    checkpoint_bytes, checkpoint_deleted, checkpoint_encode_buffer_bytes, checkpoint_written_bytes,
 };
 use keymeld_core::{
     authorization::SignedRoster,

@@ -30,42 +30,7 @@ use uuid::Uuid;
 
 use super::{CompetitionStore, Lease};
 
-/// How runners pace their work.
-#[derive(Debug, Clone)]
-pub struct Pacing {
-    /// The longest a waiting competition sleeps before it is checked again, unless its state
-    /// says otherwise.
-    pub idle: Duration,
-    /// How often the sweep starts missing runners and cleans up dead competitions.
-    pub sweep: Duration,
-    /// How long a lease lasts without renewal. Runners renew at a third of this.
-    pub lease_ttl: Duration,
-    /// How often a runner retries a lease another coordinator holds.
-    pub lease_retry: Duration,
-    /// The longest backoff after repeated failed steps.
-    pub max_backoff: Duration,
-    /// How many steps run at once across all competitions.
-    pub max_concurrent_steps: usize,
-    /// How many immediate steps a runner takes before it yields.
-    pub max_immediate_steps: usize,
-    /// How often a coordinator picks up wakes another coordinator recorded.
-    pub wake_poll: Duration,
-}
-
-impl Default for Pacing {
-    fn default() -> Self {
-        Self {
-            idle: Duration::from_secs(15),
-            sweep: Duration::from_secs(60),
-            lease_ttl: Duration::from_secs(30),
-            lease_retry: Duration::from_secs(2),
-            max_backoff: Duration::from_secs(300),
-            max_concurrent_steps: 8,
-            max_immediate_steps: 10,
-            wake_poll: Duration::from_secs(1),
-        }
-    }
-}
+pub use coordinator_config::Pacing;
 
 /// What a runner does after a step.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

@@ -34,31 +34,8 @@ pub fn network_fee_sats(
     settings: &NetworkFeeSettings,
     sat_per_vb: f64,
 ) -> Result<u64, anyhow::Error> {
-    if !settings.enabled {
-        return Ok(0);
-    }
-    if !sat_per_vb.is_finite() || sat_per_vb < 0.0 {
-        return Err(anyhow!("invalid fee estimate: {sat_per_vb} sat/vB"));
-    }
-    let players = u128::from(settings.pool_players);
-    if players == 0 {
-        return Err(anyhow!(
-            "network_fee_settings.pool_players must be at least 1"
-        ));
-    }
-    let floor = u128::from(settings.min_sat_per_vb) * 1_000;
-    let rate_milli = ((sat_per_vb * 1_000.0).round() as u128).max(floor);
     let anchor = ContractOptions::NEW.outcome_anchor_cost();
-    let vbytes = u128::from(settings.base_vbytes)
-        + u128::from(settings.vbytes_per_player) * players
-        + u128::from(anchor.vbytes);
-    let numerator = vbytes
-        .checked_mul(rate_milli)
-        .and_then(|v| v.checked_mul(u128::from(settings.multiplier_percent)))
-        .and_then(|v| v.checked_add(u128::from(anchor.sats) * 1_000 * 100))
-        .ok_or_else(|| anyhow!("network fee overflows"))?;
-    let denominator = 1_000 * 100 * players;
-    u64::try_from(numerator.div_ceil(denominator)).map_err(|_| anyhow!("network fee overflows"))
+    settings.fee_sats_for_anchor(sat_per_vb, anchor.vbytes, anchor.sats)
 }
 
 /// The network fee a ticket issued now would carry, for display before a ticket is requested.
@@ -412,6 +389,8 @@ mod tests {
                 pause_above_entry_bps: 1_000,
             }
         );
+        let anchor = ContractOptions::NEW.outcome_anchor_cost();
+        assert_eq!((anchor.vbytes, anchor.sats), (13, 240));
         settings.validate().unwrap();
         // A config without the sections gets the defaults.
         let config = toml::to_string(&crate::config::Settings::default()).unwrap();

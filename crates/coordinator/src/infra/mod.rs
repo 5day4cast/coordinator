@@ -6,7 +6,6 @@ pub mod ark_swap;
 pub mod bitcoin;
 pub mod db;
 pub mod escrow;
-pub mod feedback_alerts;
 pub mod file_utils;
 pub mod keymeld;
 pub mod lightning;

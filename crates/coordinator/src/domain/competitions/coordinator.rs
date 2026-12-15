@@ -4534,7 +4534,7 @@ impl Coordinator {
         let max_per_player = competition.event_submission.max_entries_per_player;
         let kind = competition.kind;
         validate_entry_keys(&mut entry)?;
-        validate_entry(entry.clone().into(), competition).await?;
+        validate_entry(entry.to_event_entry(), competition).await?;
 
         debug!("entry: {:?}", entry);
         let ticket = self

@@ -4,6 +4,7 @@ mod payment_subscriber;
 mod payout_watcher;
 mod subscription_health;
 
+pub use coordinator_core::PaymentStatus;
 pub use invoice_subscriber::InvoiceSubscriber;
 pub use invoice_watcher::InvoiceWatcher;
 pub use payment_subscriber::PaymentSubscriber;
@@ -19,14 +20,4 @@ pub struct PaymentLookupResponse {
     pub payment_hash: String,
     pub value_sat: String,
     pub fee_sat: String,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
-pub enum PaymentStatus {
-    Unknown,
-    InFlight,
-    Succeeded,
-    Failed,
-    Initiated,
 }

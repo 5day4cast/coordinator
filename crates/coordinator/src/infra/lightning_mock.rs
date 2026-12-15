@@ -14,7 +14,7 @@ use super::lightning::{
     extract_payment_hash_from_invoice, InvoiceAddResponse, InvoiceLookupResponse, InvoiceState,
     InvoiceUpdate, Ln, PaymentLookupResponse, PaymentNotFound, PaymentUpdate, SentPayment,
 };
-use crate::domain::PaymentStatus;
+use coordinator_core::PaymentStatus;
 
 /// A mock invoice stored in the MockLnClient
 #[derive(Debug, Clone)]

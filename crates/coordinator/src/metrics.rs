@@ -3,7 +3,8 @@
 //! The listener answers only `GET /metrics`; it is never merged into the public router.
 //! Gauges derived from the database are refreshed at scrape time at most every
 //! [`DB_REFRESH_INTERVAL`], so frequent scrapes do not load SQLite. Counters for in-process
-//! events are process-wide statics, incremented where the events happen.
+//! events are process-wide statics defined in `coordinator-metrics`, incremented where the
+//! events happen.
 
 use axum::{
     extract::State,
@@ -12,14 +13,12 @@ use axum::{
     routing::get,
     Router,
 };
+use coordinator_metrics::{memory, ArkWalletSnapshot};
 use log::warn;
-use prometheus::{
-    Encoder, Gauge, GaugeVec, HistogramOpts, HistogramVec, IntCounter, IntCounterVec, IntGauge,
-    IntGaugeVec, Opts, Registry, TextEncoder,
-};
+use prometheus::{Encoder, IntGauge, IntGaugeVec, Opts, Registry, TextEncoder};
 use std::{
     collections::HashMap,
-    sync::{Arc, LazyLock},
+    sync::Arc,
     time::{Duration, Instant},
 };
 use tokio::{sync::Mutex, task::JoinHandle};
@@ -29,11 +28,19 @@ use crate::{
     infra::{ark_swap::SwapWallet, lightning::PAYMENT_FAILURE_REASONS},
 };
 
-mod memory;
-pub(crate) use memory::{
+pub use coordinator_metrics::{
     allocator_trimmed, anonymous_footprint_bytes, checkpoint_bytes, checkpoint_deleted,
     checkpoint_encode_buffer_bytes, checkpoint_retention, checkpoint_written_bytes,
-    competitions_db_free_bytes,
+    competitions_db_free_bytes, record_payment_persist_failure, record_payout_result,
+    record_payout_send_failure, record_settled_outputs, ARKADE_UNAVAILABLE,
+    COMPETITION_STEP_FAILURES, CPFP_BUMPS, CPFP_FEES_SAT, ENTRY_FORM_UNAVAILABLE, ESCROW_EVENTS,
+    ESCROW_SUBSCRIPTION_ESCROWS, ESCROW_SUBSCRIPTION_UP, LN_INVOICE_SUBSCRIPTION_UP,
+    LN_PAYMENT_SUBSCRIPTION_UP, OPERATOR_INVENTORY_LOADED, OPERATOR_INVENTORY_LOADS,
+    OPERATOR_INVENTORY_LOAD_SECONDS, OPERATOR_INVENTORY_UNAVAILABLE, PAYMENT_PERSIST_FAILURES,
+    PAYOUT_HOLDS, PAYOUT_SEND_FAILURES, RECOVERY_DELETIONS, RECOVERY_DELIVERY_PUBLISHES,
+    RECOVERY_OUTBOX_DEPTH, RECOVERY_RECORDS_LIVE, RECOVERY_RECORDS_SETTLED, RECOVERY_RECORD_KINDS,
+    RECOVERY_RELAY_MISSING, RECOVERY_RELAY_PUBLISHES, RECOVERY_REPUBLISHED, SETTLE_ONLY,
+    SIGNUP_POW_CHECKS, SIGNUP_POW_DIFFICULTY, TELEMETRY_EVENTS_DROPPED,
 };
 
 /// How long database-derived gauges are reused between scrapes.
@@ -85,524 +92,21 @@ fn ticket_status_label(status: &TicketStatus) -> &'static str {
     }
 }
 
-/// Lightning payout attempts by the result recorded for them. Each payout row counts
-/// once, when it first becomes succeeded or failed.
-pub static PAYOUT_ATTEMPTS: LazyLock<IntCounterVec> = LazyLock::new(|| {
-    IntCounterVec::new(
-        Opts::new(
-            "coordinator_payout_attempts_total",
-            "Lightning payout attempts by recorded result",
-        ),
-        &["result"],
-    )
-    .expect("valid metric")
-});
-
-/// Sends of a payout invoice that LND failed, by its failure reason. One payout counts once
-/// for every send that failed, so a payout waiting for a route counts again at each retry.
-pub static PAYOUT_SEND_FAILURES: LazyLock<IntCounterVec> = LazyLock::new(|| {
-    IntCounterVec::new(
-        Opts::new(
-            "coordinator_payout_send_failures_total",
-            "Failed sends of a Lightning payout invoice by LND failure reason",
-        ),
-        &["reason"],
-    )
-    .expect("valid metric")
-});
-
-/// Writes of a payout's payment outcome that the database refused, by reason: `busy` (another
-/// connection held SQLite's write lock past the busy timeout), `queue_full` (the write queue was
-/// full) or `error`. Every refused write counts, also one that a retry or the payout watcher's
-/// next sweep recorded later.
-pub static PAYMENT_PERSIST_FAILURES: LazyLock<IntCounterVec> = LazyLock::new(|| {
-    IntCounterVec::new(
-        Opts::new(
-            "coordinator_payment_persist_failures_total",
-            "Refused writes of a payout's payment outcome by reason",
-        ),
-        &["reason"],
-    )
-    .expect("valid metric")
-});
-
-pub const PAYMENT_PERSIST_FAILURE_REASONS: [&str; 3] = ["busy", "queue_full", "error"];
-
-/// Fee-bumps of the coordinator's own stuck settlement transactions through their anchors, by
-/// the transaction (`outcome`, `expiry`, `split`) and the result: `broadcast`; `capped`
-/// (broadcast at the rate `cpfp_settings.max_fee_percent` allows); `over_budget` (that rate is
-/// no better than the transaction's own); `no_coin` (no confirmed wallet coin covers the child);
-/// `parent_rejected` (the transaction itself is not in the mempool and was refused again, for
-/// example below the mempool minimum, which needs package relay); `failed`.
-pub static CPFP_BUMPS: LazyLock<IntCounterVec> = LazyLock::new(|| {
-    IntCounterVec::new(
-        Opts::new(
-            "coordinator_cpfp_bumps_total",
-            "Fee-bumps of stuck settlement transactions through their anchors, by transaction and result",
-        ),
-        &["tx", "result"],
-    )
-    .expect("valid metric")
-});
-
-/// Every name [`CPFP_BUMPS`] uses, so each series reads 0 from the start.
-pub const CPFP_TXS: [&str; 3] = ["outcome", "expiry", "split"];
-pub const CPFP_RESULTS: [&str; 6] = [
-    "broadcast",
-    "capped",
-    "over_budget",
-    "no_coin",
-    "parent_rejected",
-    "failed",
-];
-
-/// Sats the coordinator's CPFP children paid in fees, child by child as each was broadcast.
-pub static CPFP_FEES_SAT: LazyLock<IntCounter> = LazyLock::new(|| {
-    IntCounter::new(
-        "coordinator_cpfp_fees_sat_total",
-        "Sats paid in fees by the coordinator's CPFP children of settlement transactions",
-    )
-    .expect("valid metric")
-});
-
-/// Competition steps that returned an error; the runner retries them with backoff.
-pub static COMPETITION_STEP_FAILURES: LazyLock<IntCounter> = LazyLock::new(|| {
-    IntCounter::new(
-        "coordinator_competition_step_failures_total",
-        "Competition lifecycle steps that failed and will be retried",
-    )
-    .expect("valid metric")
-});
-
-/// Browser telemetry events dropped by the per-session or global caps, or because the
-/// endpoint does not know their type. See api/telemetry.rs.
-pub static TELEMETRY_EVENTS_DROPPED: LazyLock<IntCounter> = LazyLock::new(|| {
-    IntCounter::new(
-        "coordinator_telemetry_events_dropped_total",
-        "Browser telemetry events dropped by caps or as unknown",
-    )
-    .expect("valid metric")
-});
-
-/// Recovery events offered to a relay, by whether the relay took them (`accepted`) or not
-/// (`failed`: refused, no answer, or unreachable).
-pub static RECOVERY_RELAY_PUBLISHES: LazyLock<IntCounterVec> = LazyLock::new(|| {
-    IntCounterVec::new(
-        Opts::new(
-            "coordinator_recovery_relay_publishes_total",
-            "Recovery events offered to a relay, by result",
-        ),
-        &["result"],
-    )
-    .expect("valid metric")
-});
-
-/// Recovery events offered to relays by relay class (`operator` or `player`) and result
-/// (`accepted` or `failed`). Never labeled by player relay URL.
-pub static RECOVERY_DELIVERY_PUBLISHES: LazyLock<IntCounterVec> = LazyLock::new(|| {
-    IntCounterVec::new(
-        Opts::new(
-            "coordinator_recovery_delivery_publishes_total",
-            "Recovery events offered to relays by class (operator or player) and result",
-        ),
-        &["class", "result"],
-    )
-    .expect("valid metric")
-});
-
-/// Recovery events not yet taken by every relay. Set by the recovery publisher.
-pub static RECOVERY_OUTBOX_DEPTH: LazyLock<IntGauge> = LazyLock::new(|| {
-    IntGauge::new(
-        "coordinator_recovery_outbox_depth",
-        "Recovery events waiting to be published",
-    )
-    .expect("valid metric")
-});
-
-/// The kinds of recovery record, as the record gauges label them.
-pub const RECOVERY_RECORD_KINDS: [&str; 4] = ["wallet", "key", "entry", "competition"];
-
-/// Recovery records kept on the relays, by kind: every record not retired. Set by the recovery
-/// publisher about once a minute.
-pub static RECOVERY_RECORDS_LIVE: LazyLock<IntGaugeVec> = LazyLock::new(|| {
-    IntGaugeVec::new(
-        Opts::new(
-            "coordinator_recovery_records_live",
-            "Recovery records kept on the relays, by kind",
-        ),
-        &["kind"],
-    )
-    .expect("valid metric")
-});
-
-/// Live recovery records whose money is settled, waiting out the grace period before their
-/// deletion, by kind.
-pub static RECOVERY_RECORDS_SETTLED: LazyLock<IntGaugeVec> = LazyLock::new(|| {
-    IntGaugeVec::new(
-        Opts::new(
-            "coordinator_recovery_records_settled",
-            "Live recovery records whose money is settled, waiting to be deleted, by kind",
-        ),
-        &["kind"],
-    )
-    .expect("valid metric")
-});
-
-/// NIP-09 deletions of settled recovery records that every relay took, by the kind of record.
-pub static RECOVERY_DELETIONS: LazyLock<IntCounterVec> = LazyLock::new(|| {
-    IntCounterVec::new(
-        Opts::new(
-            "coordinator_recovery_deletions_total",
-            "Deletions of settled recovery records published to every relay, by kind",
-        ),
-        &["kind"],
-    )
-    .expect("valid metric")
-});
-
-/// Live recovery records a configured relay has not taken: what a republish to it has left.
-pub static RECOVERY_RELAY_MISSING: LazyLock<IntGaugeVec> = LazyLock::new(|| {
-    IntGaugeVec::new(
-        Opts::new(
-            "coordinator_recovery_relay_missing",
-            "Live recovery records a relay has not taken",
-        ),
-        &["relay"],
-    )
-    .expect("valid metric")
-});
-
-/// Recovery records an operator queued again with a republish.
-pub static RECOVERY_REPUBLISHED: LazyLock<IntCounter> = LazyLock::new(|| {
-    IntCounter::new(
-        "coordinator_recovery_republish_queued_total",
-        "Recovery records queued again by an operator's republish",
-    )
-    .expect("valid metric")
-});
-
-/// Proofs of work account creations carried, by result: `verified`, or why one was refused
-/// (`missing`, `malformed`, `forged`, `expired`, `too_easy`, `wrong_nonce`, `reused`). See
-/// `domain::users::SignupPow`.
-pub static SIGNUP_POW_CHECKS: LazyLock<IntCounterVec> = LazyLock::new(|| {
-    IntCounterVec::new(
-        Opts::new(
-            "coordinator_signup_pow_checks_total",
-            "Proofs of work checked on account creation, by result",
-        ),
-        &["result"],
-    )
-    .expect("valid metric")
-});
-
-/// Every result [`SIGNUP_POW_CHECKS`] counts, so each series reads 0 from the start.
-pub const SIGNUP_POW_RESULTS: [&str; 8] = [
-    "verified",
-    "missing",
-    "malformed",
-    "forged",
-    "expired",
-    "too_easy",
-    "wrong_nonce",
-    "reused",
-];
-
-/// Leading zero bits a new account's proof of work needs now; 0 while proofs are off. Set when
-/// a challenge is issued or a proof is checked.
-pub static SIGNUP_POW_DIFFICULTY: LazyLock<IntGauge> = LazyLock::new(|| {
-    IntGauge::new(
-        "coordinator_signup_pow_difficulty_bits",
-        "Leading zero bits a new account's proof of work needs, 0 while proofs are off",
-    )
-    .expect("valid metric")
-});
-
-/// Whether entries to Arkade competitions are paused because the Arkade server is failing
-/// batch steps (1) or not (0). Set where the pause is decided (`ArkadeHealth`).
-pub static ARKADE_UNAVAILABLE: LazyLock<IntGauge> = LazyLock::new(|| {
-    IntGauge::new(
-        "coordinator_arkade_unavailable",
-        "Whether entries are paused because the Arkade server is failing batch steps",
-    )
-    .expect("valid metric")
-});
-
-/// Whether the coordinator runs in settle-only mode (1) or takes new money (0). Set at start
-/// (`Coordinator::with_settle_only`).
-pub static SETTLE_ONLY: LazyLock<IntGauge> = LazyLock::new(|| {
-    IntGauge::new(
-        "coordinator_settle_only",
-        "Whether the coordinator settles what it owes and takes no new competitions, tickets or entries",
-    )
-    .expect("valid metric")
-});
-
-/// Lightning payouts held for an operator because LND reported a payment the database has no
-/// record of, for an amount the entry could be owed. Set by the restore reconciliation and when
-/// a hold is released.
-pub static PAYOUT_HOLDS: LazyLock<IntGauge> = LazyLock::new(|| {
-    IntGauge::new(
-        "coordinator_payout_holds",
-        "Lightning payouts held until an operator checks a payment LND made that the database does not know",
-    )
-    .expect("valid metric")
-});
-
-/// Whether the LND invoice subscription is connected (1) or not (0). While it is not, the
-/// invoice watcher polls at its fallback interval. Set by `SubscriptionHealth`.
-pub static LN_INVOICE_SUBSCRIPTION_UP: LazyLock<IntGauge> = LazyLock::new(|| {
-    IntGauge::new(
-        "coordinator_ln_invoice_subscription_up",
-        "Whether the LND invoice subscription is connected",
-    )
-    .expect("valid metric")
-});
-
-/// Whether the LND payment subscription is connected (1) or not (0). While it is not, the
-/// payout watcher polls at its fallback interval. Set by `SubscriptionHealth`.
-pub static LN_PAYMENT_SUBSCRIPTION_UP: LazyLock<IntGauge> = LazyLock::new(|| {
-    IntGauge::new(
-        "coordinator_ln_payment_subscription_up",
-        "Whether the LND payment subscription is connected",
-    )
-    .expect("valid metric")
-});
-
-/// Whether the Arkade subscription watching pending escrows is as it should be (1) or down (0).
-/// With no escrow pending there is nothing to subscribe to, and that reads 1 too: only a
-/// subscription that should be open and is not reads 0. See [`ESCROW_SUBSCRIPTION_ESCROWS`].
-pub static ESCROW_SUBSCRIPTION_UP: LazyLock<IntGauge> = LazyLock::new(|| {
-    IntGauge::new(
-        "coordinator_escrow_subscription_up",
-        "Whether the Arkade escrow subscription is open, or idle with no escrow pending (1), or down (0)",
-    )
-    .expect("valid metric")
-});
-
-/// How many pending escrows the open Arkade subscription watches; 0 while it is idle or down.
-pub static ESCROW_SUBSCRIPTION_ESCROWS: LazyLock<IntGauge> = LazyLock::new(|| {
-    IntGauge::new(
-        "coordinator_escrow_subscription_escrows",
-        "Pending escrows the open Arkade subscription watches, 0 while it is idle or down",
-    )
-    .expect("valid metric")
-});
-
-/// Competitions taking entries whose entry form cannot be completed because forecasts are
-/// missing. Set each time the leaderboards refresh the open competitions' weather.
-pub static ENTRY_FORM_UNAVAILABLE: LazyLock<IntGauge> = LazyLock::new(|| {
-    IntGauge::new(
-        "coordinator_entry_form_unavailable",
-        "Competitions taking entries whose entry form cannot be completed because forecasts are missing",
-    )
-    .expect("valid metric")
-});
-
-/// What the chain holds at the address of the coordinator's own key, where the closing
-/// transactions of settled contracts pay: its unspent outputs' total, in sats. NaN until read.
-pub static SETTLED_OUTPUTS_SAT: LazyLock<Gauge> = LazyLock::new(|| {
-    unknown(Gauge::new(
-        "coordinator_settled_contract_outputs_sat",
-        "Sats in unspent outputs at the coordinator key's address, where settled contracts pay",
-    ))
-});
-
-/// How many unspent outputs the chain holds at the coordinator key's address. NaN until read.
-pub static SETTLED_OUTPUTS: LazyLock<Gauge> = LazyLock::new(|| {
-    unknown(Gauge::new(
-        "coordinator_settled_contract_outputs",
-        "Unspent outputs at the coordinator key's address, where settled contracts pay",
-    ))
-});
-
-/// When the outputs at the coordinator key's address were last read, in UNIX seconds.
-pub static SETTLED_OUTPUTS_READ: LazyLock<Gauge> = LazyLock::new(|| {
-    unknown(Gauge::new(
-        "coordinator_settled_contract_outputs_read_timestamp_seconds",
-        "When the outputs at the coordinator key's address were last read",
-    ))
-});
-
-/// How long loading the operator's competition inventory took, by stage: `competitions` (the
-/// summary query), `queues` (the queued competitions' settings, entries and pools), `refunds`,
-/// `write_offs`, `encode`, and `total`.
-pub static OPERATOR_INVENTORY_LOAD_SECONDS: LazyLock<HistogramVec> = LazyLock::new(|| {
-    HistogramVec::new(
-        HistogramOpts::new(
-            "coordinator_operator_inventory_load_seconds",
-            "Time to load the operator's competition inventory, by stage",
-        )
-        .buckets(vec![0.05, 0.1, 0.25, 0.5, 1.0, 2.0, 5.0, 10.0, 30.0]),
-        &["stage"],
-    )
-    .expect("valid metric")
-});
-
-/// Every stage [`OPERATOR_INVENTORY_LOAD_SECONDS`] reports.
-pub const OPERATOR_INVENTORY_STAGES: [&str; 6] = [
-    "competitions",
-    "queues",
-    "refunds",
-    "write_offs",
-    "encode",
-    "total",
-];
-
-/// Loads of the operator's competition inventory, by result: `ok` or `failed`.
-pub static OPERATOR_INVENTORY_LOADS: LazyLock<IntCounterVec> = LazyLock::new(|| {
-    IntCounterVec::new(
-        Opts::new(
-            "coordinator_operator_inventory_loads_total",
-            "Loads of the operator's competition inventory, by result",
-        ),
-        &["result"],
-    )
-    .expect("valid metric")
-});
-
-/// When the operator's competition inventory last loaded, in UNIX seconds: the age of what the
-/// endpoint serves is the time since.
-pub static OPERATOR_INVENTORY_LOADED: LazyLock<Gauge> = LazyLock::new(|| {
-    unknown(Gauge::new(
-        "coordinator_operator_inventory_loaded_timestamp_seconds",
-        "When the operator's competition inventory last loaded",
-    ))
-});
-
-/// Requests for the operator's competition inventory answered 503, by why: `refreshing` (its
-/// load was still running when the request stopped waiting) or `failed` (the last load failed
-/// and nothing fresh enough is kept).
-pub static OPERATOR_INVENTORY_UNAVAILABLE: LazyLock<IntCounterVec> = LazyLock::new(|| {
-    IntCounterVec::new(
-        Opts::new(
-            "coordinator_operator_inventory_unavailable_total",
-            "Requests for the operator's competition inventory answered 503, by why",
-        ),
-        &["reason"],
-    )
-    .expect("valid metric")
-});
-
-/// Transactions the Arkade escrow subscription reported.
-pub static ESCROW_EVENTS: LazyLock<IntCounter> = LazyLock::new(|| {
-    IntCounter::new(
-        "coordinator_escrow_events_total",
-        "Transactions the Arkade escrow subscription reported",
-    )
-    .expect("valid metric")
-});
-
-/// ark-swapd's Ark wallet by balance, in sats, as the coordinator last read it: what may pay an
-/// escrow (`payable`), what waits at the boarding address for a batch (`boarding`), what is too
-/// close to expiry to pay one (`expiring`), and what a batch must recover (`recoverable`). NaN
-/// until a read reports it, so a missing observation never reads as an empty wallet.
-pub static ARK_WALLET_SAT: LazyLock<GaugeVec> = LazyLock::new(|| {
-    let gauge = GaugeVec::new(
-        Opts::new(
-            "coordinator_ark_wallet_sat",
-            "ark-swapd's Ark wallet by balance, in sats, at the last read",
-        ),
-        &["balance"],
-    )
-    .expect("valid metric");
-    for (balance, _) in ark_wallet_balances(&SwapWallet::default()) {
-        gauge.with_label_values(&[balance]).set(f64::NAN);
-    }
-    gauge
-});
-
-/// When the Ark wallet's first spendable VTXO expires, in UNIX seconds; NaN when none.
-pub static ARK_WALLET_EARLIEST_EXPIRY: LazyLock<Gauge> = LazyLock::new(|| {
-    unknown(Gauge::new(
-        "coordinator_ark_wallet_earliest_expiry_timestamp_seconds",
-        "When the Ark wallet's first spendable VTXO expires",
-    ))
-});
-
-/// When a batch last took one of ark-swapd's boards or renewals, in UNIX seconds.
-pub static ARK_WALLET_LAST_BOARD_SUCCESS: LazyLock<Gauge> = LazyLock::new(|| {
-    unknown(Gauge::new(
-        "coordinator_ark_wallet_last_board_success_timestamp_seconds",
-        "When a batch last took one of ark-swapd's boards or renewals",
-    ))
-});
-
-/// When the Arkade server last failed one of ark-swapd's boards or renewals, in UNIX seconds.
-pub static ARK_WALLET_LAST_BOARD_FAILURE: LazyLock<Gauge> = LazyLock::new(|| {
-    unknown(Gauge::new(
-        "coordinator_ark_wallet_last_board_failure_timestamp_seconds",
-        "When the Arkade server last failed one of ark-swapd's boards or renewals",
-    ))
-});
-
-/// When the coordinator last read ark-swapd's wallet, in UNIX seconds, so a stale reading shows.
-pub static ARK_WALLET_READ: LazyLock<Gauge> = LazyLock::new(|| {
-    unknown(Gauge::new(
-        "coordinator_ark_wallet_read_timestamp_seconds",
-        "When the coordinator last read ark-swapd's wallet",
-    ))
-});
-
-/// The balances `coordinator_ark_wallet_sat` reports, each with its value from `wallet`.
-fn ark_wallet_balances(wallet: &SwapWallet) -> [(&'static str, f64); 4] {
-    let sat = |value: Option<u64>| value.map_or(f64::NAN, |sat| sat as f64);
-    [
-        ("payable", sat(wallet.payable_sat)),
-        ("boarding", sat(wallet.boarding_sat)),
-        ("expiring", sat(wallet.expiring_sat)),
-        ("recoverable", sat(wallet.recoverable_sat)),
-    ]
-}
-
-/// A gauge that reads NaN until it is first set.
-fn unknown(gauge: prometheus::Result<Gauge>) -> Gauge {
-    let gauge = gauge.expect("valid metric");
-    gauge.set(f64::NAN);
-    gauge
-}
-
-fn timestamp(seconds: Option<i64>) -> f64 {
-    seconds.map_or(f64::NAN, |at| at as f64)
-}
-
 /// Record what a read of ark-swapd's wallet reported. A field an older ark-swapd leaves out
 /// reads NaN.
 pub fn record_ark_wallet(wallet: &SwapWallet, read_at: time::OffsetDateTime) {
-    for (balance, value) in ark_wallet_balances(wallet) {
-        ARK_WALLET_SAT.with_label_values(&[balance]).set(value);
-    }
-    ARK_WALLET_EARLIEST_EXPIRY.set(timestamp(wallet.earliest_expiry));
-    ARK_WALLET_LAST_BOARD_SUCCESS.set(timestamp(wallet.last_board_success_at));
-    ARK_WALLET_LAST_BOARD_FAILURE.set(timestamp(
-        wallet.last_board_failure.as_ref().map(|failure| failure.at),
-    ));
-    ARK_WALLET_READ.set(read_at.unix_timestamp() as f64);
-}
-
-/// Record a read of the outputs at the coordinator key's address.
-pub fn record_settled_outputs(outputs: u64, sats: u64, read_at: time::OffsetDateTime) {
-    SETTLED_OUTPUTS.set(outputs as f64);
-    SETTLED_OUTPUTS_SAT.set(sats as f64);
-    SETTLED_OUTPUTS_READ.set(read_at.unix_timestamp() as f64);
-}
-
-/// Record a payout reaching its final result for the first time.
-pub fn record_payout_result(succeeded: bool) {
-    PAYOUT_ATTEMPTS
-        .with_label_values(&[if succeeded { "succeeded" } else { "failed" }])
-        .inc();
-}
-
-/// Record a failed send of a payout invoice. `reason` comes from
-/// [`classify_payment_failure`](crate::infra::lightning::classify_payment_failure).
-pub fn record_payout_send_failure(reason: &'static str) {
-    PAYOUT_SEND_FAILURES.with_label_values(&[reason]).inc();
-}
-
-/// Record a refused write of a payment outcome; `reason` is one of
-/// [`PAYMENT_PERSIST_FAILURE_REASONS`].
-pub fn record_payment_persist_failure(reason: &'static str) {
-    PAYMENT_PERSIST_FAILURES.with_label_values(&[reason]).inc();
+    coordinator_metrics::record_ark_wallet_snapshot(
+        &ArkWalletSnapshot {
+            payable_sat: wallet.payable_sat,
+            boarding_sat: wallet.boarding_sat,
+            expiring_sat: wallet.expiring_sat,
+            recoverable_sat: wallet.recoverable_sat,
+            earliest_expiry: wallet.earliest_expiry,
+            last_board_success_at: wallet.last_board_success_at,
+            last_board_failure_at: wallet.last_board_failure.as_ref().map(|failure| failure.at),
+        },
+        read_at,
+    );
 }
 
 /// The coordinator's metrics and what they are computed from.
@@ -638,7 +142,12 @@ impl Metrics {
         background_threads: Arc<HashMap<String, JoinHandle<()>>>,
     ) -> Result<Self, prometheus::Error> {
         let registry = Registry::new();
-        memory::register(&registry)?;
+        coordinator_metrics::register_process_metrics(&registry)?;
+        registry.register(Box::new(PAYOUT_SEND_FAILURES.clone()))?;
+        for reason in PAYMENT_FAILURE_REASONS {
+            PAYOUT_SEND_FAILURES.with_label_values(&[reason]);
+        }
+
         let gauge_vec = |name: &str, help: &str, label: &str| {
             let gauge = IntGaugeVec::new(Opts::new(name, help), &[label])?;
             registry.register(Box::new(gauge.clone()))?;
@@ -721,134 +230,6 @@ impl Metrics {
             .with_label_values(&[env!("CARGO_PKG_VERSION")])
             .set(1);
         metrics.registry.register(Box::new(build_info))?;
-        metrics
-            .registry
-            .register(Box::new(PAYOUT_ATTEMPTS.clone()))?;
-        metrics
-            .registry
-            .register(Box::new(PAYOUT_SEND_FAILURES.clone()))?;
-        metrics
-            .registry
-            .register(Box::new(PAYMENT_PERSIST_FAILURES.clone()))?;
-        metrics
-            .registry
-            .register(Box::new(COMPETITION_STEP_FAILURES.clone()))?;
-        metrics
-            .registry
-            .register(Box::new(ARKADE_UNAVAILABLE.clone()))?;
-        metrics.registry.register(Box::new(SETTLE_ONLY.clone()))?;
-        metrics
-            .registry
-            .register(Box::new(SIGNUP_POW_CHECKS.clone()))?;
-        metrics
-            .registry
-            .register(Box::new(SIGNUP_POW_DIFFICULTY.clone()))?;
-        for result in SIGNUP_POW_RESULTS {
-            SIGNUP_POW_CHECKS.with_label_values(&[result]);
-        }
-        metrics.registry.register(Box::new(PAYOUT_HOLDS.clone()))?;
-        metrics
-            .registry
-            .register(Box::new(RECOVERY_RELAY_PUBLISHES.clone()))?;
-        metrics
-            .registry
-            .register(Box::new(RECOVERY_DELIVERY_PUBLISHES.clone()))?;
-        metrics
-            .registry
-            .register(Box::new(RECOVERY_OUTBOX_DEPTH.clone()))?;
-        metrics
-            .registry
-            .register(Box::new(RECOVERY_RECORDS_LIVE.clone()))?;
-        metrics
-            .registry
-            .register(Box::new(RECOVERY_RECORDS_SETTLED.clone()))?;
-        metrics
-            .registry
-            .register(Box::new(RECOVERY_DELETIONS.clone()))?;
-        metrics
-            .registry
-            .register(Box::new(RECOVERY_RELAY_MISSING.clone()))?;
-        metrics
-            .registry
-            .register(Box::new(RECOVERY_REPUBLISHED.clone()))?;
-        metrics
-            .registry
-            .register(Box::new(LN_INVOICE_SUBSCRIPTION_UP.clone()))?;
-        metrics
-            .registry
-            .register(Box::new(LN_PAYMENT_SUBSCRIPTION_UP.clone()))?;
-        metrics
-            .registry
-            .register(Box::new(ESCROW_SUBSCRIPTION_UP.clone()))?;
-        metrics
-            .registry
-            .register(Box::new(ESCROW_SUBSCRIPTION_ESCROWS.clone()))?;
-        metrics.registry.register(Box::new(ESCROW_EVENTS.clone()))?;
-        metrics.registry.register(Box::new(CPFP_BUMPS.clone()))?;
-        metrics.registry.register(Box::new(CPFP_FEES_SAT.clone()))?;
-        metrics
-            .registry
-            .register(Box::new(TELEMETRY_EVENTS_DROPPED.clone()))?;
-        for tx in CPFP_TXS {
-            for result in CPFP_RESULTS {
-                CPFP_BUMPS.with_label_values(&[tx, result]);
-            }
-        }
-        metrics
-            .registry
-            .register(Box::new(ENTRY_FORM_UNAVAILABLE.clone()))?;
-        metrics
-            .registry
-            .register(Box::new(ARK_WALLET_SAT.clone()))?;
-        metrics
-            .registry
-            .register(Box::new(OPERATOR_INVENTORY_LOAD_SECONDS.clone()))?;
-        metrics
-            .registry
-            .register(Box::new(OPERATOR_INVENTORY_LOADS.clone()))?;
-        metrics
-            .registry
-            .register(Box::new(OPERATOR_INVENTORY_UNAVAILABLE.clone()))?;
-        for gauge in [
-            &*OPERATOR_INVENTORY_LOADED,
-            &*ARK_WALLET_EARLIEST_EXPIRY,
-            &*ARK_WALLET_LAST_BOARD_SUCCESS,
-            &*ARK_WALLET_LAST_BOARD_FAILURE,
-            &*ARK_WALLET_READ,
-            &*SETTLED_OUTPUTS_SAT,
-            &*SETTLED_OUTPUTS,
-            &*SETTLED_OUTPUTS_READ,
-        ] {
-            metrics.registry.register(Box::new(gauge.clone()))?;
-        }
-        // Show both results from the start, so a rate over them is defined.
-        for result in ["succeeded", "failed"] {
-            PAYOUT_ATTEMPTS.with_label_values(&[result]);
-        }
-        for stage in OPERATOR_INVENTORY_STAGES {
-            OPERATOR_INVENTORY_LOAD_SECONDS.with_label_values(&[stage]);
-        }
-        for result in ["ok", "failed"] {
-            OPERATOR_INVENTORY_LOADS.with_label_values(&[result]);
-        }
-        for reason in ["refreshing", "failed"] {
-            OPERATOR_INVENTORY_UNAVAILABLE.with_label_values(&[reason]);
-        }
-        for reason in PAYMENT_FAILURE_REASONS {
-            PAYOUT_SEND_FAILURES.with_label_values(&[reason]);
-        }
-        for reason in PAYMENT_PERSIST_FAILURE_REASONS {
-            PAYMENT_PERSIST_FAILURES.with_label_values(&[reason]);
-        }
-        for result in ["accepted", "failed"] {
-            RECOVERY_RELAY_PUBLISHES.with_label_values(&[result]);
-            for class in ["operator", "player"] {
-                RECOVERY_DELIVERY_PUBLISHES.with_label_values(&[class, result]);
-            }
-        }
-        for kind in RECOVERY_RECORD_KINDS {
-            RECOVERY_DELETIONS.with_label_values(&[kind]);
-        }
         Ok(metrics)
     }
 
@@ -1108,21 +489,35 @@ mod tests {
 
     /// Each balance ark-swapd reports is exported as it is; one an older ark-swapd leaves out is
     /// NaN, never zero.
-    #[test]
-    fn ark_wallet_balances_keep_missing_ones_unknown() {
+    #[tokio::test]
+    async fn ark_wallet_balances_keep_missing_ones_unknown() {
+        let directory = tempfile::tempdir().unwrap();
+        let (metrics, database) = metrics(&directory).await;
         let wallet: SwapWallet = serde_json::from_str(
             r#"{"boarding_address":"tb1p","payable_sat":142572,"expiring_sat":0,"boarding_sat":0,
                 "earliest_expiry":1791344880,"last_board_success_at":1791022847}"#,
         )
         .unwrap();
-        let balances = ark_wallet_balances(&wallet);
-        assert_eq!(balances[0], ("payable", 142_572.0));
-        assert_eq!(balances[1], ("boarding", 0.0));
-        assert_eq!(balances[2], ("expiring", 0.0));
-        assert_eq!(balances[3].0, "recoverable");
-        assert!(balances[3].1.is_nan(), "not reported");
-        assert_eq!(timestamp(wallet.earliest_expiry), 1_791_344_880.0);
-        assert!(timestamp(None).is_nan());
+        assert_eq!(wallet.recoverable_sat, None);
+        assert!(wallet.last_board_failure.is_none());
+
+        let read_at = time::OffsetDateTime::from_unix_timestamp(1_791_022_900).unwrap();
+        record_ark_wallet(&wallet, read_at);
+
+        let body = metrics.render().await;
+        for expected in [
+            "coordinator_ark_wallet_sat{balance=\"payable\"} 142572",
+            "coordinator_ark_wallet_sat{balance=\"boarding\"} 0",
+            "coordinator_ark_wallet_sat{balance=\"expiring\"} 0",
+            "coordinator_ark_wallet_sat{balance=\"recoverable\"} NaN",
+            "coordinator_ark_wallet_earliest_expiry_timestamp_seconds 1791344880",
+            "coordinator_ark_wallet_last_board_success_timestamp_seconds 1791022847",
+            "coordinator_ark_wallet_last_board_failure_timestamp_seconds NaN",
+            "coordinator_ark_wallet_read_timestamp_seconds 1791022900",
+        ] {
+            assert!(body.contains(expected), "missing {expected} in:\n{body}");
+        }
+        database.close().await.unwrap();
     }
 
     #[tokio::test]

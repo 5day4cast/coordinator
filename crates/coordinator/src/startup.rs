@@ -1069,7 +1069,14 @@ pub async fn build_app(
     )?);
     leaderboards.spawn_refresher(&tracker, cancel_token.clone());
     admin_weather.spawn_refresher(&tracker, cancel_token.clone());
-    admin_monitoring.spawn_refresher(&tracker, cancel_token.clone(), coordinator.clone());
+    let keymeld_capabilities = coordinator.is_keymeld_enabled().then(|| {
+        let coordinator = coordinator.clone();
+        move || {
+            let coordinator = coordinator.clone();
+            async move { coordinator.admin_keymeld_capabilities().await }
+        }
+    });
+    admin_monitoring.spawn_refresher(&tracker, cancel_token.clone(), keymeld_capabilities);
     // Kickoffs, payouts and refunds leave glibc holding what they freed; hand it back after.
     crate::infra::allocator::spawn_trimmer(&tracker, cancel_token.clone());
     if let Some(recovery) = recovery.clone() {
@@ -1106,7 +1113,7 @@ pub async fn build_app(
     // Feedback is kept in the users database; its alerts go out from one coordinator.
     let feedback_store = crate::domain::feedback::FeedbackStore::new(users_db_clone.clone());
     if config.feedback_settings.enabled {
-        match crate::infra::feedback_alerts::FeedbackAlerts::from_settings(
+        match crate::domain::feedback::alerts::FeedbackAlerts::from_settings(
             &config.feedback_settings,
         ) {
             Ok(Some(alerts)) => Arc::new(alerts).spawn(

@@ -7,7 +7,7 @@ use anyhow::{ensure, Context};
 use coordinator_core::request_context::ParentRequestId;
 use futures::{stream, StreamExt};
 use serde::Deserialize;
-use std::{collections::BTreeMap, sync::Arc, time::Duration};
+use std::{collections::BTreeMap, future::Future, sync::Arc, time::Duration};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
 pub enum Panel {
@@ -152,27 +152,35 @@ impl AdminMonitoring {
     }
     /// The last capability check, refreshed in the background. A page waits only
     /// when there is no check yet.
-    pub async fn read_capabilities(
+    pub async fn read_capabilities_with<F, Fut>(
         self: &Arc<Self>,
-        coordinator: Arc<crate::domain::Coordinator>,
-    ) -> Cached<crate::infra::keymeld::PayoutCapabilities> {
-        self.read_capabilities_within(coordinator, CAPABILITIES_TTL, PAGE_WAIT)
+        fetch: F,
+    ) -> Cached<crate::infra::keymeld::PayoutCapabilities>
+    where
+        F: FnOnce() -> Fut + Send + 'static,
+        Fut: Future<Output = anyhow::Result<crate::infra::keymeld::PayoutCapabilities>>
+            + Send
+            + 'static,
+    {
+        self.read_capabilities_within(fetch, CAPABILITIES_TTL, PAGE_WAIT)
             .await
     }
 
-    pub(super) async fn read_capabilities_within(
+    pub(super) async fn read_capabilities_within<F, Fut>(
         self: &Arc<Self>,
-        coordinator: Arc<crate::domain::Coordinator>,
+        fetch: F,
         ttl: Duration,
         wait: Duration,
-    ) -> Cached<crate::infra::keymeld::PayoutCapabilities> {
+    ) -> Cached<crate::infra::keymeld::PayoutCapabilities>
+    where
+        F: FnOnce() -> Fut + Send + 'static,
+        Fut: Future<Output = anyhow::Result<crate::infra::keymeld::PayoutCapabilities>>
+            + Send
+            + 'static,
+    {
         self.capabilities
             .get((), ttl, wait, move || async move {
-                tokio::time::timeout(
-                    Duration::from_secs(8),
-                    coordinator.admin_keymeld_capabilities(),
-                )
-                .await?
+                tokio::time::timeout(Duration::from_secs(8), fetch()).await?
             })
             .await
     }

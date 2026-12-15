@@ -141,24 +141,6 @@ mod tests {
         let contract_rate = super::super::fee_rate_from_estimate(estimate).unwrap();
         assert_eq!(contract_rate.to_sat_per_kwu(), 320);
         assert_eq!(contract_rate.to_sat_per_vb_ceil(), 2);
-
-        let check = crate::domain::KickoffCheck::evaluate(
-            &crate::config::NetworkFeeSettings::default(),
-            &crate::config::KickoffCheckSettings::default(),
-            crate::domain::KickoffPool {
-                players: 3,
-                paid_places: 1,
-                pot_sats: 15_000,
-                paid_sats: 1794,
-                template_min_players: 2,
-                anchor_vbytes: 0,
-            },
-            contract_rate,
-            bitcoin::FeeRate::from_sat_per_vb_u32(100),
-            time::OffsetDateTime::now_utc(),
-        )
-        .unwrap();
-        assert!(check.passed);
     }
 
     #[test]

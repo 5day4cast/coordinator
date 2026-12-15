@@ -19,7 +19,7 @@ use log::{info, warn};
 use time::{Duration, OffsetDateTime};
 
 /// How long a server failure pauses entries when nothing succeeds after it.
-pub const DEFAULT_ARKADE_OUTAGE_SECS: u64 = 15 * 60;
+pub use coordinator_config::DEFAULT_ARKADE_OUTAGE_SECS;
 
 /// Whether the Arkade server is unavailable at `now`: its last failure is newer than its last
 /// success, and less than `window` old.

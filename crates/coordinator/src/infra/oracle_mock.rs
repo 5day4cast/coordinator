@@ -18,7 +18,7 @@ use super::oracle::{
     StreakPickOutcome, StreakRoundPick, StreakRoundStatus, StreakRoundView, StreakStanding,
     SubmitStreakPick,
 };
-use crate::domain::CreateEvent;
+use coordinator_core::competition::CreateEvent;
 
 #[derive(Debug, Clone)]
 pub struct Outcome {
@@ -557,7 +557,7 @@ mod tests {
             number_of_places_win: 1,
             total_allowed_entries: 10,
             entry_fee: 1000,
-            coordinator_fee: crate::domain::CoordinatorFee::whole_percent(10),
+            coordinator_fee: coordinator_core::coordinator_fee::CoordinatorFee::whole_percent(10),
             total_competition_pool: 9000,
             relative_locktime_block_delta: None,
             unlisted: false,

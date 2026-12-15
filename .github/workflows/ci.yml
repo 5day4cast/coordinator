@@ -95,6 +95,8 @@ jobs:
             e2e:
               - 'crates/coordinator/**'
               - 'crates/coordinator-cli/**'
+              - 'crates/coordinator-config/**'
+              - 'crates/coordinator-metrics/**'
               - 'crates/coordinator-templates/**'
               - 'crates/coordinator-ui-assets/**'
               - 'crates/coordinator-core/**'

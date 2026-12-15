@@ -1,10 +1,22 @@
-//! Architectural boundary guard enforcing zero reverse imports from `domain` or `infra`
-//! back into `api` or `templates` (both production and test code).
+//! Architectural boundary guards enforcing:
+//! - zero reverse imports from `domain` or `infra` back into `api` or `templates`
+//! - zero reverse imports from `infra` into `domain`, `config`, `metrics`, or `maud`
+//!   (both production and test code).
 
 use std::path::{Path, PathBuf};
 
-const FORBIDDEN_ROOTS: &[&str] = &["api", "templates"];
-const FORBIDDEN_CRATES: &[&str] = &["coordinator_templates"];
+const PRESENTATION_ROOTS: &[&str] = &["api", "templates"];
+const PRESENTATION_CRATES: &[&str] = &["coordinator_templates"];
+const INFRA_FORBIDDEN_ROOTS: &[&str] = &[
+    "api",
+    "templates",
+    "domain",
+    "config",
+    "metrics",
+    "startup",
+    "satellite_sync",
+];
+const INFRA_FORBIDDEN_CRATES: &[&str] = &["coordinator_templates", "maud"];
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Token {
@@ -253,17 +265,21 @@ fn skip_raw_string(bytes: &[u8], start: usize, line: &mut usize) -> Option<usize
     Some(len)
 }
 
-/// Find every reference to `crate::api`, `crate::templates`, `crate::{ ..., api::..., templates::... }`,
-/// `super::...::(api|templates)`, or direct `coordinator_templates::` imports in `source`.
-/// Returns `(line, forbidden_root)` pairs.
-fn find_forbidden_back_imports(source: &str) -> Vec<(usize, String)> {
+/// Find every reference to `crate::<root>`, `crate::{ ..., <root>::... }`,
+/// `super::...::<root>`, or direct `<crate>::` imports in `source`.
+/// Returns `(line, forbidden_name)` pairs.
+fn find_forbidden_back_imports(
+    source: &str,
+    forbidden_roots: &[&str],
+    forbidden_crates: &[&str],
+) -> Vec<(usize, String)> {
     let tokens = tokenize_rust(source);
     let mut violations = Vec::new();
     let mut i = 0;
 
     while i < tokens.len() {
         if let Token::Ident(name, line) = &tokens[i] {
-            if FORBIDDEN_CRATES.contains(&name.as_str()) {
+            if forbidden_crates.contains(&name.as_str()) {
                 let preceded_by_colon = i > 0 && matches!(tokens[i - 1], Token::ColonColon);
                 let is_root_path = if preceded_by_colon {
                     // Leading `::coordinator_templates::...` is root-anchored when not preceded by
@@ -339,7 +355,7 @@ fn find_forbidden_back_imports(source: &str) -> Vec<(usize, String)> {
         }
 
         match tokens.get(j) {
-            Some(Token::Ident(name, line)) if FORBIDDEN_ROOTS.contains(&name.as_str()) => {
+            Some(Token::Ident(name, line)) if forbidden_roots.contains(&name.as_str()) => {
                 violations.push((*line, name.clone()));
             }
             Some(Token::LBrace) => {
@@ -363,7 +379,7 @@ fn find_forbidden_back_imports(source: &str) -> Vec<(usize, String)> {
                         Token::Ident(name, line)
                             if depth == 1
                                 && at_item_start
-                                && FORBIDDEN_ROOTS.contains(&name.as_str()) =>
+                                && forbidden_roots.contains(&name.as_str()) =>
                         {
                             violations.push((*line, name.clone()));
                             at_item_start = false;
@@ -417,7 +433,9 @@ fn domain_and_infra_have_no_reverse_imports_into_api_or_templates() {
     for file in files {
         let source = std::fs::read_to_string(&file)
             .unwrap_or_else(|err| panic!("failed to read {}: {err}", file.display()));
-        for (line, root) in find_forbidden_back_imports(&source) {
+        for (line, root) in
+            find_forbidden_back_imports(&source, PRESENTATION_ROOTS, PRESENTATION_CRATES)
+        {
             let rel = file.strip_prefix(manifest_dir).unwrap_or(&file);
             violations.push(format!(
                 "{}:{line}: forbidden import of `{root}`",
@@ -434,48 +452,97 @@ fn domain_and_infra_have_no_reverse_imports_into_api_or_templates() {
 }
 
 #[test]
+fn infra_has_no_reverse_imports_into_domain_config_metrics_or_maud() {
+    let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let mut files = Vec::new();
+    collect_rs_files(&manifest_dir.join("src/infra"), &mut files);
+    assert!(
+        files.len() >= 15,
+        "expected to audit infra Rust sources, found only {} files",
+        files.len()
+    );
+
+    let mut violations = Vec::new();
+    for file in files {
+        let source = std::fs::read_to_string(&file)
+            .unwrap_or_else(|err| panic!("failed to read {}: {err}", file.display()));
+        for (line, root) in
+            find_forbidden_back_imports(&source, INFRA_FORBIDDEN_ROOTS, INFRA_FORBIDDEN_CRATES)
+        {
+            let rel = file.strip_prefix(manifest_dir).unwrap_or(&file);
+            violations.push(format!(
+                "{}:{line}: forbidden import of `{root}` in infra/",
+                rel.display()
+            ));
+        }
+    }
+
+    assert!(
+        violations.is_empty(),
+        "infra/ must not import from crate::domain, crate::config, crate::metrics, crate::startup, crate::satellite_sync, crate::api, crate::templates, or maud:\n{}",
+        violations.join("\n")
+    );
+}
+
+#[test]
 fn back_import_scanner_catches_direct_grouped_inline_and_super_imports_only() {
+    let scan_presentation =
+        |src: &str| find_forbidden_back_imports(src, PRESENTATION_ROOTS, PRESENTATION_CRATES);
+    let scan_infra =
+        |src: &str| find_forbidden_back_imports(src, INFRA_FORBIDDEN_ROOTS, INFRA_FORBIDDEN_CRATES);
+
     assert_eq!(
-        find_forbidden_back_imports("use crate::api::request_context::ParentRequestId;"),
+        scan_presentation("use crate::api::request_context::ParentRequestId;"),
         vec![(1, "api".to_owned())]
     );
     assert_eq!(
-        find_forbidden_back_imports("use crate::templates::pages::competitions::Tab;"),
+        scan_presentation("use crate::templates::pages::competitions::Tab;"),
         vec![(1, "templates".to_owned())]
     );
     assert_eq!(
-        find_forbidden_back_imports(
+        scan_presentation(
             "use crate::{\n    domain::Error,\n    api::routes::RegisterPayload,\n    templates::format,\n};"
         ),
         vec![(3, "api".to_owned()), (4, "templates".to_owned())]
     );
     assert_eq!(
-        find_forbidden_back_imports("fn f() { let _ = crate::api::routes::Foo::new(); }"),
+        scan_presentation("fn f() { let _ = crate::api::routes::Foo::new(); }"),
         vec![(1, "api".to_owned())]
     );
     assert_eq!(
-        find_forbidden_back_imports("use super::super::api::extractors::create_auth_event;"),
+        scan_presentation("use super::super::api::extractors::create_auth_event;"),
         vec![(1, "api".to_owned())]
     );
     assert_eq!(
-        find_forbidden_back_imports("use coordinator_templates::pages::competitions::Tab;"),
+        scan_presentation("use coordinator_templates::pages::competitions::Tab;"),
         vec![(1, "coordinator_templates".to_owned())]
     );
     assert_eq!(
-        find_forbidden_back_imports("fn f() { let _ = ::coordinator_templates::foo; }"),
+        scan_presentation("fn f() { let _ = ::coordinator_templates::foo; }"),
         vec![(1, "coordinator_templates".to_owned())]
     );
     assert_eq!(
-        find_forbidden_back_imports("use ::coordinator_templates::pages::competitions::Tab;"),
+        scan_presentation("use ::coordinator_templates::pages::competitions::Tab;"),
         vec![(1, "coordinator_templates".to_owned())]
     );
     assert_eq!(
-        find_forbidden_back_imports("use coordinator_templates as t;"),
+        scan_presentation("use coordinator_templates as t;"),
         vec![(1, "coordinator_templates".to_owned())]
     );
     assert_eq!(
-        find_forbidden_back_imports("extern crate coordinator_templates;"),
+        scan_presentation("extern crate coordinator_templates;"),
         vec![(1, "coordinator_templates".to_owned())]
+    );
+    assert_eq!(
+        scan_infra("use crate::{\n    domain::Coordinator,\n    config::DBSettings,\n    metrics::CPFP_BUMPS,\n    startup::AppState,\n    satellite_sync::run,\n};\nuse maud::html;"),
+        vec![
+            (2, "domain".to_owned()),
+            (3, "config".to_owned()),
+            (4, "metrics".to_owned()),
+            (5, "startup".to_owned()),
+            (6, "satellite_sync".to_owned()),
+            (8, "maud".to_owned()),
+        ]
     );
 
     // Comments, strings, raw strings, external crates, and non-root submodules are allowed.
@@ -489,5 +556,14 @@ fn back_import_scanner_catches_direct_grouped_inline_and_super_imports_only() {
         const CHAR: char = '\'';
         fn lifetime<'a>(x: &'a str) -> &'a str { x }
     "###;
-    assert_eq!(find_forbidden_back_imports(allowed), Vec::new());
+    assert_eq!(scan_presentation(allowed), Vec::new());
+
+    let allowed_infra = r###"
+        /// `crate::domain::Coordinator` in docs is ignored.
+        use coordinator_config::DBSettings;
+        use coordinator_metrics::allocator_trimmed;
+        use coordinator_core::PaymentStatus;
+        use crate::infra::secrets::get_key;
+    "###;
+    assert_eq!(scan_infra(allowed_infra), Vec::new());
 }

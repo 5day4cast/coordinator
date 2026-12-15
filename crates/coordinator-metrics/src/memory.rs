@@ -1,6 +1,6 @@
-//! Read-only process and allocator accounting, plus counts of the trims
-//! [`crate::infra::allocator`] makes. RSS includes live allocations and retained pages; glibc's
-//! free arena bytes are reusable, not necessarily resident or reclaimable.
+//! Read-only process and allocator accounting, plus counts of the trims the allocator
+//! watcher makes. RSS includes live allocations and retained pages; glibc's free arena
+//! bytes are reusable, not necessarily resident or reclaimable.
 use prometheus::{
     Gauge, Histogram, HistogramOpts, HistogramVec, IntCounter, IntCounterVec, IntGauge,
     IntGaugeVec, Opts, Registry,
@@ -42,8 +42,9 @@ static SWAP: LazyLock<Gauge> = LazyLock::new(|| {
 });
 static ALLOCATED: LazyLock<Gauge> = LazyLock::new(|| {
     unknown(Gauge::new(
-    "coordinator_allocator_in_use_bytes", "glibc in-use arena chunks plus separately mapped allocations; not a Rust live-object count",
-))
+        "coordinator_allocator_in_use_bytes",
+        "glibc in-use arena chunks plus separately mapped allocations; not a Rust live-object count",
+    ))
 });
 static FREE: LazyLock<Gauge> = LazyLock::new(|| {
     unknown(Gauge::new(
@@ -73,10 +74,23 @@ static TRIMMED: LazyLock<IntCounter> = LazyLock::new(|| {
 });
 static CHECKPOINT: LazyLock<HistogramVec> = LazyLock::new(|| {
     HistogramVec::new(
-    HistogramOpts::new("coordinator_checkpoint_plaintext_bytes", "Confidential checkpoint plaintext bytes per write or authenticated read. Format-1 writes and all reads count the whole document; format-2 writes count only the fields and journal entries serialized for that write")
-        .buckets(vec![65_536., 262_144., 1_048_576., 4_194_304., 16_777_216., 67_108_864., 268_435_456., 536_870_912.]),
-    &["format", "operation"],
-).expect("valid metric")
+        HistogramOpts::new(
+            "coordinator_checkpoint_plaintext_bytes",
+            "Confidential checkpoint plaintext bytes per write or authenticated read. Format-1 writes and all reads count the whole document; format-2 writes count only the fields and journal entries serialized for that write",
+        )
+        .buckets(vec![
+            65_536.,
+            262_144.,
+            1_048_576.,
+            4_194_304.,
+            16_777_216.,
+            67_108_864.,
+            268_435_456.,
+            536_870_912.,
+        ]),
+        &["format", "operation"],
+    )
+    .expect("valid metric")
 });
 
 static CHECKPOINT_BUFFER: LazyLock<Histogram> = LazyLock::new(|| {
@@ -99,7 +113,7 @@ static CHECKPOINT_BUFFER: LazyLock<Histogram> = LazyLock::new(|| {
     .expect("valid metric")
 });
 
-pub(crate) fn checkpoint_encode_buffer_bytes(bytes: usize) {
+pub fn checkpoint_encode_buffer_bytes(bytes: usize) {
     CHECKPOINT_BUFFER.observe(bytes as f64);
 }
 
@@ -119,7 +133,7 @@ static CHECKPOINT_WRITTEN: LazyLock<IntCounterVec> = LazyLock::new(|| {
 });
 
 /// Count `bytes` of one kind that a committed checkpoint write stored.
-pub(crate) fn checkpoint_written_bytes(kind: &'static str, bytes: usize) {
+pub fn checkpoint_written_bytes(kind: &'static str, bytes: usize) {
     CHECKPOINT_WRITTEN
         .with_label_values(&[kind])
         .inc_by(bytes as u64);
@@ -175,7 +189,7 @@ static DATABASE_FREE: LazyLock<IntGauge> = LazyLock::new(|| {
 });
 
 /// Count `rows` of one kind, with their sealed `bytes`, that signing-state retention deleted.
-pub(crate) fn checkpoint_deleted(kind: &'static str, rows: u64, bytes: u64) {
+pub fn checkpoint_deleted(kind: &'static str, rows: u64, bytes: u64) {
     CHECKPOINT_DELETED_ROWS
         .with_label_values(&[kind])
         .inc_by(rows);
@@ -186,7 +200,7 @@ pub(crate) fn checkpoint_deleted(kind: &'static str, rows: u64, bytes: u64) {
 
 /// Record how many paid-out competitions' signing state waits out its retention period, and
 /// how many are due for deletion.
-pub(crate) fn checkpoint_retention(waiting: usize, due: usize) {
+pub fn checkpoint_retention(waiting: usize, due: usize) {
     for (state, competitions) in CHECKPOINT_RETENTION_STATES.into_iter().zip([waiting, due]) {
         CHECKPOINT_RETENTION
             .with_label_values(&[state])
@@ -195,11 +209,11 @@ pub(crate) fn checkpoint_retention(waiting: usize, due: usize) {
 }
 
 /// Record the bytes of the competitions database's free pages.
-pub(crate) fn competitions_db_free_bytes(bytes: i64) {
+pub fn competitions_db_free_bytes(bytes: i64) {
     DATABASE_FREE.set(bytes);
 }
 
-pub(super) fn register(registry: &Registry) -> prometheus::Result<()> {
+pub fn register(registry: &Registry) -> prometheus::Result<()> {
     for gauge in [
         &*RESIDENT,
         &*RESIDENT_PEAK,
@@ -234,20 +248,20 @@ pub(super) fn register(registry: &Registry) -> prometheus::Result<()> {
 }
 
 /// Count one trim, and the drop in [`anonymous_footprint_bytes`] across it.
-pub(crate) fn allocator_trimmed(released: u64) {
+pub fn allocator_trimmed(released: u64) {
     TRIMS.inc();
     TRIMMED.inc_by(released);
 }
 
 /// Resident anonymous pages plus swapped ones: what the process holds whether or not the
 /// kernel has moved it to swap. `None` where `/proc/self/status` cannot be read.
-pub(crate) fn anonymous_footprint_bytes() -> Option<u64> {
+pub fn anonymous_footprint_bytes() -> Option<u64> {
     let status = std::fs::read_to_string("/proc/self/status").ok()?;
     status_bytes(&status, "RssAnon")?.checked_add(status_bytes(&status, "VmSwap")?)
 }
 
 /// Fixed labels only; checkpoint contents and session identifiers never become metrics.
-pub(crate) fn checkpoint_bytes(format: &'static str, operation: &'static str, bytes: usize) {
+pub fn checkpoint_bytes(format: &'static str, operation: &'static str, bytes: usize) {
     CHECKPOINT
         .with_label_values(&[format, operation])
         .observe(bytes as f64);
@@ -271,7 +285,7 @@ fn status_bytes(status: &str, field: &str) -> Option<u64> {
 /// these gauges matter. Scrapes therefore share one read for [`ALLOCATOR_REFRESH_INTERVAL`],
 /// taken on the blocking pool instead of an async worker.
 #[derive(Default)]
-pub(super) struct AllocatorSample(Mutex<Option<(Instant, Option<AllocatorBytes>)>>);
+pub struct AllocatorSample(Mutex<Option<(Instant, Option<AllocatorBytes>)>>);
 
 impl AllocatorSample {
     /// What `read` returns, or the last read while it is younger than
@@ -294,7 +308,7 @@ impl AllocatorSample {
 }
 
 /// Refresh the process gauges, and the allocator gauges from `allocator`.
-pub(super) async fn refresh(allocator: &AllocatorSample) {
+pub async fn refresh(allocator: &AllocatorSample) {
     if let Ok(status) = std::fs::read_to_string("/proc/self/status") {
         for (gauge, field) in [
             (&*RESIDENT, "VmRSS"),

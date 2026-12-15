@@ -1,19 +1,15 @@
-use crate::config::KeymeldSettings;
 use crate::infra::db::DBConnection;
 use async_trait::async_trait;
+use coordinator_config::KeymeldSettings;
 use coordinator_core::RegistrationAssignment;
 use coordinator_escrow::authorization::PayoutPolicy;
 use dlctix::{Outcome, OutcomeIndex, PayoutWeights};
 use keymeld_core::authorization::EnclaveRecipientAuthorization;
 use keymeld_core::crypto::SessionSecret;
 use keymeld_core::escrow::SignedEscrowPolicy;
-#[cfg(test)]
-mod confidential_integration_tests;
 mod confidential_service;
 mod confidential_store;
 mod protocol_parts;
-#[cfg(test)]
-mod queued_integration_tests;
 pub use coordinator_escrow::{
     payout::ContractCommitment,
     payout_capabilities::PayoutCapabilities,

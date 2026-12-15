@@ -59,7 +59,7 @@ paths = [
   "crates/coordinator/src/api/routes/pages/feedback.rs",
   "crates/coordinator/src/api/routes/pages/mainnet_signup.rs",
 ]
-nextest_filter = "test(domain::leaderboard::) or test(domain::feedback::) or test(domain::mainnet_signup::) or test(api::routes::pages::feedback::) or test(api::routes::pages::leaderboard_tests::) or test(api::routes::pages::mainnet_signup::) or test(startup_tests::feedback_) or test(startup_tests::mainnet_signup_) or test(infra::feedback_alerts::)"
+nextest_filter = "test(domain::leaderboard::) or test(domain::feedback::) or test(domain::mainnet_signup::) or test(api::routes::pages::feedback::) or test(api::routes::pages::leaderboard_tests::) or test(api::routes::pages::mainnet_signup::) or test(startup_tests::feedback_) or test(startup_tests::mainnet_signup_)"
 crap_scope = "changed-files"
 
 [stages.fmt]
@@ -95,6 +95,7 @@ paths = [
   "crates/coordinator-ark/**",
   "crates/coordinator-ark-escrow/**",
   "crates/coordinator-ark-swap/**",
+  "crates/coordinator-config/**",
   "crates/coordinator-core/**",
   "crates/coordinator-escrow/**",
   "crates/coordinator-escrow-verifier/**",
@@ -150,6 +151,7 @@ paths = [
   "crates/coordinator-ark/**",
   "crates/coordinator-ark-escrow/**",
   "crates/coordinator-ark-swap/**",
+  "crates/coordinator-config/**",
   "crates/coordinator-core/**",
   "crates/coordinator-escrow/**",
   "crates/coordinator-escrow-verifier/**",
@@ -193,6 +195,7 @@ paths = [
   "crates/coordinator-ark/**",
   "crates/coordinator-ark-escrow/**",
   "crates/coordinator-ark-swap/**",
+  "crates/coordinator-config/**",
   "crates/coordinator-core/**",
   "crates/coordinator-escrow/**",
   "crates/coordinator-escrow-verifier/**",
