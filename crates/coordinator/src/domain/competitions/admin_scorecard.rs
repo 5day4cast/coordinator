@@ -10,275 +10,32 @@
 use std::collections::{BTreeMap, HashMap};
 
 use sqlx::Row;
-use time::{Duration, OffsetDateTime};
+use time::OffsetDateTime;
 use uuid::Uuid;
 
 use super::{
-    oracle_snapshots::{IncompletePair, OracleSnapshot, ReadingRevision},
+    oracle_snapshots::{IncompletePair, OracleSnapshot},
     Competition, CompetitionKind, CompetitionStore, Coordinator, OperatorPayoutProgress,
     OwedWinner, RefundProgress,
 };
 use crate::{
-    domain::{leaderboard::Phase, Error},
+    domain::{
+        leaderboard::{phase_of, Phase},
+        Error,
+    },
     infra::oracle_weather::Station,
+};
+
+pub use coordinator_core::admin_reports::scorecard::{
+    CompetitionScoreRow, FailureBucket, OracleIssue, OracleIssueKind, OracleVerdict, PayoutIssue,
+    PayoutIssueKind, ScorecardAndonSummary, ScorecardReport, ScorecardTotals, ScorecardWindow,
+    StationReliabilityRow,
 };
 
 /// Signing delay beyond this threshold after `signing_date` marks an attested event as `Delayed`.
 const DELAYED_SIGNING_SECS: i64 = 30 * 60;
 const MAX_EXCEPTIONS: usize = 100;
 const MAX_COMPETITION_ROWS: usize = 100;
-
-/// Window for the scorecard matrix and station reliability rollups.
-/// Active payout & oracle exceptions are always global regardless of window.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum ScorecardWindow {
-    Week,
-    #[default]
-    Month,
-    Quarter,
-    All,
-}
-
-impl ScorecardWindow {
-    pub const ALL: [Self; 4] = [Self::Week, Self::Month, Self::Quarter, Self::All];
-
-    pub fn parse(text: &str) -> Option<Self> {
-        Self::ALL.into_iter().find(|w| w.as_str() == text)
-    }
-
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Week => "7d",
-            Self::Month => "30d",
-            Self::Quarter => "90d",
-            Self::All => "all",
-        }
-    }
-
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::Week => "Last 7d",
-            Self::Month => "Last 30d",
-            Self::Quarter => "Last 90d",
-            Self::All => "All time",
-        }
-    }
-
-    pub fn cutoff(self, now: OffsetDateTime) -> Option<OffsetDateTime> {
-        match self {
-            Self::Week => Some(now - Duration::days(7)),
-            Self::Month => Some(now - Duration::days(30)),
-            Self::Quarter => Some(now - Duration::days(90)),
-            Self::All => None,
-        }
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum PayoutIssueKind {
-    PayoutHold,
-    OwedWinner,
-    JobFailed,
-    JobRetrying,
-    SendRetrying,
-    SendFailed,
-}
-
-impl PayoutIssueKind {
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::PayoutHold => "Payout hold (reconcile)",
-            Self::OwedWinner => "Owed winner (window closed)",
-            Self::JobFailed => "Payout job failed",
-            Self::JobRetrying => "Payout job retrying",
-            Self::SendRetrying => "LN send retrying",
-            Self::SendFailed => "LN payout failed",
-        }
-    }
-}
-
-/// One stop-the-line payout issue floated ahead of the scorecard.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct PayoutIssue {
-    pub kind: PayoutIssueKind,
-    pub is_action: bool,
-    pub competition_id: String,
-    pub locations: String,
-    pub entry_id: String,
-    pub amount_sats: Option<u64>,
-    pub attempts: u64,
-    pub age_secs: i64,
-    pub detail: String,
-    pub target_href: String,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum OracleIssueKind {
-    LateBlocked,
-    LateUnsigned,
-    ExpiredUnsigned,
-    RevisedBeforeSigning,
-}
-
-impl OracleIssueKind {
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::LateBlocked => "Oracle blocked past signing",
-            Self::LateUnsigned => "Unsigned past signing",
-            Self::ExpiredUnsigned => "Expired unsigned",
-            Self::RevisedBeforeSigning => "Readings revised before signing",
-        }
-    }
-}
-
-/// One oracle abnormality floated ahead of the scorecard.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct OracleIssue {
-    pub kind: OracleIssueKind,
-    pub is_action: bool,
-    pub competition_id: String,
-    pub locations: String,
-    pub signing_date: OffsetDateTime,
-    pub block_code: Option<String>,
-    pub detail: String,
-    pub incomplete_labels: Vec<String>,
-}
-
-/// Oracle outcome status for one competition row in the outcome matrix.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum OracleVerdict {
-    Clean,
-    Delayed,
-    Revised,
-    Blocked,
-    ExpiredUnsigned,
-    Pending,
-    NotSynced,
-}
-
-impl OracleVerdict {
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::Clean => "Clean",
-            Self::Delayed => "Delayed / retried",
-            Self::Revised => "Revised pre-sign",
-            Self::Blocked => "Blocked / late",
-            Self::ExpiredUnsigned => "Expired unsigned",
-            Self::Pending => "Pending",
-            Self::NotSynced => "Snapshot pending",
-        }
-    }
-}
-
-/// One competition row in the outcome matrix.
-#[derive(Clone, Debug)]
-pub struct CompetitionScoreRow {
-    pub competition_id: Uuid,
-    pub locations: String,
-    pub created_at: OffsetDateTime,
-    pub kind: &'static str,
-    pub contract_label: &'static str,
-    pub contract_is_ok: bool,
-    pub contract_is_action: bool,
-    pub paid_entries: usize,
-    pub allowed_entries: usize,
-    pub retained_errors: usize,
-    pub oracle_verdict: OracleVerdict,
-    pub oracle_note: String,
-    pub signing_delay_secs: Option<i64>,
-    pub block_count: u64,
-    pub revisions: Vec<ReadingRevision>,
-    pub incomplete_pairs: Vec<IncompletePair>,
-    pub payout_progress: Option<OperatorPayoutProgress>,
-    pub payout_issues_count: usize,
-    pub refund_progress: Option<RefundProgress>,
-}
-
-/// City / station reliability row, sorted worst trouble score first.
-#[derive(Clone, Debug, PartialEq)]
-pub struct StationReliabilityRow {
-    pub station_id: String,
-    pub city_name: Option<String>,
-    pub competitions_run: u64,
-    pub clean_attested: u64,
-    pub delayed_or_blocked: u64,
-    pub revised_readings: u64,
-    pub expired_unsigned: u64,
-    pub incomplete_by_metric: BTreeMap<String, u64>,
-    pub issue_rate_pct: f64,
-}
-
-impl StationReliabilityRow {
-    pub fn troubled_runs(&self) -> u64 {
-        self.delayed_or_blocked + self.revised_readings + self.expired_unsigned
-    }
-
-    pub fn incomplete_total(&self) -> u64 {
-        self.incomplete_by_metric.values().sum()
-    }
-}
-
-/// Grouped failure cause for Pareto inspection.
-#[derive(Clone, Debug, PartialEq)]
-pub struct FailureBucket {
-    pub reason: String,
-    pub count: u64,
-    pub share_pct: f64,
-}
-
-/// Top-level counters for the 3-second Andon strip.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct ScorecardTotals {
-    pub finished_competitions: usize,
-    pub clean_success_competitions: usize,
-    pub failed_or_expired_competitions: usize,
-    pub active_payout_holds: usize,
-    pub unpaid_owed_winners: usize,
-    pub unpaid_owed_sats: u64,
-    pub failing_or_retrying_payouts: usize,
-    pub late_oracle_competitions: usize,
-    pub expired_unsigned_in_window: usize,
-    pub revised_oracle_in_window: usize,
-    pub previously_blocked_in_window: usize,
-    pub snapshots_synced: usize,
-    pub settled_total: usize,
-}
-
-/// Complete operator report for `/admin/scorecard`.
-#[derive(Clone, Debug)]
-pub struct ScorecardReport {
-    pub window: ScorecardWindow,
-    pub generated_at: OffsetDateTime,
-    pub totals: ScorecardTotals,
-    pub payout_issues: Vec<PayoutIssue>,
-    pub payout_error_pareto: Vec<FailureBucket>,
-    pub oracle_issues: Vec<OracleIssue>,
-    pub competitions: Vec<CompetitionScoreRow>,
-    pub stations: Vec<StationReliabilityRow>,
-}
-
-impl ScorecardReport {
-    pub fn payout_action_count(&self) -> usize {
-        self.payout_issues.iter().filter(|i| i.is_action).count()
-    }
-
-    pub fn oracle_action_count(&self) -> usize {
-        self.oracle_issues.iter().filter(|i| i.is_action).count()
-    }
-}
-
-/// Compact summary for the Factory Floor Andon banner on `/admin/operations`.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct ScorecardAndonSummary {
-    pub payout_holds: usize,
-    pub unpaid_owed_winners: usize,
-    pub unpaid_owed_sats: u64,
-    pub failing_payout_jobs: usize,
-    pub late_oracle: usize,
-    pub expired_unsigned_30d: usize,
-    pub revised_oracle_30d: usize,
-    pub troubled_stations: usize,
-}
 
 fn normalize_reason(raw: &str) -> String {
     let first = raw.trim().lines().next().unwrap_or("").trim();
@@ -325,7 +82,7 @@ fn contract_status(c: &Competition, now: OffsetDateTime) -> (&'static str, bool,
     if c.completed_at.is_some() {
         return ("Completed", true, false);
     }
-    match Phase::of(c, now) {
+    match phase_of(c, now) {
         Phase::Scored => ("Result signed", true, false),
         Phase::AwaitingResult => ("Awaiting result", false, is_late_competition(c, now)),
         Phase::Live => ("Live weather", true, false),
@@ -1027,6 +784,7 @@ mod tests {
     use crate::domain::competitions::{Competition, CoordinatorFee, CreateEvent};
     use crate::infra::db::{DBConnection, DatabasePoolConfig, DatabaseType};
     use crate::infra::oracle_weather::{EventReadings, Reading, SettlementBlock};
+    use time::Duration;
 
     fn make_comp(now: OffsetDateTime, stations: &[&str]) -> Competition {
         let mut c = Competition::new(&CreateEvent {

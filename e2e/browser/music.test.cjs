@@ -6,7 +6,7 @@ const test = require("node:test");
 const { chromium } = require(process.env.PLAYWRIGHT_CORE || "playwright");
 const script = path.join(
   __dirname,
-  "../../crates/coordinator/src/templates/components/music/music.js",
+  "../../crates/coordinator-templates/src/components/music/music.js",
 );
 
 const button = "#header button.music-toggle";

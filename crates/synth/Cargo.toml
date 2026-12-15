@@ -30,7 +30,7 @@ axum.workspace = true
 # Reads the create-competition form, whose stations field repeats.
 axum-extra.workspace = true
 tower-http = { workspace = true, features = ["compression-gzip"] }
-maud.workspace = true
+maud = { workspace = true, features = ["axum"] }
 # gzip: the oracle compresses its eligible forecasts, a megabyte and more unpacked.
 reqwest = { workspace = true, features = ["gzip"] }
 

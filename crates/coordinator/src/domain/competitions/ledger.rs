@@ -9,301 +9,15 @@ use sqlx::{sqlite::SqliteRow, Row};
 use time::OffsetDateTime;
 
 use super::{
-    ark_refund::refund_opens_at, ArkRefundState, CompetitionStore, Coordinator, CoordinatorFee,
+    ark_refund::refund_opens_at, CompetitionStore, Coordinator, CoordinatorFee,
+    UnknownArkRefundState,
 };
-use crate::domain::{leaderboard::Phase, Error};
+use crate::domain::Error;
 
-/// What one entry cost, all in, and its parts. `total_sats` is the "Entry fee" players see.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct EntryPayment {
-    /// The stake, which goes into the pot.
-    pub entry_fee_sats: u64,
-    pub service_fee_sats: u64,
-    pub network_fee_sats: u64,
-    pub total_sats: u64,
-    pub paid_at: Option<OffsetDateTime>,
-}
-
-/// An entry's latest payout: the one that settled or is on its way, or else the last that failed.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct LedgerPayout {
-    pub id: String,
-    pub sats: u64,
-    pub initiated_at: Option<OffsetDateTime>,
-    pub state: PayoutState,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum PayoutState {
-    /// Sent, and not settled yet.
-    Pending,
-    Settled(Option<OffsetDateTime>),
-    /// Failed; it can be tried again.
-    Failed,
-}
-
-/// A ticket's funded Arkade escrow, and its refund once one began.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct LedgerEscrow {
-    pub sats: u64,
-    /// When its refund opens: the escrow's refund locktime. Only read for an escrow not
-    /// refunded yet.
-    pub opens_at: Option<OffsetDateTime>,
-    /// A batch spent it into its competition's funding, so there is nothing left to refund.
-    pub spent_into_pool: bool,
-    /// An operator wrote its refund off: it can never finish, and support settles it instead.
-    pub written_off: bool,
-    pub refund: Option<EscrowRefund>,
-    /// The escrow's VTXO, `txid:vout`. Only its owner is shown it.
-    pub vtxo: Option<String>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct EscrowRefund {
-    pub id: String,
-    /// The hash of the player's invoice it pays.
-    pub payment_hash: String,
-    pub fee_sats: u64,
-    pub state: ArkRefundState,
-    pub updated_at: Option<OffsetDateTime>,
-    /// The Arkade transaction that moved the escrow into the refund's swap, once submitted.
-    pub ark_txid: Option<String>,
-}
-
-/// The output that funded a competition's contract: on-chain, so public.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ContractFunding {
-    pub txid: String,
-    pub vout: u32,
-}
-
-impl ContractFunding {
-    /// From an outpoint as the competitions table stores it, `txid:vout`.
-    pub fn parse(outpoint: &str) -> Option<Self> {
-        let (txid, vout) = outpoint.split_once(':')?;
-        Some(Self {
-            txid: txid.to_owned(),
-            vout: vout.parse().ok()?,
-        })
-    }
-
-    pub fn outpoint(&self) -> String {
-        format!("{}:{}", self.txid, self.vout)
-    }
-}
-
-/// One of a player's entries, with its money.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct LedgerEntry {
-    pub entry_id: String,
-    pub competition_id: String,
-    /// The window's start, as stored, for a competition that can't be shown.
-    pub start_time: String,
-    /// The ticket's payment hash.
-    pub payment_hash: String,
-    /// None while the ticket isn't paid.
-    pub payment: Option<EntryPayment>,
-    /// Its hold invoice settled: the payment was taken.
-    pub lightning_settled: bool,
-    /// Its hold invoice was cancelled, which returns the payment.
-    pub lightning_released_at: Option<OffsetDateTime>,
-    pub escrow: Option<LedgerEscrow>,
-    pub payout: Option<LedgerPayout>,
-    /// The output that funded the competition's contract, once its funding was broadcast.
-    pub funding: Option<ContractFunding>,
-}
-
-/// What came back for an entry.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Returned {
-    /// Nothing yet: the competition hasn't started, or is live.
-    InPlay,
-    AwaitingResult,
-    /// It finished, and no payout is recorded for the entry.
-    NoPayout,
-    Payout(LedgerPayout),
-    Refund(Refund),
-    /// Its escrow's refund was written off: it can never finish on its own.
-    RefundWrittenOff,
-    /// It didn't run, and no refund is recorded or on its way.
-    NoRefund,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Refund {
-    pub kind: RefundKind,
-    /// What the player gets back: all they paid for a released hold invoice, the escrow less the
-    /// refund's Lightning fee once that is known.
-    pub sats: u64,
-    pub state: RefundState,
-    /// The refund's id and the hash of the invoice it pays, for an escrow refund under way.
-    pub id: Option<String>,
-    pub payment_hash: Option<String>,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum RefundKind {
-    /// The hold invoice is cancelled, so the payment never leaves the player's wallet.
-    Lightning,
-    /// The Arkade escrow is paid back to the player's Lightning Address.
-    Escrow,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum RefundState {
-    /// Nothing can be refunded before the escrow's refund locktime.
-    Locked(OffsetDateTime),
-    Refunding,
-    Refunded(Option<OffsetDateTime>),
-}
-
-/// The competition was called off, or never filled: entry fees are owed back.
-fn did_not_run(phase: Phase) -> bool {
-    matches!(phase, Phase::Unfilled | Phase::Cancelled | Phase::Failed)
-}
-
-impl LedgerEntry {
-    /// What came back for the entry, in a competition in `phase` (none when it can't be read).
-    pub fn returned(&self, phase: Option<Phase>, now: OffsetDateTime) -> Returned {
-        if let Some(payout) = &self.payout {
-            return Returned::Payout(payout.clone());
-        }
-        let dead = phase.is_some_and(did_not_run);
-        if let Some(escrow) = self
-            .escrow
-            .as_ref()
-            .filter(|escrow| !escrow.spent_into_pool)
-        {
-            let refunded = escrow.refund.as_ref().is_some_and(|refund| {
-                matches!(refund.state, ArkRefundState::Paid | ArkRefundState::Settled)
-            });
-            if escrow.written_off && !refunded {
-                return Returned::RefundWrittenOff;
-            }
-            if let Some(refund) = &escrow.refund {
-                let state = match refund.state {
-                    ArkRefundState::Paid | ArkRefundState::Settled => {
-                        RefundState::Refunded(refund.updated_at)
-                    }
-                    _ => RefundState::Refunding,
-                };
-                return Returned::Refund(Refund {
-                    kind: RefundKind::Escrow,
-                    sats: escrow.sats.saturating_sub(refund.fee_sats),
-                    state,
-                    id: Some(refund.id.clone()),
-                    payment_hash: Some(refund.payment_hash.clone()),
-                });
-            }
-            if dead {
-                let state = match escrow.opens_at {
-                    Some(at) if at > now => RefundState::Locked(at),
-                    _ => RefundState::Refunding,
-                };
-                return Returned::Refund(Refund {
-                    kind: RefundKind::Escrow,
-                    sats: escrow.sats,
-                    state,
-                    id: None,
-                    payment_hash: None,
-                });
-            }
-        }
-        if let (Some(payment), Some(at)) = (&self.payment, self.lightning_released_at) {
-            return Returned::Refund(
-                self.lightning_refund(payment, RefundState::Refunded(Some(at))),
-            );
-        }
-        match phase {
-            Some(phase) if did_not_run(phase) => match &self.payment {
-                // A held payment is released once the competition is cancelled.
-                Some(payment) if !self.lightning_settled && self.escrow.is_none() => {
-                    Returned::Refund(self.lightning_refund(payment, RefundState::Refunding))
-                }
-                _ => Returned::NoRefund,
-            },
-            Some(Phase::AwaitingResult) => Returned::AwaitingResult,
-            Some(Phase::Scored | Phase::Expired) => Returned::NoPayout,
-            _ => Returned::InPlay,
-        }
-    }
-
-    fn lightning_refund(&self, payment: &EntryPayment, state: RefundState) -> Refund {
-        Refund {
-            kind: RefundKind::Lightning,
-            sats: payment.total_sats,
-            state,
-            id: None,
-            payment_hash: Some(self.payment_hash.clone()),
-        }
-    }
-}
-
-/// A player's money over all their entries. Only what settled counts as received; what is on
-/// its way is counted apart, so the net isn't misread.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct LedgerTotals {
-    /// Paid entries.
-    pub entries: usize,
-    pub paid_sats: u64,
-    /// Settled payouts.
-    pub won_sats: u64,
-    /// Settled refunds.
-    pub refunded_sats: u64,
-    /// Payouts sent and not settled yet.
-    pub pending_payouts: usize,
-    pub pending_payout_sats: u64,
-    /// Refunds owed, locked or under way.
-    pub pending_refunds: usize,
-    pub pending_refund_sats: u64,
-    /// When the first locked refund opens.
-    pub locked_until: Option<OffsetDateTime>,
-}
-
-impl LedgerTotals {
-    pub fn add(&mut self, entry: &LedgerEntry, returned: &Returned) {
-        if let Some(payment) = &entry.payment {
-            self.entries += 1;
-            self.paid_sats += payment.total_sats;
-        }
-        match returned {
-            Returned::Payout(payout) => match payout.state {
-                PayoutState::Settled(_) => self.won_sats += payout.sats,
-                PayoutState::Pending => {
-                    self.pending_payouts += 1;
-                    self.pending_payout_sats += payout.sats;
-                }
-                PayoutState::Failed => {}
-            },
-            Returned::Refund(refund) => match refund.state {
-                RefundState::Refunded(_) => self.refunded_sats += refund.sats,
-                RefundState::Locked(at) => {
-                    self.pending_refunds += 1;
-                    self.pending_refund_sats += refund.sats;
-                    self.locked_until = Some(self.locked_until.map_or(at, |first| first.min(at)));
-                }
-                RefundState::Refunding => {
-                    self.pending_refunds += 1;
-                    self.pending_refund_sats += refund.sats;
-                }
-            },
-            _ => {}
-        }
-    }
-
-    pub fn received_sats(&self) -> u64 {
-        self.won_sats + self.refunded_sats
-    }
-
-    /// Received less paid: above zero, the player is up.
-    pub fn net_sats(&self) -> i64 {
-        self.received_sats() as i64 - self.paid_sats as i64
-    }
-
-    pub fn pending_sats(&self) -> u64 {
-        self.pending_payout_sats + self.pending_refund_sats
-    }
-}
+pub use coordinator_core::competition::{
+    ContractFunding, EntryPayment, EscrowRefund, LedgerEntry, LedgerEscrow, LedgerPayout,
+    LedgerTotals, PayoutState, Refund, RefundKind, RefundState, Returned,
+};
 
 impl CompetitionStore {
     /// Every entry of the player with `pubkey` (hex) with its money, newest competition first,
@@ -418,7 +132,10 @@ fn ledger_entry(row: &SqliteRow) -> Result<LedgerEntry, sqlx::Error> {
             id,
             payment_hash: row.try_get("refund_payment_hash")?,
             fee_sats: sats(row, "refund_fee_sats")?.unwrap_or_default(),
-            state: row.try_get::<String, _>("refund_state")?.parse()?,
+            state: row
+                .try_get::<String, _>("refund_state")?
+                .parse()
+                .map_err(|e: UnknownArkRefundState| sqlx::Error::Decode(Box::new(e)))?,
             updated_at: unix(row, "refund_updated_at")?,
             ark_txid: row.try_get("refund_ark_txid")?,
         }),
@@ -484,7 +201,7 @@ fn ledger_entry(row: &SqliteRow) -> Result<LedgerEntry, sqlx::Error> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::domain::{Competition, CreateEvent};
+    use crate::domain::{leaderboard::Phase, ArkRefundState, Competition, CreateEvent};
     use crate::infra::db::{DBConnection, DatabasePoolConfig, DatabaseType};
     use coordinator_ark::testing::{keypair, xonly};
     use coordinator_ark_escrow::{EntryEscrow, RelativeTimelock, ServerRules};

@@ -117,9 +117,11 @@ impl QueueShow {
             // A queue that formed its pools is a navigation record. Its child pools carry
             // the active weather and settlement work, so do not count it a second time.
             _ if c.kind == CompetitionKind::Queued && c.pools_formed_at.is_some() => false,
-            Self::Pending => Phase::of(c, now) == Phase::Upcoming,
-            Self::Live => Phase::of(c, now) == Phase::Live,
-            Self::AwaitingResult => Phase::of(c, now) == Phase::AwaitingResult,
+            Self::Pending => crate::domain::leaderboard::phase_of(c, now) == Phase::Upcoming,
+            Self::Live => crate::domain::leaderboard::phase_of(c, now) == Phase::Live,
+            Self::AwaitingResult => {
+                crate::domain::leaderboard::phase_of(c, now) == Phase::AwaitingResult
+            }
             Self::Finished => finished(c, now),
             Self::PaidOut => finished(c, now) && payout.is_some_and(|p| p.all_paid()),
         }
@@ -127,7 +129,11 @@ impl QueueShow {
 }
 
 fn finished(c: &Competition, now: OffsetDateTime) -> bool {
-    c.completed_at.is_some() || matches!(Phase::of(c, now), Phase::Scored | Phase::Expired)
+    c.completed_at.is_some()
+        || matches!(
+            crate::domain::leaderboard::phase_of(c, now),
+            Phase::Scored | Phase::Expired
+        )
 }
 
 const PAGE_SIZE: usize = 100;
@@ -155,7 +161,7 @@ fn phase_label(c: &Competition, now: OffsetDateTime) -> &'static str {
     if c.kind == CompetitionKind::Queued && c.pools_formed_at.is_some() {
         return "Pools formed";
     }
-    match Phase::of(c, now) {
+    match crate::domain::leaderboard::phase_of(c, now) {
         Phase::Upcoming => "Pending / open",
         Phase::Live => "Live weather",
         Phase::AwaitingResult => "Awaiting result",
@@ -793,15 +799,8 @@ async fn transaction(
     } else {
         "Prepared transaction; no broadcast recorded".into()
     };
-    crate::templates::admin::transactions::transaction_diagram(
-        tx,
-        &state.network,
-        &state.explorer_url,
-        title,
-        &status,
-        psbt,
-        previous,
-    )
+    let diagram = super::views::tx_diagram_view(tx, &state.network, &status, psbt, previous);
+    crate::templates::admin::transactions::transaction_diagram(&diagram, &state.explorer_url, title)
 }
 
 #[cfg(test)]

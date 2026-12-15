@@ -7,7 +7,6 @@
 
 use std::collections::{BTreeMap, HashMap};
 
-use serde::{Deserialize, Serialize};
 use sqlx::Row;
 use time::OffsetDateTime;
 use uuid::Uuid;
@@ -26,26 +25,7 @@ const MAX_REVISIONS_PER_EVENT: usize = 50;
 /// Float tolerance when checking whether a post-window reading actually changed.
 const REVISION_EPSILON: f64 = 1e-6;
 
-/// A station + metric pair that lacked a forecast or observation while settlement was blocked.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct IncompletePair {
-    pub station: String,
-    pub metric: String,
-    pub no_forecast: bool,
-    pub no_observation: bool,
-}
-
-/// One pre-attestation post-window change in an oracle reading (backfill or reviewed correction).
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct ReadingRevision {
-    pub station: String,
-    pub metric: String,
-    pub prev_baseline: Option<f64>,
-    pub new_baseline: Option<f64>,
-    pub prev_observed: Option<f64>,
-    pub new_observed: Option<f64>,
-    pub recorded_at: i64,
-}
+pub use coordinator_core::competition::{IncompletePair, ReadingRevision};
 
 /// Persisted snapshot of one competition's oracle readings, scores, and settlement audit trail.
 #[derive(Clone, Debug, PartialEq)]

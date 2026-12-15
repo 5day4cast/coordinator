@@ -7,44 +7,11 @@ use super::{
     Recovery,
 };
 use crate::{
-    domain::{CompetitionStore, Error, RecoveryKindCount},
+    domain::{CompetitionStore, Error},
     metrics::RECOVERY_REPUBLISHED,
 };
+pub use coordinator_core::competition::{RecoveryStatus, RelayStatus, RepublishReport};
 use log::info;
-use serde::{Deserialize, Serialize};
-
-/// One configured relay.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct RelayStatus {
-    pub url: String,
-    /// Live records this relay has not taken: everything, for a relay just added.
-    pub missing: i64,
-}
-
-/// Where the recovery records stand, as `coordinator admin recovery status` shows it.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct RecoveryStatus {
-    /// Recovery records are on (`[recovery].enabled`). Nothing else is filled in while off.
-    pub enabled: bool,
-    pub coordinator_pubkey: String,
-    pub network: String,
-    pub relays: Vec<RelayStatus>,
-    /// Events not yet taken by every relay: records' versions and deletions.
-    pub outbox_depth: i64,
-    /// Records by kind: live, settled and waiting out the grace period, and retired.
-    pub records: Vec<RecoveryKindCount>,
-}
-
-/// What a republish queued.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct RepublishReport {
-    /// The relays the records go to again.
-    pub relays: Vec<String>,
-    /// Live records queued.
-    pub queued: u64,
-    /// About how many seconds until the last of them is offered.
-    pub seconds: i64,
-}
 
 /// The recovery records' status; `recovery` is `None` while they are off.
 pub async fn recovery_status(

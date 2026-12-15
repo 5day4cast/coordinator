@@ -4,7 +4,7 @@ const path = require("node:path");
 const test = require("node:test");
 const { chromium } = require(process.env.PLAYWRIGHT_CORE || "playwright");
 const source = (file) =>
-  readFileSync(path.join(__dirname, "../../crates/coordinator/src/templates/fragments/entry_form", file), "utf8");
+  readFileSync(path.join(__dirname, "../../crates/coordinator-templates/src/fragments/entry_form", file), "utf8");
 
 test("a past day shows its numbers under the pointer and by the arrow keys", { timeout: 60000 }, async (t) => {
   const browser = await chromium.launch();

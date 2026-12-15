@@ -5,7 +5,7 @@ const path = require("node:path");
 const test = require("node:test");
 const { chromium } = require(process.env.PLAYWRIGHT_CORE || "playwright");
 const script = readFileSync(
-  path.join(__dirname, "../../crates/coordinator/src/templates/fragments/entry_form/entry_form.js"),
+  path.join(__dirname, "../../crates/coordinator-templates/src/fragments/entry_form/entry_form.js"),
   "utf8",
 );
 

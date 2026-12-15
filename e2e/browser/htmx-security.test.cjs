@@ -10,7 +10,7 @@ const test = require('node:test');
 const { chromium } = require(process.env.PLAYWRIGHT_CORE || 'playwright');
 
 const root = path.join(__dirname, '../..');
-const templates = path.join(root, 'crates/coordinator/src/templates');
+const templates = path.join(root, 'crates/coordinator-templates/src');
 const htmx = readFileSync(path.join(root, 'vendor/htmx/4.0.0/htmx.min.js'));
 const config = readFileSync(path.join(templates, 'layouts/base/mod.rs'), 'utf8').match(/HTMX_CONFIG: &str = r#"(.*?)"#;/)[1];
 // As public_headers.rs builds it for the public pages.

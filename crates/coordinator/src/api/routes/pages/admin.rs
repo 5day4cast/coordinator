@@ -86,10 +86,11 @@ async fn admin_discovery(
     let content = match filters.window(OffsetDateTime::now_utc()) {
         Ok(window) => {
             let data = state.admin_weather.read(window.clone()).await;
+            let snapshot = data.snapshot();
             crate::templates::admin::discovery::discovery(
                 filters,
                 &window,
-                &data,
+                &snapshot,
                 &state.network,
                 state.coordinator.max_winning_places(),
             )

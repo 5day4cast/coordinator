@@ -19,17 +19,16 @@ use axum::{
 };
 use sha2::{Digest, Sha256};
 
-use crate::{startup::AppState, templates::assets::serve_bytes};
+use crate::{api::assets::serve_bytes, startup::AppState};
 use coordinator_core::satellite::{sector_source, SOURCE};
 #[cfg(test)]
 use coordinator_core::satellite::{PAST_EDGE, SECTORS};
 
 pub use coordinator_core::satellite::{
     all_sources, live_loop_options, loop_hours, sector_for, sector_loop, LiveLoopOption,
-    LoopSource, WideLoop, NOAA_BASE_URL, VIEWS, WIDE_LOOPS,
+    LoopSource, WideLoop, NOAA_BASE_URL, SATELLITE_PATH, VIEWS, WIDE_LOOPS,
 };
 
-pub const SATELLITE_PATH: &str = "/satellite.mp4";
 pub const SECTOR_LOOP_PATH: &str = "/satellite/{sector}/{view}";
 /// Maximum distinct NOAA satellite loops kept in coordinator RAM at once.
 pub const MAX_CACHE_KEYS: usize = 32;

@@ -5,7 +5,7 @@ const path = require("node:path");
 const test = require("node:test");
 const playwright = require(process.env.PLAYWRIGHT_CORE || "playwright");
 
-const templates = path.join(__dirname, "../../crates/coordinator/src/templates");
+const templates = path.join(__dirname, "../../crates/coordinator-templates/src");
 const modalsJs = readFileSync(path.join(templates, "components/modals/modals.js"), "utf8");
 const modalsCss = readFileSync(path.join(templates, "components/modals/modals.css"), "utf8");
 const satchelJs = readFileSync(path.join(templates, "shared/satchel.js"), "utf8");

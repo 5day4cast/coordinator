@@ -94,7 +94,7 @@ The authenticated ticket route delivers the session and enclave context.
 The submitted context is stored with the encrypted envelope in the `keymeld_registration_context` entry column.
 Coordinator needs the exact context when authorizing the registration later.
 
-[entries.js](../crates/coordinator/src/templates/pages/entries/entries.js) passes the assignment into WASM.
+[entries.js](../crates/coordinator-templates/src/pages/entries/entries.js) passes the assignment into WASM.
 [Synth registration preparation](../crates/synth/src/crypto/keymeld.rs) generates the same envelope.
 
 Registration credentials stay on the coordinator during ticket reservation.

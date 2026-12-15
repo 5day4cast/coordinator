@@ -39,7 +39,7 @@ use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
 use crate::config::AdminSettings;
 
 pub const SESSION_COOKIE: &str = "coordinator_admin_session";
-pub const CSRF_HEADER: &str = "x-csrf-token";
+pub use coordinator_core::competition::CSRF_HEADER;
 /// Browser sessions last one working day; the operator logs in again afterwards.
 const SESSION_TTL_SECS: i64 = 12 * 60 * 60;
 /// 32 characters of `openssl rand -hex 32` output leave no room for online guessing.

@@ -160,31 +160,7 @@ pub struct PayoutOutputStatus {
     pub unspent: bool,
 }
 
-/// The unspent outputs the chain holds at one script, mempool included.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct ScriptFunds {
-    pub outputs: u64,
-    pub sats: u64,
-    /// How many of the outputs, and of the sats, are not in a block yet.
-    pub unconfirmed_outputs: u64,
-    pub unconfirmed_sats: u64,
-}
-
-impl ScriptFunds {
-    /// The total of unspent outputs given as (value in sats, whether it is in a block).
-    pub fn of(unspent: impl IntoIterator<Item = (u64, bool)>) -> Self {
-        let mut funds = Self::default();
-        for (sats, confirmed) in unspent {
-            funds.outputs += 1;
-            funds.sats = funds.sats.saturating_add(sats);
-            if !confirmed {
-                funds.unconfirmed_outputs += 1;
-                funds.unconfirmed_sats = funds.unconfirmed_sats.saturating_add(sats);
-            }
-        }
-        funds
-    }
-}
+pub use coordinator_core::admin_reports::wallet::ScriptFunds;
 
 #[async_trait]
 pub trait Bitcoin: Send + Sync {

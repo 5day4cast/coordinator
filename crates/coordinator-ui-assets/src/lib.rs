@@ -1,8 +1,9 @@
 //! Browser assets bundled at build time and embedded in the binary.
 //!
 //! Owning the `oxc` (JS) and `lightningcss` (CSS) build pipeline in this crate
-//! keeps `crates/coordinator` free of asset-bundling build dependencies so
-//! editing Rust code in `coordinator` never re-runs JS/CSS minification.
+//! keeps `crates/coordinator-templates` and `crates/coordinator` free of
+//! asset-bundling build dependencies so editing Rust code never re-runs JS/CSS
+//! minification.
 
 /// One embedded file: its hashed URL, type and bytes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -125,7 +126,7 @@ mod tests {
         }
 
         // Minified app bundle must be strictly smaller than raw concatenated public JS.
-        let templates = Path::new(env!("CARGO_MANIFEST_DIR")).join("../coordinator/src/templates");
+        let templates = Path::new(env!("CARGO_MANIFEST_DIR")).join("../coordinator-templates/src");
         let mut dirs = Vec::new();
         let mut files = Vec::new();
         collect(&templates, &mut dirs, &mut files).unwrap();
@@ -172,7 +173,7 @@ mod tests {
             assert_eq!(find(file), Some(font));
         }
 
-        let templates = Path::new(env!("CARGO_MANIFEST_DIR")).join("../coordinator/src/templates");
+        let templates = Path::new(env!("CARGO_MANIFEST_DIR")).join("../coordinator-templates/src");
         let mut dirs = Vec::new();
         let mut files = Vec::new();
         collect(&templates, &mut dirs, &mut files).unwrap();
@@ -388,7 +389,7 @@ mod tests {
 
     #[test]
     fn template_asset_manifest_matches_disk_and_watch_paths_exclude_rust_dirs() {
-        let templates = Path::new(env!("CARGO_MANIFEST_DIR")).join("../coordinator/src/templates");
+        let templates = Path::new(env!("CARGO_MANIFEST_DIR")).join("../coordinator-templates/src");
         let mut dirs = Vec::new();
         let mut files = Vec::new();
         collect(&templates, &mut dirs, &mut files).unwrap();

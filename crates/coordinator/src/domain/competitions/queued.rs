@@ -122,25 +122,13 @@ pub struct QueueSummary {
     pub pools: Vec<PoolSummary>,
 }
 
-/// An unpaid ticket a player holds in a queued competition, which its Pay button resumes: the
-/// ticket's id is its entry's, so asking for a ticket for that entry again gets this ticket and
-/// its invoice back, and the wallet derives the same entry key from the id.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct UnpaidTicket {
-    pub ticket_id: Uuid,
-    pub competition_id: Uuid,
-    /// When its invoice stops being payable; `None` until the invoice is made.
-    #[serde(with = "time::serde::rfc3339::option", default)]
-    pub invoice_expires_at: Option<OffsetDateTime>,
-}
+pub use coordinator_core::competition::UnpaidTicket;
 
-impl UnpaidTicket {
-    pub fn from_ticket(ticket: &super::Ticket) -> Self {
-        Self {
-            ticket_id: ticket.id,
-            competition_id: ticket.competition_id,
-            invoice_expires_at: ticket.invoice_expires_at,
-        }
+pub fn unpaid_ticket_from(ticket: &super::Ticket) -> UnpaidTicket {
+    UnpaidTicket {
+        ticket_id: ticket.id,
+        competition_id: ticket.competition_id,
+        invoice_expires_at: ticket.invoice_expires_at,
     }
 }
 

@@ -6,7 +6,7 @@ const { readFileSync } = require("node:fs");
 const path = require("node:path");
 const vm = require("node:vm");
 
-const TEMPLATES = path.join(__dirname, "../../crates/coordinator/src/templates");
+const TEMPLATES = path.join(__dirname, "../../crates/coordinator-templates/src");
 
 function loadBundle(files, globals, exports) {
   const source = files

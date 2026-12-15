@@ -1,54 +1,60 @@
 //! Read-only support evidence. Explicit projections deliberately exclude keys, preimages and
 //! signing packets. A ticket's current hash must match its escrow before the two are joined.
-use super::{ArkCommitment, CompetitionStore, Coordinator};
+use super::{CompetitionStore, Coordinator};
 use base64::Engine as _;
+pub use coordinator_core::admin_reports::funds::{
+    FundsCompetitionView, FundsJob, FundsMatch, FundsPage, FundsPageView, FundsPayout,
+    FundsPoolLink, FundsQueueView, FundsTicket, FundsTicketFlowView, TicketFlow, TxDiagramView,
+};
 use futures::{stream, StreamExt};
-use sqlx::FromRow;
+use sqlx::{sqlite::SqliteRow, FromRow, Row};
 use uuid::Uuid;
 
-#[derive(Debug, Clone, Default, FromRow)]
-pub struct FundsTicket {
-    pub ticket_id: String,
-    pub competition_id: String,
-    pub entry_id: Option<String>,
-    pub entry_pubkey: Option<String>,
-    pub payment_hash: String,
-    pub invoice: Option<String>,
-    pub paid_at: Option<String>,
-    pub settled_at: Option<String>,
-    pub released_at: Option<String>,
-    pub network_fee_sats: i64,
-    pub escrow_address: Option<String>,
-    pub swap_id: Option<String>,
-    pub vtxo: Option<String>,
-    pub escrow_sats: Option<i64>,
-    pub funded_at: Option<i64>,
-    /// Derived from the escrow script; the script itself never leaves the store projection.
-    #[sqlx(skip)]
-    pub refund_opens_at: Option<i64>,
-    pub escrow_pooled: bool,
-    pub sellback_at: Option<String>,
-    pub reclaimed_at: Option<String>,
-    pub legacy_escrow_tx: Option<String>,
-    pub legacy_reclaimed_at: Option<String>,
-    pub refund_id: Option<String>,
-    pub refund_hash: Option<String>,
-    pub refund_invoice: Option<String>,
-    pub refund_state: Option<String>,
-    pub refund_ark_txid: Option<String>,
-    pub refund_fee_sats: Option<i64>,
-    pub refund_created_at: Option<i64>,
-    pub refund_updated_at: Option<i64>,
-    pub refund_error: Option<String>,
-    pub write_off: Option<String>,
-    pub write_off_at: Option<i64>,
-}
-
-#[derive(FromRow)]
 struct FundsTicketRow {
-    #[sqlx(flatten)]
     ticket: FundsTicket,
     escrow_tap_tree: Option<String>,
+}
+
+impl FromRow<'_, SqliteRow> for FundsTicketRow {
+    fn from_row(row: &SqliteRow) -> Result<Self, sqlx::Error> {
+        Ok(Self {
+            ticket: FundsTicket {
+                ticket_id: row.try_get("ticket_id")?,
+                competition_id: row.try_get("competition_id")?,
+                entry_id: row.try_get("entry_id")?,
+                entry_pubkey: row.try_get("entry_pubkey")?,
+                payment_hash: row.try_get("payment_hash")?,
+                invoice: row.try_get("invoice")?,
+                paid_at: row.try_get("paid_at")?,
+                settled_at: row.try_get("settled_at")?,
+                released_at: row.try_get("released_at")?,
+                network_fee_sats: row.try_get("network_fee_sats")?,
+                escrow_address: row.try_get("escrow_address")?,
+                swap_id: row.try_get("swap_id")?,
+                vtxo: row.try_get("vtxo")?,
+                escrow_sats: row.try_get("escrow_sats")?,
+                funded_at: row.try_get("funded_at")?,
+                refund_opens_at: None,
+                escrow_pooled: row.try_get("escrow_pooled")?,
+                sellback_at: row.try_get("sellback_at")?,
+                reclaimed_at: row.try_get("reclaimed_at")?,
+                legacy_escrow_tx: row.try_get("legacy_escrow_tx")?,
+                legacy_reclaimed_at: row.try_get("legacy_reclaimed_at")?,
+                refund_id: row.try_get("refund_id")?,
+                refund_hash: row.try_get("refund_hash")?,
+                refund_invoice: row.try_get("refund_invoice")?,
+                refund_state: row.try_get("refund_state")?,
+                refund_ark_txid: row.try_get("refund_ark_txid")?,
+                refund_fee_sats: row.try_get("refund_fee_sats")?,
+                refund_created_at: row.try_get("refund_created_at")?,
+                refund_updated_at: row.try_get("refund_updated_at")?,
+                refund_error: row.try_get("refund_error")?,
+                write_off: row.try_get("write_off")?,
+                write_off_at: row.try_get("write_off_at")?,
+            },
+            escrow_tap_tree: row.try_get("escrow_tap_tree")?,
+        })
+    }
 }
 
 impl FundsTicketRow {
@@ -61,46 +67,78 @@ impl FundsTicketRow {
         self.ticket
     }
 }
-#[derive(Debug, Clone, Default, FromRow)]
-pub struct FundsPayout {
-    pub id: String,
-    pub entry_id: String,
-    pub invoice: String,
-    pub payment_hash: Option<String>,
-    pub amount_sats: i64,
-    pub initiated_at: String,
-    pub succeeded_at: Option<String>,
-    pub failed_at: Option<String>,
-    pub send_attempts: i64,
-    pub next_send_at: Option<i64>,
-    pub lightning_address: Option<String>,
+
+#[derive(FromRow)]
+struct FundsPayoutRow {
+    id: String,
+    entry_id: String,
+    invoice: String,
+    payment_hash: Option<String>,
+    amount_sats: i64,
+    initiated_at: String,
+    succeeded_at: Option<String>,
+    failed_at: Option<String>,
+    send_attempts: i64,
+    next_send_at: Option<i64>,
+    lightning_address: Option<String>,
 }
-#[derive(Debug, Clone, Default, FromRow)]
-pub struct FundsJob {
-    pub id: String,
-    pub payout_id: Option<String>,
-    pub attempts: i64,
-    pub retry_at: i64,
-    pub completed_at: Option<i64>,
-    pub failed_at: Option<i64>,
+
+impl From<FundsPayoutRow> for FundsPayout {
+    fn from(r: FundsPayoutRow) -> Self {
+        Self {
+            id: r.id,
+            entry_id: r.entry_id,
+            invoice: r.invoice,
+            payment_hash: r.payment_hash,
+            amount_sats: r.amount_sats,
+            initiated_at: r.initiated_at,
+            succeeded_at: r.succeeded_at,
+            failed_at: r.failed_at,
+            send_attempts: r.send_attempts,
+            next_send_at: r.next_send_at,
+            lightning_address: r.lightning_address,
+        }
+    }
 }
-#[derive(Debug, Clone, Default)]
-pub struct TicketFlow {
-    pub ticket: FundsTicket,
-    pub payouts: Vec<FundsPayout>,
-    pub jobs: Vec<FundsJob>,
+
+#[derive(FromRow)]
+struct FundsJobRow {
+    id: String,
+    payout_id: Option<String>,
+    attempts: i64,
+    retry_at: i64,
+    completed_at: Option<i64>,
+    failed_at: Option<i64>,
 }
-#[derive(Debug)]
-pub struct FundsPage {
-    pub total: i64,
-    pub tickets: Vec<TicketFlow>,
-    pub commitment: Option<ArkCommitment>,
+
+impl From<FundsJobRow> for FundsJob {
+    fn from(r: FundsJobRow) -> Self {
+        Self {
+            id: r.id,
+            payout_id: r.payout_id,
+            attempts: r.attempts,
+            retry_at: r.retry_at,
+            completed_at: r.completed_at,
+            failed_at: r.failed_at,
+        }
+    }
 }
-#[derive(Debug, FromRow)]
-pub struct FundsMatch {
-    pub competition_id: String,
-    pub ticket_id: Option<String>,
-    pub entry_id: Option<String>,
+
+#[derive(FromRow)]
+struct FundsMatchRow {
+    competition_id: String,
+    ticket_id: Option<String>,
+    entry_id: Option<String>,
+}
+
+impl From<FundsMatchRow> for FundsMatch {
+    fn from(r: FundsMatchRow) -> Self {
+        Self {
+            competition_id: r.competition_id,
+            ticket_id: r.ticket_id,
+            entry_id: r.entry_id,
+        }
+    }
 }
 
 const TICKET_SELECT: &str = "SELECT t.id ticket_id,t.event_id competition_id,e.id entry_id,t.hash payment_hash,
@@ -164,15 +202,17 @@ impl CompetitionStore {
         }
     }
     async fn ticket_flow(&self, ticket: FundsTicket) -> Result<TicketFlow, sqlx::Error> {
-        let mut payouts: Vec<FundsPayout> = sqlx::query_as("SELECT p.id,p.entry_id,p.payout_payment_request invoice,h.payment_hash,p.payout_amount_sats amount_sats,p.initiated_at,p.succeed_at succeeded_at,p.failed_at,p.send_attempts,p.next_send_at,p.lightning_address FROM payouts p LEFT JOIN payout_payment_hashes h ON h.payout_id=p.id WHERE p.entry_id=? ORDER BY p.initiated_at,p.id")
-            .bind(&ticket.entry_id).fetch_all(self.db_connection.read()).await?;
+        let mut payouts: Vec<FundsPayout> = sqlx::query_as::<_, FundsPayoutRow>("SELECT p.id,p.entry_id,p.payout_payment_request invoice,h.payment_hash,p.payout_amount_sats amount_sats,p.initiated_at,p.succeed_at succeeded_at,p.failed_at,p.send_attempts,p.next_send_at,p.lightning_address FROM payouts p LEFT JOIN payout_payment_hashes h ON h.payout_id=p.id WHERE p.entry_id=? ORDER BY p.initiated_at,p.id")
+            .bind(&ticket.entry_id).fetch_all(self.db_connection.read()).await?
+            .into_iter().map(FundsPayout::from).collect();
         for payout in &mut payouts {
             if payout.payment_hash.is_none() {
                 payout.payment_hash = invoice_hash(&payout.invoice);
             }
         }
-        let jobs = sqlx::query_as("SELECT id,payout_id,attempts,retry_at,completed_at,failed_at FROM payout_jobs WHERE entry_id=? ORDER BY created_at,id")
-            .bind(&ticket.entry_id).fetch_all(self.db_connection.read()).await?;
+        let jobs = sqlx::query_as::<_, FundsJobRow>("SELECT id,payout_id,attempts,retry_at,completed_at,failed_at FROM payout_jobs WHERE entry_id=? ORDER BY created_at,id")
+            .bind(&ticket.entry_id).fetch_all(self.db_connection.read()).await?
+            .into_iter().map(FundsJob::from).collect();
         Ok(TicketFlow {
             ticket,
             payouts,
@@ -181,7 +221,7 @@ impl CompetitionStore {
     }
     /// Exact identifiers only; never search sensitive JSON signing packets.
     pub async fn find_funds(&self, query: &str) -> Result<Vec<FundsMatch>, sqlx::Error> {
-        let mut matches: Vec<FundsMatch> = sqlx::query_as("SELECT DISTINCT t.event_id competition_id,t.id ticket_id,e.id entry_id FROM tickets t
+        let mut matches: Vec<FundsMatch> = sqlx::query_as::<_, FundsMatchRow>("SELECT DISTINCT t.event_id competition_id,t.id ticket_id,e.id entry_id FROM tickets t
          LEFT JOIN entries e ON e.ticket_id=t.id
          LEFT JOIN ticket_ark_escrows a ON a.ticket_id=t.id AND a.ticket_hash=t.hash
          LEFT JOIN ticket_ark_refunds r ON r.ticket_id=a.ticket_id
@@ -191,7 +231,8 @@ impl CompetitionStore {
            OR r.refund_id=?1 OR r.payment_hash=?1 OR r.ark_txid=?1 OR p.id=?1 OR h.payment_hash=?1 OR j.id=?1
          UNION SELECT id,NULL,NULL FROM competitions WHERE id=?1 OR substr(json_extract(funding_outpoint,'$'),1,64)=?1 OR json_extract(funding_outpoint,'$')=?1
          UNION SELECT event_id,NULL,NULL FROM ark_funded_competitions WHERE batch_id=?1 LIMIT 101")
-            .bind(query).fetch_all(self.db_connection.read()).await?;
+            .bind(query).fetch_all(self.db_connection.read()).await?
+            .into_iter().map(FundsMatch::from).collect();
         // Transaction IDs are derived from the stored transactions, not their JSON text.
         if query.len() == 64 && query.bytes().all(|b| b.is_ascii_hexdigit()) {
             let txid: bitcoin::Txid = query

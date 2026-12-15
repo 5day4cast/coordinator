@@ -1630,6 +1630,7 @@ dependencies = [
  "coordinator-escrow",
  "coordinator-escrow-verifier",
  "coordinator-recover",
+ "coordinator-templates",
  "coordinator-ui-assets",
  "dashmap",
  "dlctix",
@@ -1997,6 +1998,20 @@ dependencies = [
  "tower-http 0.5.2",
  "uuid",
  "zeroize",
+]
+
+[[package]]
+name = "coordinator-templates"
+version = "2.34.0"
+dependencies = [
+ "base64 0.22.1",
+ "coordinator-core",
+ "coordinator-ui-assets",
+ "maud",
+ "serde",
+ "serde_json",
+ "time",
+ "uuid",
 ]
 
 [[package]]

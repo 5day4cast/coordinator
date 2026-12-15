@@ -203,18 +203,9 @@ pub struct RecoveryDeletion {
     pub deleted_at: i64,
 }
 
-/// The outbox's records of one kind.
-#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub struct RecoveryKindCount {
-    /// `wallet`, `entry` or `competition`.
-    pub kind: String,
-    /// Records not retired: kept on the relays.
-    pub live: i64,
-    /// Live records whose money is settled, waiting out the grace period.
-    pub settled: i64,
-    /// Records retired by a deletion.
-    pub retired: i64,
-}
+pub use coordinator_core::competition::{
+    PlayerRecoveryRelay, RecoveryKindCount, RecoveryRecordSummary,
+};
 
 fn uuid(value: String) -> Result<Uuid, sqlx::Error> {
     Uuid::parse_str(&value).map_err(|e| sqlx::Error::Decode(Box::new(e)))
@@ -1428,20 +1419,4 @@ impl CompetitionStore {
             })
             .await
     }
-}
-
-/// One relay a player chose for their recovery records, with its last test or delivery outcome.
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub struct PlayerRecoveryRelay {
-    pub url: String,
-    pub created_at: i64,
-    pub last_accepted_at: Option<i64>,
-    pub last_error: Option<String>,
-}
-
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct RecoveryRecordSummary {
-    pub has_entries: bool,
-    pub latest_record_at: Option<i64>,
-    pub latest_contract_at: Option<i64>,
 }

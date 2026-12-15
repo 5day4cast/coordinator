@@ -83,42 +83,7 @@ pub struct RefundSwap {
     pub error: Option<String>,
 }
 
-/// How ark-swapd's boards last went, as `GET /v1/wallet` reports it. An ark-swapd older than
-/// these fields reports neither.
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
-pub struct SwapWallet {
-    #[serde(default)]
-    pub ark_address: Option<String>,
-    #[serde(default)]
-    pub boarding_address: Option<String>,
-    #[serde(default)]
-    pub confirmed_sat: Option<u64>,
-    #[serde(default)]
-    pub pre_confirmed_sat: Option<u64>,
-    #[serde(default)]
-    pub payable_sat: Option<u64>,
-    #[serde(default)]
-    pub expiring_sat: Option<u64>,
-    #[serde(default)]
-    pub recoverable_sat: Option<u64>,
-    #[serde(default)]
-    pub boarding_sat: Option<u64>,
-    #[serde(default)]
-    pub earliest_expiry: Option<i64>,
-    #[serde(default)]
-    pub last_board_failure: Option<BoardFailure>,
-    /// UNIX seconds.
-    #[serde(default)]
-    pub last_board_success_at: Option<i64>,
-}
-
-/// A board or renewal the Arkade server failed for ark-swapd.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct BoardFailure {
-    /// UNIX seconds.
-    pub at: i64,
-    pub message: String,
-}
+pub use coordinator_core::admin_reports::wallet::{BoardFailure, SwapWallet};
 
 #[async_trait]
 pub trait EscrowSwaps: Send + Sync {

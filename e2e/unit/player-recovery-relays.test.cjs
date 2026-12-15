@@ -5,7 +5,7 @@ const path = require("node:path");
 const vm = require("node:vm");
 
 const PAYOUTS_JS = fs.readFileSync(
-  path.join(__dirname, "../../crates/coordinator/src/templates/pages/payouts/payouts.js"),
+  path.join(__dirname, "../../crates/coordinator-templates/src/pages/payouts/payouts.js"),
   "utf8",
 );
 

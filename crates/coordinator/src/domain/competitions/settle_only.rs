@@ -16,7 +16,7 @@ use crate::config::SettleOnlyUnstarted;
 use crate::domain::competitions::{CompetitionKind, Lease};
 
 /// What a player sees while the coordinator is in settle-only mode: no operator detail.
-pub const SETTLE_ONLY_PAUSED: &str = "Entries are paused";
+pub use coordinator_core::competition::SETTLE_ONLY_PAUSED;
 
 /// The mode as configured at start.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]

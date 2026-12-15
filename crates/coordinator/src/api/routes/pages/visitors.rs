@@ -84,7 +84,8 @@ pub async fn visitors_page_handler(
     } else {
         None
     };
-    let content = visitors_page_with_ux(&state.visitor_logs, &query, ux.as_ref());
+    let logs_view = state.visitor_logs.view();
+    let content = visitors_page_with_ux(&logs_view, &query, ux.as_ref());
     render_admin_fragment(&headers, &state, &csrf, "Visitors", content)
 }
 
@@ -113,6 +114,7 @@ pub async fn visitors_results_handler(
         Err(reason) => return Html(visitors_invalid(&reason).into_string()),
     };
     let logs = &state.visitor_logs;
+    let logs_view = logs.view();
     let content = match logs.search(&search, query.window).await {
         Ok(report) => {
             info!(
@@ -121,7 +123,7 @@ pub async fn visitors_results_handler(
                 report.lines.len(),
                 report.took.as_millis()
             );
-            visitors_results(&report, logs, &search, &query)
+            visitors_results(&report, &logs_view, &search, &query)
         }
         Err(error) => visitors_error(
             &error,
