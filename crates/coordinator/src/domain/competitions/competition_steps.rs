@@ -19,7 +19,7 @@ impl Coordinator {
     /// Name this process in worker leases, so singleton workers run in one coordinator at a time.
     pub fn with_lease_holder(mut self, holder: String, ttl: std::time::Duration) -> Self {
         self.worker_leases = Arc::new(WorkerLeases::new(
-            self.competition_store.clone(),
+            self.competition_store.db_connection(),
             holder,
             ttl,
         ));

@@ -191,7 +191,7 @@ pub async fn login(
                 account: account_badge(&state, &pubkey).await,
             }),
         )),
-        Err(domain::Error::NotFound(e)) => {
+        Err(domain::SocialError::NotFound(e)) => {
             // A key with no account yet: the client offers registration.
             info!("Login for an unknown account: {}", e);
             Err(ApiError::from(AuthError::InvalidLogin))
@@ -454,7 +454,7 @@ pub async fn register_username(
                 "Username is already taken".to_string(),
             )));
         }
-        Err(domain::Error::NotFound(_)) => {}
+        Err(domain::SocialError::NotFound(_)) => {}
         Err(e) => return Err(ApiError::from(e)),
     }
 
@@ -530,7 +530,7 @@ pub async fn login_username(
 
     let user = match user_result {
         Ok(user) => Some(user),
-        Err(domain::Error::NotFound(_)) => None,
+        Err(domain::SocialError::NotFound(_)) => None,
         Err(e) => {
             error!("Failed to get user by username: {}", e);
             return Err(ApiError::from(e));
@@ -981,7 +981,7 @@ pub async fn forgot_password_reset(
         .await
     {
         Ok(pubkey) => pubkey,
-        Err(domain::Error::NotFound(_)) => {
+        Err(domain::SocialError::NotFound(_)) => {
             return Err(ApiError::from(domain::Error::BadRequest(
                 "Invalid or expired challenge".to_string(),
             )));

@@ -15,22 +15,29 @@ pub mod alerts;
 mod limits;
 mod store;
 
+pub(crate) use coordinator_core::feedback::excerpt;
 pub use coordinator_core::feedback::{
-    excerpt, FeedbackRow, FeedbackStatus, UnknownFeedbackStatus, MAX_CONTACT_CHARS,
-    MAX_MESSAGE_CHARS, MAX_META_CHARS,
+    FeedbackRow, FeedbackStatus, MAX_CONTACT_CHARS, MAX_MESSAGE_CHARS, MAX_META_CHARS,
 };
-pub use limits::{FeedbackLimits, LimitRule, Limited};
+pub use limits::{FeedbackLimits, Limited};
 pub use store::{FeedbackStore, NewFeedback};
 
-use crate::domain::SignupPow;
+use crate::users::SignupPow;
 
 /// Leading zero bits the feedback proof of work needs at idle traffic: about a second in a
 /// browser. Tests solve an easier one.
-pub const FEEDBACK_POW_BITS: u8 = if cfg!(test) { 8 } else { 18 };
+#[cfg(any(test, feature = "test-support"))]
+pub const FEEDBACK_POW_BITS: u8 = 8;
+#[cfg(not(any(test, feature = "test-support")))]
+pub(crate) const FEEDBACK_POW_BITS: u8 = 18;
 /// Maximum adaptive leading zero bits under load.
-pub const FEEDBACK_POW_MAX_BITS: u8 = if cfg!(test) { 12 } else { 22 };
+pub(crate) const FEEDBACK_POW_MAX_BITS: u8 = if cfg!(any(test, feature = "test-support")) {
+    12
+} else {
+    22
+};
 /// Recent site-wide submissions required per +1 bit step in adaptive difficulty.
-pub const FEEDBACK_POW_STEP: u64 = 10;
+pub(crate) const FEEDBACK_POW_STEP: u64 = 10;
 /// A repeat of a message stored this recently is dropped.
 pub const DUPLICATE_WINDOW_SECS: i64 = 24 * 3600;
 

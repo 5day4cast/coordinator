@@ -464,7 +464,7 @@ impl Coordinator {
         let competition_store =
             Arc::new(competition_store.with_ticket_cipher(Arc::new(ticket_cipher)));
         let worker_leases = Arc::new(super::WorkerLeases::new(
-            competition_store.clone(),
+            competition_store.db_connection(),
             format!("{name}-{}", Uuid::now_v7()),
             std::time::Duration::from_secs(30),
         ));

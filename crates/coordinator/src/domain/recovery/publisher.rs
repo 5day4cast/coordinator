@@ -995,7 +995,7 @@ mod tests {
                 Arc::new(UserInfo::new(UserStore::new(users.clone()))),
                 Arc::new(MockOracle::new([12; 32])),
                 Arc::new(WorkerLeases::new(
-                    store.clone(),
+                    competitions.clone(),
                     "test".into(),
                     Duration::from_secs(60),
                 )),

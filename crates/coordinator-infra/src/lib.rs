@@ -8,6 +8,7 @@ pub mod db;
 pub mod escrow;
 pub mod file_utils;
 pub mod keymeld;
+pub mod lease_store;
 pub mod lightning;
 pub mod lnurl;
 pub mod media_folder;

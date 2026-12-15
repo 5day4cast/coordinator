@@ -124,6 +124,10 @@ impl CompetitionStore {
         self
     }
 
+    pub(crate) fn db_connection(&self) -> DBConnection {
+        self.db_connection.clone()
+    }
+
     pub async fn ping(&self) -> Result<(), sqlx::Error> {
         self.db_connection.ping().await
     }

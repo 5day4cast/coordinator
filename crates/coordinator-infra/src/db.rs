@@ -632,5 +632,8 @@ where
     })
 }
 
+#[cfg(any(test, feature = "test-support"))]
+pub mod sole_writer_audit;
+
 #[cfg(test)]
 mod tests;

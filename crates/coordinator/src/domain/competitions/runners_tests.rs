@@ -501,16 +501,8 @@ async fn a_coordinator_that_lost_the_lease_cannot_save_the_competition() {
 async fn a_singleton_worker_runs_in_one_coordinator_until_it_stops() {
     let directory = tempfile::tempdir().unwrap();
     let ttl = Duration::from_secs(30);
-    let blue = super::super::WorkerLeases::new(
-        Arc::new(CompetitionStore::new(open(&directory).await)),
-        "blue".into(),
-        ttl,
-    );
-    let green = super::super::WorkerLeases::new(
-        Arc::new(CompetitionStore::new(open(&directory).await)),
-        "green".into(),
-        ttl,
-    );
+    let blue = super::super::WorkerLeases::new(open(&directory).await, "blue".into(), ttl);
+    let green = super::super::WorkerLeases::new(open(&directory).await, "green".into(), ttl);
 
     assert_eq!(blue.tick("payout-watcher", async { 1 }).await, Some(1));
     assert_eq!(
@@ -538,11 +530,7 @@ async fn a_held_worker_lease_is_extended_only_every_third_of_its_ttl() {
     let directory = tempfile::tempdir().unwrap();
     let database = open(&directory).await;
     let ttl = Duration::from_millis(600);
-    let blue = super::super::WorkerLeases::new(
-        Arc::new(CompetitionStore::new(database.clone())),
-        "blue".into(),
-        ttl,
-    );
+    let blue = super::super::WorkerLeases::new(database.clone(), "blue".into(), ttl);
     let expiry = || async {
         sqlx::query_scalar::<_, i64>(
             "SELECT expires_at FROM leases WHERE resource = 'worker:escrow-swaps'",

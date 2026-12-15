@@ -44,6 +44,7 @@ keymeld-sdk = { workspace = true, features = ["client", "dlctix"] }
 
 # Async
 async-trait.workspace = true
+dashmap.workspace = true
 futures.workspace = true
 tokio.workspace = true
 tokio-util.workspace = true

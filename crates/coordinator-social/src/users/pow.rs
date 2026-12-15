@@ -30,17 +30,16 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use time::OffsetDateTime;
 
+use coordinator_config::PowSettings;
+use coordinator_metrics::{SIGNUP_POW_CHECKS, SIGNUP_POW_DIFFICULTY};
+
 use super::UserInfo;
-use crate::{
-    config::PowSettings,
-    domain::Error,
-    metrics::{SIGNUP_POW_CHECKS, SIGNUP_POW_DIFFICULTY},
-};
+use crate::SocialError;
 
 /// How long a challenge may be solved and spent after it is issued.
-pub const CHALLENGE_LIFETIME_SECS: u64 = 600;
+const CHALLENGE_LIFETIME_SECS: u64 = 600;
 /// The window of account creations the difficulty follows.
-pub const SIGNUP_WINDOW_SECS: i64 = 3600;
+const SIGNUP_WINDOW_SECS: i64 = 3600;
 /// How long a count of recent account creations is reused, so issuing challenges does not
 /// query the database each time.
 const SIGNUP_COUNT_TTL: Duration = Duration::from_secs(15);
@@ -136,16 +135,9 @@ impl SignupPow {
         Self::with_secret(settings, secret)
     }
 
-    /// An enabled instance whose challenges always take `bits`, outside the sign-up metrics.
-    pub fn fixed(bits: u8) -> Self {
-        let mut secret = [0u8; 32];
-        rand::rng().fill(&mut secret);
-        Self::fixed_with_secret(bits, secret)
-    }
-
     /// An enabled instance whose difficulty starts at `base_bits` and increases by one bit for
     /// every `step` recent submissions up to `max_bits`, outside the sign-up metrics.
-    pub fn adaptive(base_bits: u8, max_bits: u8, step: u64) -> Self {
+    pub(crate) fn adaptive(base_bits: u8, max_bits: u8, step: u64) -> Self {
         let mut secret = [0u8; 32];
         rand::rng().fill(&mut secret);
         Self {
@@ -154,21 +146,6 @@ impl SignupPow {
                 base_bits,
                 max_bits: max_bits.max(base_bits),
                 step_signups: step.max(1),
-            },
-            secret,
-            spent: Mutex::new(Spent::default()),
-            signups: Mutex::new(None),
-            signup_metrics: false,
-        }
-    }
-
-    fn fixed_with_secret(bits: u8, secret: [u8; 32]) -> Self {
-        Self {
-            settings: PowSettings {
-                enabled: true,
-                base_bits: bits,
-                max_bits: bits,
-                step_signups: 1,
             },
             secret,
             spent: Mutex::new(Spent::default()),
@@ -206,8 +183,8 @@ impl SignupPow {
     }
 
     /// The difficulty required now, counting recent account creations at most every
-    /// [`SIGNUP_COUNT_TTL`].
-    pub async fn required_bits(&self, users: &UserInfo) -> Result<u8, Error> {
+    /// `SIGNUP_COUNT_TTL`.
+    pub async fn required_bits(&self, users: &UserInfo) -> Result<u8, SocialError> {
         let cached = *self.signups.lock().unwrap_or_else(|e| e.into_inner());
         let recent = match cached {
             Some((at, count)) if at.elapsed() < SIGNUP_COUNT_TTL => count,
@@ -254,7 +231,7 @@ impl SignupPow {
     }
 
     /// Check an account creation's proof of work and spend its challenge, counting the result
-    /// on `coordinator_signup_pow_checks_total`. See [`Self::check`].
+    /// on `coordinator_signup_pow_checks_total`. See `Self::check`.
     pub fn verify(&self, proof: &PowProof, required: u8, now: u64) -> Result<(), PowRejection> {
         let checked = match (&proof.pow_challenge, &proof.pow_nonce) {
             (Some(challenge), Some(nonce)) => nonce
@@ -336,6 +313,24 @@ fn leading_zero_bits(bytes: &[u8]) -> u32 {
         }
     }
     bits
+}
+
+#[cfg(test)]
+impl SignupPow {
+    fn fixed_with_secret(bits: u8, secret: [u8; 32]) -> Self {
+        Self {
+            settings: PowSettings {
+                enabled: true,
+                base_bits: bits,
+                max_bits: bits,
+                step_signups: 1,
+            },
+            secret,
+            spent: Mutex::new(Spent::default()),
+            signups: Mutex::new(None),
+            signup_metrics: false,
+        }
+    }
 }
 
 #[cfg(test)]
