@@ -25,7 +25,7 @@ escalate_all = [
   ".order-up.toml",
   "scripts/local-gate.sh",
   "scripts/fuzz/**",
-  "crates/coordinator/migrations/**",
+  "crates/coordinator-infra/migrations/**",
   "crates/coordinator-ark-swap/migrations/**",
   "crates/coordinator-recover-wasm/page/**",
   "vendor/**",
@@ -99,13 +99,12 @@ paths = [
   "crates/coordinator-core/**",
   "crates/coordinator-escrow/**",
   "crates/coordinator-escrow-verifier/**",
+  "crates/coordinator-infra/**",
   "crates/coordinator-payout-witness/**",
   "crates/coordinator-recover/**",
   "crates/coordinator/src/domain/competitions/**",
-  "crates/coordinator/src/infra/**",
   "crates/coordinator/src/startup.rs",
   "crates/coordinator/src/config.rs",
-  "crates/coordinator/migrations/**",
 ]
 always_on = ["Cargo.toml", "Cargo.lock", "flake.nix", "flake.lock"]
 
@@ -155,13 +154,12 @@ paths = [
   "crates/coordinator-core/**",
   "crates/coordinator-escrow/**",
   "crates/coordinator-escrow-verifier/**",
+  "crates/coordinator-infra/**",
   "crates/coordinator-payout-witness/**",
   "crates/coordinator-recover/**",
   "crates/coordinator/src/domain/competitions/**",
-  "crates/coordinator/src/infra/**",
   "crates/coordinator/src/startup.rs",
   "crates/coordinator/src/config.rs",
-  "crates/coordinator/migrations/**",
 ]
 always_on = ["Cargo.toml", "Cargo.lock", "flake.nix", "flake.lock"]
 
@@ -187,10 +185,8 @@ paths = [
   "crates/coordinator/src/domain/invoices/**",
   "crates/coordinator/src/domain/recovery/**",
   "crates/coordinator/src/domain/mod.rs",
-  "crates/coordinator/src/infra/**",
   "crates/coordinator/src/startup.rs",
   "crates/coordinator/src/config.rs",
-  "crates/coordinator/migrations/**",
   "crates/coordinator/Cargo.toml",
   "crates/coordinator-ark/**",
   "crates/coordinator-ark-escrow/**",
@@ -199,6 +195,7 @@ paths = [
   "crates/coordinator-core/**",
   "crates/coordinator-escrow/**",
   "crates/coordinator-escrow-verifier/**",
+  "crates/coordinator-infra/**",
   "crates/coordinator-payout-witness/**",
   "crates/coordinator-recover/**",
 ]

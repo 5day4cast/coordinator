@@ -91,12 +91,14 @@ impl MockLnClient {
 
     /// Manually accept an invoice by its payment hash (hex-encoded).
     /// This simulates a user paying the invoice.
+    #[cfg(any(test, feature = "test-support"))]
     pub fn accept_invoice(&self, payment_hash_hex: &str) -> Result<(), String> {
         let update = self.mark_invoice_accepted(payment_hash_hex)?;
         self.broadcast_invoice_update(update);
         Ok(())
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     fn mark_invoice_accepted(&self, payment_hash_hex: &str) -> Result<InvoiceUpdate, String> {
         let mut invoices = self.invoices.write().map_err(|e| e.to_string())?;
         let invoice = invoices
@@ -117,39 +119,14 @@ impl MockLnClient {
         })
     }
 
-    /// Manually settle an invoice by its payment hash (hex-encoded).
-    pub fn settle_invoice_by_hash(&self, payment_hash_hex: &str) -> Result<(), String> {
-        let update = self.mark_invoice_settled(payment_hash_hex)?;
-        self.broadcast_invoice_update(update);
-        Ok(())
-    }
-
-    fn mark_invoice_settled(&self, payment_hash_hex: &str) -> Result<InvoiceUpdate, String> {
-        let mut invoices = self.invoices.write().map_err(|e| e.to_string())?;
-        let invoice = invoices
-            .get_mut(payment_hash_hex)
-            .ok_or_else(|| format!("Invoice {} not found", payment_hash_hex))?;
-        if invoice.state != InvoiceState::Accepted && invoice.state != InvoiceState::Open {
-            return Err(format!(
-                "Invoice {} cannot be settled (current: {:?})",
-                payment_hash_hex, invoice.state
-            ));
-        }
-        invoice.state = InvoiceState::Settled;
-        info!("Mock: Invoice {} settled", payment_hash_hex);
-        Ok(InvoiceUpdate {
-            payment_hash: payment_hash_hex.to_string(),
-            state: InvoiceState::Settled,
-            amt_paid_sat: Some(invoice.value_sats),
-        })
-    }
-
     /// How many payments were sent.
+    #[cfg(any(test, feature = "test-support"))]
     pub fn payments_sent(&self) -> usize {
         self.sent.load(std::sync::atomic::Ordering::SeqCst)
     }
 
     /// How many invoices were added, so a test can tell a retried request issued no second one.
+    #[cfg(any(test, feature = "test-support"))]
     pub fn invoices_added(&self) -> u64 {
         self.invoice_counter
             .read()
@@ -181,6 +158,7 @@ impl MockLnClient {
     }
 
     /// Get the current state of an invoice by payment hash.
+    #[cfg(any(test, feature = "test-support"))]
     pub fn get_invoice_state(&self, payment_hash_hex: &str) -> Option<InvoiceState> {
         self.invoices
             .read()
@@ -255,6 +233,7 @@ impl MockLnClient {
     }
 
     /// An invoice for `payment_hash_hex`, as a payee would issue it; nothing is stored.
+    #[cfg(any(test, feature = "test-support"))]
     pub fn invoice_for_hash(
         &self,
         value_sats: u64,
@@ -264,6 +243,7 @@ impl MockLnClient {
     }
 
     /// Record what LND knows of a payment, as if this node had sent it.
+    #[cfg(any(test, feature = "test-support"))]
     pub fn set_payment(
         &self,
         payment_hash_hex: &str,
@@ -321,6 +301,7 @@ impl MockLnClient {
     }
 
     /// Broadcast an invoice update to all subscribers
+    #[cfg(any(test, feature = "test-support"))]
     fn broadcast_invoice_update(&self, update: InvoiceUpdate) {
         if let Ok(mut subs) = self.invoice_subscribers.write() {
             // Remove closed channels

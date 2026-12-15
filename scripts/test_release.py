@@ -50,7 +50,7 @@ class ReleaseTests(unittest.TestCase):
     def native_files(self):
         for binary in ("coordinator", "wallet-cli"):
             self.put(f"target/{TARGET}/release/{binary}", "binary fixture").chmod(0o755)
-        self.put("crates/coordinator/migrations/competitions/001.sql", "SELECT 1;")
+        self.put("crates/coordinator-infra/migrations/competitions/001.sql", "SELECT 1;")
 
     def test_committed_versions_must_all_match(self):
         release.validate_version(self.root, VERSION)

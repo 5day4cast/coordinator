@@ -1,0 +1,92 @@
+[package]
+name = "coordinator-infra"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Infrastructure clients, SQLite persistence pools, and external service adapters for coordinator"
+
+[features]
+default = []
+# Enable mock Bitcoin/Lightning/LNURL/Oracle clients for E2E testing.
+# This feature is automatically enabled for debug builds.
+e2e-testing = []
+# Expose test-only constructors/helpers (e.g. DBConnection::new/close, LnClient::new_for_test).
+test-support = []
+
+[package.metadata.cargo-machete]
+ignored = ["blake2", "itertools", "libsqlite3-sys"]
+
+[dependencies]
+coordinator-config.workspace = true
+coordinator-core = { workspace = true, features = ["keymeld", "server"] }
+coordinator-escrow.workspace = true
+coordinator-metrics.workspace = true
+
+# Web / HTTP
+axum.workspace = true
+hyper.workspace = true
+mime.workspace = true
+reqwest = { workspace = true, features = ["gzip"] }
+reqwest-middleware.workspace = true
+reqwest-retry.workspace = true
+
+# Bitcoin & Lightning
+bitcoin.workspace = true
+dlctix.workspace = true
+electrum-client.workspace = true
+lightning-invoice.workspace = true
+miniscript.workspace = true
+
+# Keymeld
+keymeld-core.workspace = true
+keymeld-sdk = { workspace = true, features = ["client", "dlctix"] }
+
+# Async
+async-trait.workspace = true
+futures.workspace = true
+tokio.workspace = true
+tokio-util.workspace = true
+
+# Serialization
+serde.workspace = true
+# Raw values let the protocol store split a serialized state without re-encoding it.
+serde_json = { workspace = true, features = ["raw_value"] }
+
+# Database
+sqlx.workspace = true
+sole-writer.workspace = true
+# Not used directly: sets the bundled SQLite version (see the workspace manifest).
+libsqlite3-sys.workspace = true
+
+# Nostr
+nostr.workspace = true
+
+# Logging & Error handling
+anyhow.workspace = true
+log.workspace = true
+thiserror.workspace = true
+
+# Crypto
+blake2.workspace = true
+hmac = "0.12"
+rand.workspace = true
+sha2.workspace = true
+
+# Time & Utilities
+base64.workspace = true
+# Compresses protocol state parts before they are sealed.
+flate2 = "1"
+hex.workspace = true
+itertools.workspace = true
+pem-rfc7468.workspace = true
+secrecy.workspace = true
+time.workspace = true
+uuid.workspace = true
+zeroize.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[dev-dependencies]
+tempfile = "3"

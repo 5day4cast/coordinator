@@ -374,7 +374,7 @@ impl LndWallet {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::infra::escrow::create_escrow_descriptor;
+    use crate::escrow::create_escrow_descriptor;
     use axum::{routing::post, Json, Router};
     use std::sync::atomic::{AtomicUsize, Ordering};
     use tokio::{net::TcpListener, sync::mpsc, time::timeout};

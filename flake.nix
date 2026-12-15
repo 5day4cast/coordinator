@@ -318,7 +318,7 @@
 
           postInstall = ''
             mkdir -p $out/share/coordinator
-            cp -r crates/coordinator/migrations $out/share/coordinator/
+            cp -r crates/coordinator-infra/migrations $out/share/coordinator/
           '';
         } // commonEnvs);
 

@@ -50,7 +50,7 @@ sequenceDiagram
 
 ## Store the session credentials
 
-[StoredDlcKeygenSession](../crates/coordinator/src/infra/keymeld.rs) retains these values:
+[StoredDlcKeygenSession](../crates/coordinator-infra/src/keymeld.rs) retains these values:
 
 - The existing session ID and encrypted shared session secret.
 - The pinned `SignedSessionManifest` returned by `authorization_manifest()`.
@@ -107,7 +107,7 @@ For a future direct-registration flow, deliver an invitation only after ticket o
 
 ## Authorize the accepted entry
 
-[register_participant](../crates/coordinator/src/infra/keymeld.rs) runs after the accepted entry is validated.
+[register_participant](../crates/coordinator-infra/src/keymeld.rs) runs after the accepted entry is validated.
 The existing checks for ticket ownership, payment acceptance, and unused entry state remain.
 
 1. Load the stored manifest and that ticket's registration credential.
@@ -138,7 +138,7 @@ Those values are covered by the participant proof and registration authorization
 
 ## Authenticate slot lookup
 
-Both `get_available_slots()` calls in [keymeld.rs](../crates/coordinator/src/infra/keymeld.rs) pass `&SessionCredentials`.
+Both `get_available_slots()` calls in [keymeld.rs](../crates/coordinator-infra/src/keymeld.rs) pass `&SessionCredentials`.
 
 `available_slots` now includes every expected participant, including claimed slots.
 The endpoint also supports completed sessions for authenticated restoration.

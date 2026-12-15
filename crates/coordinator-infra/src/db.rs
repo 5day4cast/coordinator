@@ -115,35 +115,7 @@ impl SqliteConfig {
         config
     }
 
-    pub fn development() -> Self {
-        Self {
-            busy_timeout_ms: 10000,
-            cache_size: 100000,
-            ..Default::default()
-        }
-    }
-
-    pub fn production() -> Self {
-        Self {
-            synchronous: SynchronousMode::FULL,
-            cache_size: 2000000,
-            wal_autocheckpoint: Some(10000),
-            mmap_size: Some(1073741824),
-            ..Default::default()
-        }
-    }
-
-    pub fn read_only() -> Self {
-        Self {
-            mode: SqliteMode::ReadOnly,
-            cache: SqliteCache::Private,
-            journal_mode: JournalMode::WAL,
-            synchronous: SynchronousMode::OFF,
-            foreign_keys: false,
-            ..Default::default()
-        }
-    }
-
+    #[cfg(any(test, feature = "test-support"))]
     pub fn testing() -> Self {
         Self {
             mode: SqliteMode::ReadWriteCreate,
@@ -241,28 +213,8 @@ impl Default for DatabasePoolConfig {
     }
 }
 
+#[cfg(any(test, feature = "test-support"))]
 impl DatabasePoolConfig {
-    pub fn development() -> Self {
-        Self {
-            read_max_connections: 5,
-            write_max_connections: 1,
-            sqlite_config: SqliteConfig::development(),
-            ..Default::default()
-        }
-    }
-
-    pub fn production() -> Self {
-        Self {
-            read_max_connections: 20,
-            read_min_connections: 5,
-            write_max_connections: 1,
-            write_min_connections: 1,
-            acquire_timeout_secs: 30,
-            sqlite_config: SqliteConfig::production(),
-            ..Default::default()
-        }
-    }
-
     pub fn testing() -> Self {
         Self {
             read_max_connections: 2,
@@ -343,12 +295,12 @@ pub enum DatabaseType {
     Users,
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 struct TestWriter {
     writer: tokio::sync::Mutex<Option<DatabaseWriter>>,
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 impl TestWriter {
     fn new(writer: DatabaseWriter) -> Self {
         Self {
@@ -386,7 +338,7 @@ pub struct DBConnection {
     pub database_name: String,
     pub database_path: String,
     db: Database,
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     test_writer: Option<Arc<TestWriter>>,
 }
 
@@ -450,7 +402,7 @@ impl DBConnection {
                 database_name: db_name.to_string(),
                 database_path,
                 db,
-                #[cfg(test)]
+                #[cfg(any(test, feature = "test-support"))]
                 test_writer: None,
             },
             writer,
@@ -461,7 +413,7 @@ impl DBConnection {
     /// writer actor starts inside `sole_writer::Database::open`) and stores its
     /// [`DatabaseWriter`] handle so [`DBConnection::close`] drains and
     /// checkpoints synchronously.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub async fn new(
         path: &str,
         db_name: &str,
@@ -473,7 +425,7 @@ impl DBConnection {
         Ok(conn)
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub async fn close(self) -> anyhow::Result<()> {
         if let Some(writer) = &self.test_writer {
             writer.close().await?;
@@ -485,7 +437,8 @@ impl DBConnection {
         self.db.stop_readiness();
     }
 
-    pub fn is_writer_closed(&self) -> bool {
+    #[cfg(test)]
+    pub(crate) fn is_writer_closed(&self) -> bool {
         self.db.mutations().is_closed()
     }
 

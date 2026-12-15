@@ -30,7 +30,8 @@ impl Outcome {
         Self { winners }
     }
 
-    pub fn single_winner(index: usize) -> Self {
+    #[cfg(test)]
+    fn single_winner(index: usize) -> Self {
         Self {
             winners: vec![index],
         }
@@ -74,29 +75,16 @@ impl MockOracle {
         }
     }
 
-    pub fn queue_attestation(&self, event_id: Uuid, outcome: Outcome) {
+    #[cfg(test)]
+    fn queue_attestation(&self, event_id: Uuid, outcome: Outcome) {
         self.pending_attestations
             .write()
             .unwrap()
             .insert(event_id, outcome);
     }
 
-    pub fn has_pending_attestation(&self, event_id: &Uuid) -> bool {
-        self.pending_attestations
-            .read()
-            .unwrap()
-            .contains_key(event_id)
-    }
-
-    pub fn get_locking_conditions(&self, event_id: &Uuid) -> Option<EventLockingConditions> {
-        self.events
-            .read()
-            .unwrap()
-            .get(event_id)
-            .map(|e| e.locking_conditions.clone())
-    }
-
     /// The entries submitted to `event_id`, in the order they were sent.
+    #[cfg(any(test, feature = "test-support"))]
     pub fn submitted_entries(&self, event_id: &Uuid) -> Vec<AddEventEntries> {
         self.events
             .read()
@@ -104,10 +92,6 @@ impl MockOracle {
             .get(event_id)
             .map(|event| event.entries.clone())
             .unwrap_or_default()
-    }
-
-    pub fn event_count(&self) -> usize {
-        self.events.read().unwrap().len()
     }
 
     pub fn reset(&self) {

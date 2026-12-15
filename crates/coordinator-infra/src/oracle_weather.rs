@@ -13,7 +13,7 @@
 //!   an event it has not stored readings for yet.
 //!
 //! Each call can take a while under load, so pages read them through a
-//! [`RefreshCache`](crate::infra::refresh_cache::RefreshCache) and never
+//! [`RefreshCache`](crate::refresh_cache::RefreshCache) and never
 //! wait on the oracle for long; see `domain::leaderboard`.
 
 use std::{

@@ -23,8 +23,6 @@ pub struct MockBitcoinClient {
     address_counter: AtomicU32,
     /// Blocks a test set; otherwise one block every ten minutes up to now.
     blocks: std::sync::Mutex<Option<Vec<BlockSummary>>>,
-    /// What `estimate_fee` answers, in sat/vB; `None` fails it.
-    fee_estimate: std::sync::Mutex<Option<f64>>,
 }
 
 impl MockBitcoinClient {
@@ -35,16 +33,11 @@ impl MockBitcoinClient {
             block_height: AtomicU32::new(100), // Start at block 100
             address_counter: AtomicU32::new(0),
             blocks: std::sync::Mutex::new(None),
-            fee_estimate: std::sync::Mutex::new(Some(1.0)),
         }
     }
 
-    /// Answer `estimate_fee` with `sat_per_vb`, or fail it with `None`.
-    pub fn set_fee_estimate(&self, sat_per_vb: Option<f64>) {
-        *self.fee_estimate.lock().unwrap() = sat_per_vb;
-    }
-
     /// Serve these blocks, from height 0, and make the last one the tip.
+    #[cfg(any(test, feature = "test-support"))]
     pub fn set_blocks(&self, blocks: Vec<BlockSummary>) {
         self.block_height
             .store(blocks.len().saturating_sub(1) as u32, Ordering::SeqCst);
@@ -128,8 +121,7 @@ impl Bitcoin for MockBitcoinClient {
     }
 
     async fn estimate_fee(&self, _conf_target: u16) -> Result<f64, anyhow::Error> {
-        (*self.fee_estimate.lock().unwrap())
-            .ok_or_else(|| anyhow::anyhow!("mock fee estimate unavailable"))
+        Ok(1.0)
     }
 
     async fn payout_output_status(

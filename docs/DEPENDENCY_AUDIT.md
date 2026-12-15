@@ -32,7 +32,7 @@ The default `any` feature forwards settings only to database drivers already ena
 Source evidence:
 
 - [Workspace SQLx features](../Cargo.toml).
-- [Coordinator SQLite pools](../crates/coordinator/src/infra/db.rs).
+- [Coordinator SQLite pools](../crates/coordinator-infra/src/db.rs).
 - [Synth SQLite pool](../crates/synth/src/db/mod.rs).
 - SQLx 0.8.6 registry manifests: `sqlx/Cargo.toml`, `sqlx-macros-core/Cargo.toml`, and `sqlx-mysql/Cargo.toml`.
 - Keymeld source: `crates/keymeld-enclave/src/operations/kms_recipient.rs` and `nix/openssl.nix`.

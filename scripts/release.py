@@ -135,7 +135,7 @@ def package_native(root, version, source, target, asset, wasm_archive, output):
         (package / "bin").mkdir(parents=True)
         for binary in ("coordinator", "wallet-cli"):
             shutil.copy2(binaries / binary, package / "bin" / binary)
-        shutil.copytree(root / "crates/coordinator/migrations", package / "migrations")
+        shutil.copytree(root / "crates/coordinator-infra/migrations", package / "migrations")
         # The binary embeds its scripts and styles; ui/ holds only the WASM package.
         (package / "ui").mkdir()
         with tarfile.open(wasm_archive) as tar:

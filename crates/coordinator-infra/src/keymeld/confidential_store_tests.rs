@@ -1,5 +1,5 @@
 use super::*;
-use crate::infra::db::{DatabasePoolConfig, DatabaseType};
+use crate::db::{DatabasePoolConfig, DatabaseType};
 use axum::{
     extract::State,
     http::StatusCode,

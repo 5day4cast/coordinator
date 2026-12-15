@@ -4,7 +4,7 @@ use super::{
     protocol_parts::{self, EntryCache, Manifest, Nodes, PartLengths, Parts, Shape, Tree},
     DeletedSigningState, KeymeldError, StoredDlcKeygenSession,
 };
-use crate::infra::db::DBConnection;
+use crate::db::DBConnection;
 use coordinator_config::CheckpointFormat;
 use coordinator_metrics::{
     checkpoint_bytes, checkpoint_deleted, checkpoint_encode_buffer_bytes, checkpoint_written_bytes,
