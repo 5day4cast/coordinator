@@ -177,7 +177,13 @@ pub fn leaderboard(competition: &CompetitionView, now: OffsetDateTime) -> Markup
 
             p class="leaderboard-kicker" { (phase_badge(competition)) " Leaderboard" }
             div class="leaderboard-heading" {
-                h1 class="title leaderboard-title" { (format::time(competition.start, TimeStyle::Weekday)) }
+                h1 class="title leaderboard-title" {
+                    @if let Some(name) = competition.name.as_ref().filter(|_| competition.scoring_rules.is_streak()) {
+                        (name)
+                    } @else {
+                        (format::time(competition.start, TimeStyle::Weekday))
+                    }
+                }
             }
             @if let Queue::Pool(pool) = &competition.queue {
                 p class="pool-of" {
@@ -245,6 +251,8 @@ pub fn leaderboard(competition: &CompetitionView, now: OffsetDateTime) -> Markup
                     p class="notice" { "Open your pool below to make a pick or see your results." }
                 } @else {
                     section class="streak-play" data-streak-season=(competition.id)
+                            data-entry-limit=(competition.max_entries_per_player)
+                            data-streak-signup=[competition.can_enter.then(|| competition.url())]
                             data-telemetry="off" hx-history="false" aria-label="Your Streak season" {
                         p class="streak-kicker" { "Weekly Streak / Survivor" }
                         div data-streak-content aria-live="polite" { "Loading your season…" }
@@ -278,7 +286,7 @@ pub fn leaderboard(competition: &CompetitionView, now: OffsetDateTime) -> Markup
                 }
             }
 
-            @if competition.can_enter {
+            @if competition.can_enter && !competition.scoring_rules.is_streak() {
                 a class="button is-primary mb-4"
                   href=(competition.url()) hx-get=(competition.url())
                   hx-target="#main-content" hx-push-url="true" { "Make picks" }
@@ -1022,6 +1030,21 @@ pub fn streak_board(
 ) -> Markup {
     use crate::infra::oracle::{StreakEliminationReason, StreakPickOutcome, StreakRoundStatus};
     let config = rounds.streak;
+    // A queued season already takes picks before the oracle has any standings.
+    if rounds.standings.is_empty() {
+        return html! {
+            div id="leaderboardScores" class="streak-board" data-competition-id=(competition.id) {
+                p class="box" {
+                    @if competition.phase == Phase::Upcoming {
+                        "Standings will appear after kickoff on "
+                        (format::zoned_time(competition.start, TimeStyle::DateTime)) "."
+                    } @else {
+                        "Standings are unavailable."
+                    }
+                }
+            }
+        };
+    }
     let alive_count = rounds.standings.iter().filter(|s| s.alive).count();
     let total_players = rounds.standings.len();
     let current = rounds
@@ -1058,6 +1081,9 @@ pub fn streak_board(
                             StreakRoundStatus::Locked => {
                                 "Observation window live — settles after "
                                 (format::zoned_time(round.end_observation_date, TimeStyle::DateTime))
+                            }
+                            StreakRoundStatus::Upcoming if round.round_number == 1 => {
+                                "Picks close " (format::zoned_time(round.start_observation_date, TimeStyle::DateTime))
                             }
                             StreakRoundStatus::Upcoming => {
                                 "Opens " (format::zoned_time(round.open_at, TimeStyle::DateTime))
@@ -1161,6 +1187,41 @@ mod tests {
             picks: vec![],
             max: None,
         }
+    }
+
+    #[test]
+    fn opening_streak_has_one_personal_picker_and_waits_for_real_standings() {
+        use crate::infra::oracle::{EventRoundsResponse, ScoringRules, StreakConfig};
+        let mut game = view("season", Phase::Upcoming, 60);
+        assert!(leaderboard(&game, NOW).into_string().contains("Make picks"));
+        game.scoring_rules = ScoringRules::Streak;
+        game.name = Some("Weekly Weather".into());
+        let page = leaderboard(&game, NOW).into_string();
+        assert!(page.contains("Weekly Weather"));
+        assert!(page.contains(r#"data-streak-signup="/competitions/season/entry-form""#));
+        assert!(!page.contains("Make picks"));
+        game.can_enter = false;
+        assert!(!leaderboard(&game, NOW)
+            .into_string()
+            .contains("data-streak-signup"));
+
+        let rounds = EventRoundsResponse {
+            event_id: Uuid::now_v7(),
+            streak: StreakConfig {
+                total_rounds: 12,
+                round_interval_secs: 604800,
+                observation_window_secs: 86400,
+                strikes_allowed: 1,
+                pick_mode: Default::default(),
+            },
+            current_round: Some(1),
+            standings: vec![],
+            rounds: vec![],
+        };
+        let board = streak_board(&game, &rounds, &Default::default(), NOW).into_string();
+        assert!(board.contains("Standings will appear after kickoff"));
+        assert!(!board.contains("0 of 0"));
+        assert!(!board.contains("<table"));
     }
 
     #[test]

@@ -253,7 +253,7 @@ pub fn entry_form(
                                     data-telemetry="off" hx-history="false" aria-label="Round 1 pick" {
                                 p class="streak-kicker" { "Weekly Streak / Survivor Pool" }
                                 h2 { "Make your Round 1 pick" }
-                                p { "Choose a weather line and a side. Pay once for the season. Return through My entries for each new round." }
+                                p data-streak-intro { "Choose a weather line and a side. Pay once for the season. Return through My entries for each new round." }
                                 div data-streak-content aria-live="polite" { "Loading Round 1 lines…" }
                             }
                         } @else {
