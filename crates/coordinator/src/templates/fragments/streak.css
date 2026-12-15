@@ -7,6 +7,12 @@
   max-width: 58rem;
   overflow-wrap: anywhere;
 }
+.streak-play[data-streak-season] { max-width: none; }
+.streak-actions { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; }
+.streak-hint:empty { display: none; }
+@media (min-width: 36rem) {
+  .streak-refresh { float: right; margin-top: -.75rem; }
+}
 .streak-play h2 {
   font: 700 1.6rem/1.2 var(--font-display);
   margin: .25rem 0 .6rem;

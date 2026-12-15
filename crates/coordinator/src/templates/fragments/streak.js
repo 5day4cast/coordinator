@@ -10,7 +10,19 @@ function setupStreak() {
   const unit = line => line.metric === "wind_speed" ? " kt" : "°F";
   const side = { not_under: "Not Under", not_over: "Not Over" };
   const same = (a, b) => a?.target === b?.target && a?.metric === b?.metric;
-  const describe = pick => [pick.target, metric[pick.metric], side[pick.prediction]].join(" · ");
+  // Only format display text. Checkout verifies the original line against the oracle.
+  const weather = value => Number(value.toFixed(2));
+  function limit(line, prediction) {
+    const lower = prediction === "not_under";
+    const value = weather(lower ? line.lower : line.upper);
+    if (value === 0) return "at or " + (lower ? "above" : "below") + " forecast";
+    return (lower === (value < 0) ? "no more than " : "at least ") +
+      Math.abs(value) + unit(line) + (value < 0 ? " below" : " above") + " forecast";
+  }
+  function describe(pick, line) {
+    const label = [pick.target, metric[pick.metric], side[pick.prediction]].join(" · ");
+    return line ? label + " · " + limit(line, pick.prediction) : label;
+  }
   const element = (tag, text, style) => {
     const node = document.createElement(tag);
     if (text) node.textContent = text;
@@ -65,21 +77,16 @@ function setupStreak() {
     select.selectedIndex = Math.max(0, lines.findIndex(l => same(l, initial)));
     label.append(select);
     const options = element("fieldset", null, "streak-options");
-    const legend = element("legend", "How will the reading compare with the official forecast?");
+    const legend = element("legend");
     const group = "streak-" + crypto.randomUUID();
     function render(selected) {
       const line = lines[select.selectedIndex];
+      legend.textContent = metric[line.metric] + " at " + line.target + " · How will it compare with the official forecast?";
       options.replaceChildren(legend);
       function choose(prediction) {
         changed(prediction ? { target: line.target, metric: line.metric, prediction } : null, line);
       }
       for (const [prediction, title] of Object.entries(side)) {
-        const lower = prediction === "not_under";
-        const value = lower ? line.lower : line.upper;
-        const limit = value === 0
-          ? "at or " + (lower ? "above" : "below") + " forecast"
-          : (lower === (value < 0) ? "no more than " : "at least ") +
-            Math.abs(value) + unit(line) + (value < 0 ? " below" : " above") + " forecast";
         const card = element("label");
         const input = element("input");
         input.type = "radio";
@@ -87,14 +94,14 @@ function setupStreak() {
         input.value = prediction;
         input.checked = selected === prediction;
         input.onchange = () => choose(prediction);
-        card.append(input, element("strong", title), element("span", "Wins if " + limit));
+        card.append(input, element("strong", title), element("span", "Wins if " + limit(line, prediction)));
         options.append(card);
       }
       choose(selected);
     }
     select.onchange = () => render(null);
     render(same(lines[select.selectedIndex], initial) ? initial.prediction : null);
-    host.append(label, options, element("p", "Both sides win inside the band. The forecast is set for the observation window.", "streak-hint"));
+    host.append(label, options, element("p", "Both sides win between these limits, including the endpoints.", "streak-hint"));
   }
 
   async function mount(host, preserve = false) {
@@ -104,6 +111,8 @@ function setupStreak() {
     const active = () => host.isConnected && mounted.get(host) === token && signer === (isLoggedIn() ? session.nostrClient : null);
     const join = host.dataset.streakJoin;
     const id = join || host.dataset.streakSeason;
+    const signup = host.dataset.streakSignup;
+    const intro = host.querySelector("[data-streak-intro]");
     const form = host.closest("form");
     const previous = preserve && form?.streakChoice?.pick;
     const summary = document.querySelector("[data-streak-summary]");
@@ -114,12 +123,14 @@ function setupStreak() {
       form.streakChoice = null;
       form.showStreakReceipt = null;
       host.querySelector("h2").textContent = "Make your Round 1 pick";
+      if (intro) intro.hidden = false;
       pay.hidden = false;
       summary.textContent = "Checking your Round 1 entry…";
     }
     panel.replaceChildren(element("p", "Loading season…"));
     if (!join && !signer) {
       panel.replaceChildren(button("Log in to see your picks", showLogin));
+      if (signup) panel.append(link("Join Streak", signup));
       return;
     }
     const base = document.body.dataset.apiBase || location.origin;
@@ -140,6 +151,7 @@ function setupStreak() {
         if (ids.length) {
           panel.append(link("You’re entered · View or edit your pick", "/competitions/" + id + "/leaderboard"));
           if (ids.length >= Number(host.dataset.entryLimit)) {
+            if (intro) intro.hidden = true;
             pay.hidden = true;
             summary.textContent = "Already entered. No payment needed.";
             host.querySelector("h2").textContent = "Your season";
@@ -148,6 +160,8 @@ function setupStreak() {
         }
         host.querySelector("h2").textContent = "Make your Round 1 pick";
         if (first.status !== "upcoming" || Date.parse(first.open_at) <= Date.now()) {
+          if (intro) intro.hidden = true;
+          host.querySelector("h2").textContent = "Entry has closed";
           pay.hidden = true;
           summary.textContent = "Entry has closed.";
           panel.append(link("View season", "/competitions/" + id + "/leaderboard"));
@@ -156,7 +170,7 @@ function setupStreak() {
         const deadline = "Edit until " + when(first.start_observation_date) + ".";
         panel.append(element("p", "Up to " + config.total_rounds + " rounds · " + rule(config) + " " + deadline, "streak-time"));
         picker(panel, first, data.station_names, previous, (pick, line) => {
-          const label = pick && describe(pick);
+          const label = pick && describe(pick, line);
           form.streakChoice = pick ? { pick, line, label, signer, deadline, next: data.rounds[1] } : null;
           summary.textContent = label || "Choose your Round 1 pick to continue.";
           pay.setAttribute("aria-disabled", String(!pick || pay.disabled));
@@ -165,6 +179,7 @@ function setupStreak() {
         if (!first.lines.length) panel.append(button("Refresh lines", reload));
         form.showStreakReceipt = (choice, confirmed) => {
           if (!active()) return;
+          if (intro) intro.hidden = true;
           if (!confirmed) {
             summary.textContent = "Entered · Check your Round 1 pick";
             host.querySelector("h2").textContent = "Your seat is confirmed";
@@ -181,8 +196,13 @@ function setupStreak() {
         };
         return;
       }
+      const canJoin = signup && first.status === "upcoming" && Date.now() < Date.parse(first.open_at);
       if (!ids.length) {
-        panel.append(element("p", "No entry here for this account. If pools have formed, open yours from My entries."), link("My entries", "/entries"));
+        if (canJoin) {
+          panel.append(element("p", "Pick Round 1 and pay once for the season."), link("Join Streak", signup));
+        } else {
+          panel.append(element("p", "No entry here for this account. If pools have formed, open yours from My entries."), link("My entries", "/entries"));
+        }
       }
       for (const [index, entry] of ids.entries()) {
         const block = element("article", null, "streak-personal");
@@ -201,7 +221,7 @@ function setupStreak() {
           const opening = n === 1 && round.status === "upcoming";
           const saved = mine(round) || (opening && data.opening_picks?.find(p => p.entry_id === entry));
           block.append(element("h2", "Round " + n + " of " + config.total_rounds));
-          if (saved) block.append(element("strong", "Saved · " + describe(saved), "streak-saved"));
+          if (saved) block.append(element("strong", "Saved · " + describe(saved, round.lines.find(line => same(line, saved))), "streak-saved"));
           if (round.status === "locked" || Date.now() >= Date.parse(round.start_observation_date)) {
             block.append(element("p", "Picks locked. " + (saved ? "Waiting for the result." : "No pick recorded.")));
           } else if (!opening && round.status !== "open") {
@@ -212,7 +232,7 @@ function setupStreak() {
             block.append(element("p", (saved ? "Edit until " : "Pick by ") + when(round.start_observation_date) + ". " + rule(config) + " Miss a pick and you’re out.", "streak-time"));
             let selected;
             let saving = false;
-            const message = element("p");
+            const message = element("p", null, "streak-hint");
             const save = button(saved ? "Update pick" : "Save Round " + n + " pick", async () => {
               if (saving || !selected) return;
               const pick = selected;
@@ -237,11 +257,16 @@ function setupStreak() {
             }, "button is-primary");
             picker(block, round, data.station_names, saved, pick => {
               selected = pick;
-              save.disabled = !pick || (same(pick, saved) && pick.prediction === saved.prediction);
+              const unchanged = pick && saved && same(pick, saved) && pick.prediction === saved.prediction;
+              save.disabled = !pick || unchanged;
+              message.textContent = !pick ? "Choose a side to save your pick." :
+                unchanged ? "" : "Unsaved changes";
             });
             const next = saved ? data.rounds[n] : round;
-            if (round.lines.length) block.append(save, message);
-            if (next) block.append(reminder(next, id));
+            const actions = element("div", null, "streak-actions");
+            if (round.lines.length) actions.append(save);
+            if (next) actions.append(reminder(next, id));
+            block.append(actions, message);
           }
         }
         if (standing) block.append(element("p", "Best streak · " + standing.best_streak + (config.strikes_allowed ? "   |   Strikes · " + standing.strikes + "/" + config.strikes_allowed : "")));
@@ -251,17 +276,20 @@ function setupStreak() {
           const result = element("div", null, "streak-result");
           result.append(element("strong", "Round " + past.round_number + " · " + (pick ? pick.outcome : "Missed")));
           if (pick) {
-            result.append(element("span", describe(pick)));
+            result.append(element("span", describe(pick, past.lines.find(line => same(line, pick)))));
             const reading = past.readings.find(r => same(r, pick));
             if (reading?.baseline != null && reading.observed != null) {
-              result.append(element("span", "Forecast " + reading.baseline + unit(pick) + " · Observed " + reading.observed + unit(pick) +
-                (pick.outcome === "win" ? " · Margin +" + pick.margin_tenths / 10 : "")));
+              result.append(element("span", "Forecast " + weather(reading.baseline) + unit(pick) + " · Observed " + weather(reading.observed) + unit(pick) +
+                (pick.outcome === "win" ? " · Margin +" + (pick.margin_tenths / 10).toFixed(1) : "")));
             } else if (pick.outcome === "push") result.append(element("span", "No verified reading. Your streak is unchanged."));
           }
           block.append(result);
         }
       }
-      panel.append(button("Refresh season", reload, "button is-text is-small"));
+      if (canJoin && ids.length && ids.length < Number(host.dataset.entryLimit)) {
+        panel.append(link("Add another entry", signup));
+      }
+      panel.prepend(button("Refresh season", reload, "button is-text is-small streak-refresh"));
     } catch {
       if (!active()) return;
       if (form) {
