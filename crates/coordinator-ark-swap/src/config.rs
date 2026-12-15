@@ -21,6 +21,8 @@ pub struct Config {
     /// Holds `swaps.sqlite` and the wallet key, `wallet.key`.
     pub data_dir: PathBuf,
     pub network: Network,
+    /// Explicit, time-limited authorization for previously submitted Signet payments.
+    pub signet_recovery: Option<crate::wallet::recovery::Plan>,
     pub ark_server_url: String,
     /// The self-hosted electrs Electrum endpoint, using `tcp://` or `ssl://`.
     pub electrum_url: String,

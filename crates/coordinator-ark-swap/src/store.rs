@@ -852,6 +852,21 @@ impl Store {
             .await
     }
 
+    /// Read only public payment metadata. Recovery never needs invoice preimages.
+    pub(crate) async fn failed_payments(
+        &self,
+        amount_sat: u64,
+    ) -> anyhow::Result<Vec<(String, String, String)>> {
+        Ok(sqlx::query_as(
+            "SELECT id, escrow_address, payment_hash FROM swaps
+             WHERE state = 'failed' AND amount_sat = ? AND pay_attempts > 0
+             AND ark_txid IS NULL AND escrow_vtxo IS NULL",
+        )
+        .bind(i64::try_from(amount_sat)?)
+        .fetch_all(self.db.readers())
+        .await?)
+    }
+
     /// Whether `holder` holds the worker lease now.
     pub async fn holds_lease(&self, holder: &str) -> anyhow::Result<bool> {
         self.sql.holds_lease(self.db.readers(), holder).await
@@ -1509,6 +1524,35 @@ mod tests {
             pay_attempted_at: None,
             pay_attempts: 0,
         }
+    }
+
+    #[tokio::test]
+    async fn only_failed_unrecorded_payment_attempts_are_recovery_candidates() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = open(&directory.path().join("swaps.sqlite")).await;
+        let mut failed = swap_for(1, 1_790_000_000);
+        failed.state = SwapState::Failed;
+        failed.pay_attempts = 1;
+        let mut paid = swap_for(2, failed.created_at);
+        paid.state = SwapState::Failed;
+        paid.pay_attempts = 1;
+        paid.ark_txid = Some("ab".repeat(32));
+        let mut active = swap_for(3, failed.created_at);
+        active.pay_attempts = 1;
+        let mut no_send = swap_for(4, failed.created_at);
+        no_send.state = SwapState::Failed;
+        for swap in [&failed, &paid, &active, &no_send] {
+            store.insert(swap).await.unwrap();
+        }
+        assert!(store.failed_payments(1).await.unwrap().is_empty());
+        assert_eq!(
+            store.failed_payments(failed.amount_sat).await.unwrap(),
+            vec![(
+                failed.id.to_string(),
+                failed.escrow_address,
+                failed.payment_hash
+            )]
+        );
     }
 
     #[tokio::test]

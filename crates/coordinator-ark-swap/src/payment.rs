@@ -8,8 +8,8 @@ use coordinator_ark::OffchainSubmission;
 use std::collections::HashMap;
 
 pub(super) struct Payment {
-    built: OffchainTransactions,
-    signers: Vec<XOnlyPublicKey>,
+    pub(super) built: OffchainTransactions,
+    pub(super) signers: Vec<XOnlyPublicKey>,
 }
 
 impl ArkWallet {
@@ -125,7 +125,7 @@ impl ArkWallet {
 }
 
 impl Payment {
-    fn verified_checkpoints(
+    pub(super) fn verified_checkpoints(
         self,
         response: OffchainSubmission,
     ) -> anyhow::Result<Vec<bitcoin::Psbt>> {
@@ -162,13 +162,27 @@ impl Payment {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use bitcoin::hashes::Hash;
     use coordinator_ark::testing::{keypair, mock_info, xonly};
 
+    pub(in crate::wallet) fn receiver() -> ArkAddress {
+        let server = keypair(2);
+        let info = mock_info(&server);
+        ark_core::Vtxo::new_default(
+            &Secp256k1::new(),
+            xonly(&server),
+            xonly(&keypair(3)),
+            info.unilateral_exit_delay,
+            info.network,
+        )
+        .unwrap()
+        .to_ark_address()
+    }
+
     // Reproduce SubmitTx rebuilding the PSBTs without either witness_script.
-    fn submitted(count: u8) -> (Payment, OffchainSubmission) {
+    pub(in crate::wallet) fn submitted(count: u8) -> (Payment, OffchainSubmission) {
         let owner = keypair(1);
         let server = keypair(2);
         let info = mock_info(&server);
@@ -197,7 +211,7 @@ mod tests {
             })
             .collect();
         let mut built = build_asset_send_transactions(
-            &[SendReceiver::bitcoin(address, Amount::from_sat(5_382))],
+            &[SendReceiver::bitcoin(receiver(), Amount::from_sat(5_382))],
             &address,
             &inputs,
             &info,
