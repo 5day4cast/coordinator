@@ -54,6 +54,8 @@ pub const RENEWAL_READING_TTL: Duration = Duration::from_secs(240);
 
 #[path = "payment.rs"]
 mod payment;
+#[path = "recovery.rs"]
+pub mod recovery;
 
 type ArkClient = Client<Electrum, BoardingOnlyWallet, InMemorySwapStorage>;
 
@@ -692,22 +694,24 @@ impl ArkWallet {
     /// A pending input is already reserved by the server. Report it separately from
     /// spendable coins. A cancelled swap must never be finalized by a wallet-wide retry.
     pub async fn pending_inputs(&self) -> anyhow::Result<(usize, u64)> {
+        let listed = self.pending_coins().await?;
+        let pending = pending_inventory(&listed)?;
+        // Correlate with historical SubmitTx errors without logging raw transaction IDs.
+        for (txid, sats) in pending.by_transaction.iter().take(20) {
+            log::info!(
+                "Ark pending transaction fingerprint={} input_sat={sats}",
+                &recovery::digest(&txid.to_string())[..24]
+            );
+        }
+        Ok((pending.count, pending.sats))
+    }
+
+    async fn pending_coins(&self) -> anyhow::Result<Vec<VirtualTxOutPoint>> {
         let addresses = self.client.get_offchain_addresses().await?;
         let request =
             GetVtxosRequest::new_for_addresses(addresses.iter().map(|(address, _)| *address))
                 .pending_only()?;
-        let listed = self.list_vtxos(request).await?;
-        let pending = pending_inventory(&listed)?;
-        // Correlate with historical SubmitTx errors without logging raw transaction IDs.
-        for (txid, sats) in pending.by_transaction.iter().take(20) {
-            use sha2::{Digest, Sha256};
-            let digest = Sha256::digest(txid.to_string().as_bytes());
-            log::info!(
-                "Ark pending transaction fingerprint={} input_sat={sats}",
-                hex::encode(&digest[..12])
-            );
-        }
-        Ok((pending.count, pending.sats))
+        self.list_vtxos(request).await
     }
 
     /// Every VTXO `request` matches, a page at a time.
@@ -1152,7 +1156,7 @@ mod tests {
         assert_eq!(claim_condition_witness(&preimage), expected);
     }
 
-    fn vtxo(
+    pub(super) fn vtxo(
         txid: u8,
         amount: u64,
         created_at: i64,

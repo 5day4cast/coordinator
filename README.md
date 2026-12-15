@@ -522,6 +522,28 @@ Keep the existing `data_dir`, `wallet.key`, `swaps.sqlite`, and their backups.
 Changing the indexer does not move funds or rotate the wallet key.
 Ark VTXO operations still use the configured Ark server.
 
+### Recovering previously submitted Signet payments
+
+Finalizing a pending payment **pays the escrow even when the Lightning invoice was cancelled**.
+Decide who can claim or refund each escrow before authorizing this. Count every transaction,
+including repeated attempts for the same swap. Recovery leaves the original failed swap and
+cancelled invoice unchanged.
+
+On Signet only, the lease holder can verify a temporary `[signet_recovery]` configuration.
+Omit the section during normal operation. Set `expires_at` to a Unix timestamp in seconds
+within the next day, `escrow_sat` to the per-payment amount and `expected_change_sat` to
+the total expected back in this wallet. Add one `[[signet_recovery.payments]]` table per
+transaction (up to ten) with `input_sat`, `txid_sha256` and `swap_sha256`. The hashes are
+full lowercase hex SHA-256 of the lowercase transaction ID text and hyphenated swap UUID
+text respectively, without trailing newlines. The short log fingerprints cannot authorize a spend.
+
+Leave `execute` false (the default) for a dry run. Check the verified count and amounts.
+Setting `execute = true` in the parent section authorizes signing after the entire plan
+passes verification again. Only single-input BTC payments with wallet change are supported.
+Each attempt creates a permanent `recovery-<txid_sha256>` marker in the wallet directory.
+On interruption or error, reconcile the pending inputs and wallet outputs before taking any
+further action. Keep the markers across restarts. Remove the temporary configuration after use.
+
 ### SQLite ownership and shutdown
 
 Each database has one writable connection and a separate pool of query-only readers.

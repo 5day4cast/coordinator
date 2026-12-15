@@ -196,6 +196,16 @@ async fn run_service(
         })
     };
 
+    let recovery_task = {
+        let swapper = swapper.clone();
+        let stopped = stopped.clone();
+        tokio::spawn(async move {
+            if let Some(plan) = config.signet_recovery {
+                plan.run(&swapper, &config.data_dir, stopped).await;
+            }
+        })
+    };
+
     let seal_task = {
         let store = swapper.store.clone();
         let mut stopped = stopped.clone();
@@ -291,8 +301,11 @@ async fn run_service(
             log::error!("{error:#}");
         }
     }
+    // Let an in-flight checkpoint finish before handing the lease to another slot.
+    let recovery = recovery_task.await;
     let _ = lease_stop.send(true);
     for (name, result) in [
+        ("recovery", recovery),
         ("lease", lease_task.await),
         ("seal", seal_task.await),
         ("inventory", inventory_task.await),
