@@ -1,6 +1,7 @@
-/// A live traffic camera the City cam channel plays: an HLS stream a state or city transportation
-/// department publishes, which browsers may fetch from any site (`Access-Control-Allow-Origin: *`).
-/// Its origin joins the public pages' Content-Security-Policy (`api/public_headers.rs`).
+/// A live traffic camera the Street Level channel plays: an HLS stream a state or city
+/// transportation department publishes, which browsers may fetch from any site
+/// (`Access-Control-Allow-Origin: *`). Its origin joins the public pages' Content-Security-Policy
+/// (`api/public_headers.rs`).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct CityCam {
     /// The city it shows, named as the tuners name cities.

@@ -1556,7 +1556,7 @@ pub fn app(app_state: Arc<AppState>, api: &APISettings) -> Result<Router, anyhow
     // The songs play from their own site.
     let satchel = app_state.satchel_url.as_deref().unwrap_or_default();
     // The watch party opens the chat relay's WebSocket from the page, and a
-    // Nostr-extension sign-up reads its own profile from the profile relays. Its City cam
+    // Nostr-extension sign-up reads its own profile from the profile relays. Its Street Level
     // channel fetches and plays each camera's stream from the camera's own site.
     let chat_relay = app_state.chat_relay_url.as_deref().unwrap_or_default();
     let drive_api = app_state

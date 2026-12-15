@@ -2,7 +2,7 @@
 
 `hls.light.min.mjs` is `dist/hls.light.min.mjs` from the npm package `hls.js@1.7.5`, unmodified
 (<https://registry.npmjs.org/hls.js/-/hls.js-1.7.5.tgz>, Apache-2.0, see `LICENSE`). The Watch
-party's City cam channel imports it to play live traffic cameras' HLS streams. The light build
+party's Street Level channel imports it to play live traffic cameras' HLS streams. The light build
 leaves out subtitles, alternate audio and DRM, which the cameras do not use.
 
 - sha384: `1j7D8H940A5QvXlQ9d3kofzhRXWig2cXw6Ki6MIXrhnizrgRT6MkjBENLAcx/drz`

@@ -337,7 +337,7 @@ fn monitor(channel: usize, cities: &[TuningGroup], entries: &[TrackedEntry]) -> 
                         small class="loop-about" {}
                     }
                 }
-                // The City cam channel plays a live camera here, captioned with where it looks.
+                // The Street Level channel plays a live camera here, captioned with where it looks.
                 div class="cam" hidden {
                     video muted playsinline {}
                     p class="loop-caption" {
@@ -419,8 +419,8 @@ fn monitor(channel: usize, cities: &[TuningGroup], entries: &[TrackedEntry]) -> 
                         }
                     }
                 }
-                // The City cam channel follows a camera instead of a city, from a list of only the
-                // cities that have one.
+                // The Street Level channel follows a camera instead of a city, from a list of only
+                // the cities that have one.
                 label class="tuner-cam" hidden {
                     "City"
                     select name="cam" {

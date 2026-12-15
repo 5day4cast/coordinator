@@ -575,7 +575,7 @@ const ROOM_CHANNELS = {
   // Manually curated highlight clips from the site's media folder.
   highlights: { label: "Satellite Classics", displays: [], loops: "highlights", credit: "CSU/CIRA & NOAA" },
   // A live traffic camera in a city, so the room sees its weather on the ground right now.
-  cam: { label: "Live Look", displays: [], follows: "cam" },
+  cam: { label: "Street Level", displays: [], follows: "cam" },
 };
 
 // Each monitor's channel until the player tunes it. A site with no satellite loops shows the
@@ -646,7 +646,7 @@ const roomLoopSyncs = new WeakMap();
 let roomFollowed = { entry: new Map(), contest: new Map(), cam: new Map() };
 // hls.js, imported the first time a monitor shows a camera.
 let roomHlsLoading = null;
-// The player of each monitor tuned to a City cam.
+// The player of each monitor tuned to Street Level.
 const roomCamPlayers = new WeakMap();
 
 // The saved setup, with anything no longer valid set back to its default. `places` are the
@@ -1013,7 +1013,7 @@ async function roomPlayCam(monitor, cam) {
     try {
       ({ default: Hls } = await roomHls(monitor.closest("#watchRoom").dataset.hls));
     } catch (error) {
-      console.warn("The City cam could not load hls.js:", error);
+      console.warn("Street Level could not load hls.js:", error);
       return player.onError();
     }
     // Tuned elsewhere while hls.js loaded.

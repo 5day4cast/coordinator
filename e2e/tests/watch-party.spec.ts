@@ -191,7 +191,7 @@ test("the tuner searches every city, and the room swaps monitors and goes theate
   await expect(page.locator("#watchRoom [data-theater]").filter({ visible: true })).toHaveCount(0);
 });
 
-test("Live Look offers the tuned city's camera and lists every city that has one", async ({
+test("Street Level offers the tuned city's camera and lists every city that has one", async ({
   page,
 }) => {
   await page.goto("/");
@@ -203,9 +203,9 @@ test("Live Look offers the tuned city's camera and lists every city that has one
   await first.locator(".tune").click();
   const live = first.locator("select[name=channel] option[value=cam]");
   await first.locator("select[name=city]").selectOption("Kansas City, MO");
-  await expect(live).toHaveText(/^Live Look · \d+ cities$/);
+  await expect(live).toHaveText(/^Street Level · \d+ cities$/);
   await first.locator("select[name=city]").selectOption("Seattle, WA");
-  await expect(live).toHaveText("Live Look: Seattle, WA");
+  await expect(live).toHaveText("Street Level: Seattle, WA");
 
   // Picking it swaps the city search for a list of the cities with cameras, at this one's.
   await first.locator("select[name=channel]").selectOption("cam");
@@ -215,7 +215,7 @@ test("Live Look offers the tuned city's camera and lists every city that has one
   await first.getByRole("button", { name: "Tune in" }).click();
 
   await expect(first.locator(".plate-city")).toHaveText("Seattle, WA");
-  await expect(first.locator(".plate-channel")).toHaveText("Live Look");
+  await expect(first.locator(".plate-channel")).toHaveText("Street Level");
   await expect(first.locator("iframe")).toHaveAttribute("src", "about:blank");
   await expect(first.locator(".cam")).toBeVisible();
   await expect(first.locator(".cam .loop-title")).toHaveText("3rd Ave & Columbia St");
