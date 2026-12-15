@@ -309,9 +309,7 @@ class Entry {
     $qrButton.onclick = copyInvoice;
     if ($copyButton) $copyButton.onclick = copyInvoice;
     // One all-in number; what it is made of is on the form only.
-    const $sats = document.createElement("strong");
-    $sats.textContent = formatSats(this.ticketAmountSats);
-    document.getElementById("ticketPaymentAmount").replaceChildren("Pay ", $sats, " by Lightning to enter this competition.");
+    this.renderInvoiceAmount();
     const stopCountdown = countDownTo(this.ticket.invoice_expires_at, document.getElementById("ticketPaymentExpiry"));
 
     const status = document.createElement("div");
@@ -392,9 +390,19 @@ class Entry {
   }
 
   // The invoice of the ticket already issued, shown again after its dialog was closed.
+  renderInvoiceAmount() {
+    const sats = document.createElement("strong");
+    sats.textContent = formatSats(this.ticketAmountSats);
+    const text = this.openingChoice
+      ? " once for this season by Lightning. Round 1 · " + this.openingChoice.label + ". " + this.openingChoice.deadline
+      : " by Lightning to enter this competition.";
+    document.getElementById("ticketPaymentAmount").replaceChildren("Pay ", sats, text);
+  }
+
   reopenPayment() {
     const modal = document.getElementById("ticketPaymentModal");
     if (modal?.dataset.ticketId === this.ticket.id) {
+      this.renderInvoiceAmount();
       openModal(modal);
       window.fdcMark?.("pay_reopen");
     }
@@ -420,6 +428,7 @@ class Entry {
         event_id: this.competition.id,
         ticket_id: this.ticket.id,
         expected_observations: expectedObservations,
+        ...(this.openingChoice ? { opening_pick: this.openingChoice.pick } : {}),
         ...(this.entry.captain ? { captain: this.entry.captain } : {}),
         encrypted_keymeld_private_key,
         keymeld_auth_pubkey,
@@ -893,9 +902,15 @@ async function submitEntry() {
   successMsg.classList.add("hidden");
   hidePicksMessage();
 
-  // The picks first: nothing to log in or pay for without them (except Streak,
-  // whose picks are submitted round-by-round after kickoff).
+  // Streak is one real Round 1 choice, separate from single-game observations.
   const streak = isStreakForm(form);
+  const opening = streak ? form.streakChoice : null;
+  if (streak && !opening) {
+    errorMsg.textContent = "Choose a Round 1 line and side before continuing.";
+    errorMsg.classList.remove("hidden");
+    form.querySelector?.(".streak-options input")?.focus();
+    return;
+  }
   const picks = streak ? {} : collectPicks(form);
   let choiceCount = 0;
   for (const stationPicks of Object.values(picks)) {
@@ -936,6 +951,12 @@ async function submitEntry() {
     return;
   }
 
+  if (opening && opening.signer !== session.nostrClient) {
+    errorMsg.textContent = "Checking this account. Review your Round 1 pick and try again.";
+    errorMsg.classList.remove("hidden");
+    return;
+  }
+
   // Never carry a pending entry or invoice across account switches.
   if (pendingEntry && pendingEntry.ownerWallet && pendingEntry.ownerWallet !== session.dlcWallet) {
     pendingEntry.abortPayment?.();
@@ -952,6 +973,7 @@ async function submitEntry() {
   }
   const pending = pendingEntry;
   if (pending?.awaitingPayment) {
+    pending.openingChoice = opening;
     pending.entry.submit = picks;
     pending.entry.captain = captain;
     setBusy(submitBtn, true);
@@ -972,6 +994,7 @@ async function submitEntry() {
 
   try {
     let currentEntry = pending;
+    let receipt;
     const paid = currentEntry ? null : paidTicket(competitionId);
     if (currentEntry) {
       // Paid, but the entry didn't go through: enter it again, never pay again.
@@ -983,25 +1006,34 @@ async function submitEntry() {
       currentEntry.ownerWallet = session.dlcWallet;
       pendingEntry = currentEntry;
     } else {
-      currentEntry = await newEntry(form, picks, takeUnpaidTicket(competitionId), captain);
+      currentEntry = await newEntry(form, picks, takeUnpaidTicket(competitionId), captain, opening);
       currentEntry.ownerWallet = session.dlcWallet;
       pendingEntry = currentEntry;
     }
     try {
-      await enter(currentEntry, payButton);
+      currentEntry.openingChoice = opening;
+      receipt = await enter(currentEntry, payButton);
     } catch (refused) {
       if (refused?.abortedByLogout) throw refused;
       const retry = await retryAfter(refused, currentEntry);
       if (!retry) throw refused;
-      currentEntry = await newEntry(form, picks, retry.unpaid, captain);
+      currentEntry = await newEntry(form, picks, retry.unpaid, captain, opening);
       currentEntry.ownerWallet = session.dlcWallet;
       pendingEntry = currentEntry;
-      await enter(currentEntry, payButton);
+      currentEntry.openingChoice = opening;
+      receipt = await enter(currentEntry, payButton);
     }
     pendingEntry = null;
     forgetEntry(currentEntry.competition.id);
 
     showEntrySuccess(competitionId);
+    const choice = currentEntry.openingChoice;
+    if (choice && currentPayButton(competitionId) && choice.signer === session.nostrClient) {
+      const saved = receipt?.entry_submission?.opening_pick;
+      const confirmed = saved?.target === choice.pick.target && saved.metric === choice.pick.metric &&
+        saved.prediction === choice.pick.prediction;
+      document.getElementById("entryForm")?.showStreakReceipt?.(choice, confirmed);
+    }
   } catch (caught) {
     if (caught?.abortedByLogout) return;
     console.error("Entry submission failed:", caught);
@@ -1028,6 +1060,8 @@ async function submitEntry() {
     if (detail.includes("No signer initialized")) {
       userMessage = "Session expired. Please log in again.";
       showLogin();
+    } else if (streak && detail.includes("terms differ")) {
+      userMessage = "The wallet couldn’t verify this season. Reload the page to refresh the wallet and review the terms before trying again.";
     } else if (unreachable(detail)) {
       userMessage = UNREACHABLE;
     }
@@ -1044,7 +1078,7 @@ async function enter(entry, payButton) {
   // The dialog closed with the ticket unpaid: Pay works again, and reopens it.
   entry.onDialogClosed = () => setBusy(payButton(), false);
   entry.onPaid = () => setBusy(payButton(), true);
-  await entry.submit();
+  return entry.submit();
 }
 
 // The coordinator's refusal when the player already holds as many unpaid tickets in a queued
@@ -1144,8 +1178,16 @@ function labelPay() {
 
 // A new entry for `picks`, checked against the terms the form showed, with its payout address.
 // `unpaid` is an unpaid ticket of the player's to pay instead of starting a new entry.
-async function newEntry(form, picks, unpaid = null, captain = null) {
+async function newEntry(form, picks, unpaid = null, captain = null, opening = null) {
   const payoutTerms = await loadEntryTerms(form);
+  if (opening && payoutTerms.queued) {
+    const event = JSON.parse(payoutTerms.queued.reference_event);
+    const line = event.lines?.find(l => l.target === opening.pick.target && l.metric === opening.pick.metric);
+    if (event.id !== form.dataset.competitionId || event.scoring_rules !== "streak" ||
+        !line || line.lower !== opening.line.lower || line.upper !== opening.line.upper) {
+      throw new Error(TERMS_CHANGED);
+    }
+  }
   // Automatic payouts go to the account's address; without one, or for a
   // legacy competition, the winner submits an invoice instead.
   const address = payoutTerms.quote.enabled ? await loadPayoutAddress() : null;
@@ -1171,6 +1213,9 @@ async function newEntry(form, picks, unpaid = null, captain = null) {
     id: form.dataset.competitionId,
   });
   await currentEntry.init(unpaid ?? keptEntry(form.dataset.competitionId));
+  if (opening && (opening.signer !== session.nostrClient || form.streakChoice !== opening)) {
+    throw new Error("Review your Round 1 selection and try again.");
+  }
   currentEntry.payoutTerms = payoutTerms;
   currentEntry.shownPrice = shownPrice;
   currentEntry.payoutChoice = {

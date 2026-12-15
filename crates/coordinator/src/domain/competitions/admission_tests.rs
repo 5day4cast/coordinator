@@ -40,6 +40,7 @@ fn competition(start: OffsetDateTime, capacity: usize) -> Competition {
 fn entry(event_id: Uuid, ticket_id: Uuid) -> UserEntry {
     let id = Uuid::now_v7();
     AddEntry {
+        opening_pick: None,
         id,
         ticket_id,
         event_id,

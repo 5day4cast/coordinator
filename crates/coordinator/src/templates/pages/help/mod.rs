@@ -94,12 +94,11 @@ pub fn help_page_with_terms(
                         strong { "2× Captain" } " (worth 20.0–30.0 points if right)."
                     }
                     li {
-                        strong { "Weekly Streak / Survivor:" } " Pool buy-ins at kickoff with no upfront picks, then "
-                        "submit 1 pick per week (Not Under or Not Over against that week's calibrated line, ~67% win rate). "
-                        "Miss a weekly window and you're out; losses either eliminate you after your allowed strikes "
-                        "(1-Strike Survivor or 2-Strike Mulligan) or reset your current streak to 0 (ESPN Streak Reset). "
-                        "Longest streak broken by cumulative margin wins the pool — and Survivor pools settle early as "
-                        "soon as one survivor remains."
+                        strong { "Weekly Streak / Survivor" }
+                        " — Make a real Round 1 pick, then pay once for the season. Open My entries → View season to change it before lock and make each later pick. "
+                        "Choose one city and weather measure. Not Under wins at or above the lower limit. Not Over wins at or below the upper limit. Inside the band both sides win. "
+                        "A missing reading is a push. Miss a deadline and you’re out. A loss costs a strike in Survivor or resets your streak in Reset mode. "
+                        "Survivors rank first in Survivor pools, which can end early. The longest streak wins within each group, then the winning margin across that streak."
                     }
                     li {
                         strong { "Classic Lines scoring:" } " Older or Lines-mode contests award a flat " (LINE_POINTS)

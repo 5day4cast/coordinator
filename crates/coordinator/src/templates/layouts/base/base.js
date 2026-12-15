@@ -7,6 +7,7 @@ function initApp() {
   setupCompetitions();
   setupMusic();
   setupEntryForm();
+  setupStreak();
   setupPayoutModal();
   setupSatchel();
   setupFeedback();

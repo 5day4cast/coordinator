@@ -1,0 +1,74 @@
+.streak-play {
+  padding: clamp(1rem, 3vw, 1.5rem);
+  background: var(--navy);
+  border: 1px solid var(--line);
+  border-radius: .875rem;
+  margin-bottom: 1.25rem;
+  max-width: 58rem;
+  overflow-wrap: anywhere;
+}
+.streak-play h2 {
+  font: 700 1.6rem/1.2 var(--font-display);
+  margin: .25rem 0 .6rem;
+}
+.streak-kicker {
+  color: var(--gold);
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: .08em;
+  font-size: .8rem;
+}
+.streak-time, .streak-hint {
+  color: var(--dim);
+  font-size: .9rem;
+  margin: .65rem 0;
+}
+.streak-line, .streak-options legend { font-weight: 600; }
+.streak-line { display: block; margin: 1rem 0; }
+.streak-line select {
+  display: block;
+  margin-top: .4rem;
+  width: 100%;
+  font-size: 1rem;
+  min-height: 3rem;
+  padding: .5rem;
+  color: inherit;
+  background: var(--raise);
+  border-radius: .45rem;
+  border: 1px solid var(--line);
+}
+.streak-options {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(14rem, 100%), 1fr));
+  min-width: 0;
+  gap: .65rem;
+  border: none;
+  padding: .5rem 0 0;
+}
+.streak-options label {
+  cursor: pointer;
+  display: grid;
+  grid-template-columns: auto 1fr;
+  align-items: center;
+  gap: .3rem .6rem;
+  border: 2px solid var(--line);
+  border-radius: .65rem;
+  background: var(--raise);
+  padding: .85rem;
+}
+.streak-options label:has(:checked) { color: var(--navy); background: var(--gold); border-color: var(--gold); }
+.streak-options label:focus-within { outline: 2px solid white; outline-offset: 2px; }
+.streak-options strong { font-size: 1.15rem; color: inherit; }
+.streak-options span { grid-column: 2; font-size: .9rem; }
+.streak-options input { width: 1.1rem; height: 1.1rem; accent-color: var(--navy); }
+.streak-summary, .streak-saved { display: block; font-weight: 600; margin: .75rem 0; color: var(--gold); }
+.streak-personal + .streak-personal, .streak-result {
+  border-top: 1px solid var(--line);
+  margin-top: 1rem;
+  padding-top: 1rem;
+}
+.streak-result { display: grid; gap: .25rem; }
+.streak-play .button { max-width: 100%; white-space: normal; height: auto; min-height: 2.75rem; }
+.streak-play [data-streak-content] > * + * { margin-top: .6rem; }
+.streak-play [data-streak-content] > a { display: block; }
+#submitEntry[hidden] { display: none; }

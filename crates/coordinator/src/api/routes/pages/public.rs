@@ -1133,8 +1133,7 @@ fn pending<V>(cached: &Cached<V>) -> Pending {
 
 /// The entry form's forecasts, from what the cache has after up to `wait`.
 async fn forecasts(state: &AppState, competition: &Competition, wait: Duration) -> Forecasts {
-    // Streak competitions take no upfront picks and calibrate lines per round, so they have no
-    // season-wide entry forecasts to fetch.
+    // Streak uses frozen round lines instead of season-wide forecasts.
     if competition.event_submission.scoring_rules().is_streak() {
         return Forecasts::Pending(Pending::Unavailable);
     }
@@ -1250,7 +1249,7 @@ pub async fn entry_forecasts_fragment(
         if competition.event_submission.scoring_rules().is_streak() {
             maud::html! {
                 div id="entryForecasts" data-streak-entry="true" class="notification is-info is-light" {
-                    p { "No upfront picks required for Streak — submit 1 pick each round after kickoff." }
+                    p { "Make your Round 1 pick before paying. Make later picks from My entries." }
                 }
             }
         } else {
@@ -1634,7 +1633,7 @@ pub async fn leaderboard_rows_fragment(
             Ok(mut rounds) => {
                 // Redact open-round picks on public leaderboard so players cannot copy before lock.
                 for round in &mut rounds.rounds {
-                    if round.status == crate::infra::oracle::StreakRoundStatus::Open {
+                    if round.status.private_picks() {
                         round.picks.clear();
                     }
                 }
@@ -2879,6 +2878,7 @@ mod tests {
     /// An entry in `event_id` with a pick at each of `stations`.
     fn submission(event_id: &str, stations: &[&str]) -> AddEventEntry {
         AddEventEntry {
+            opening_pick: None,
             id: Uuid::nil(),
             event_id: event_id.parse().unwrap(),
             expected_observations: stations

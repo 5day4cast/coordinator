@@ -3770,11 +3770,6 @@ impl Coordinator {
                 "This competition does not use Streak scoring rules".into(),
             ));
         }
-        if competition.entries_submitted_at.is_none() {
-            return Err(Error::BadRequest(
-                "Weekly picks open once the season kicks off and entries are locked".into(),
-            ));
-        }
         let entries = self
             .competition_store
             .get_competition_entries(competition_id, vec![EntryStatus::Paid])
@@ -3790,6 +3785,49 @@ impl Coordinator {
                     entry_id, competition_id
                 ))
             })?;
+        if competition.entries_submitted_at.is_none() {
+            if round_number != 1 {
+                return Err(Error::BadRequest(
+                    "Only Round 1 is available before kickoff".into(),
+                ));
+            }
+            competition.require_entry_admission(OffsetDateTime::now_utc())?;
+            let deadline = competition.event_submission.start_observation_date;
+            let mut submission = owned.entry_submission.clone();
+            submission.opening_pick = Some(crate::infra::oracle::OpeningPick {
+                target: target.clone(),
+                metric: metric.clone(),
+                prediction,
+            });
+            validate_entry(submission.clone(), competition).await?;
+            let json =
+                serde_json::to_string(&submission).map_err(|e| Error::BadRequest(e.to_string()))?;
+            let submitted_at = self
+                .competition_store
+                .update_opening_pick(
+                    owned.id,
+                    competition_id,
+                    user_pubkey.to_owned(),
+                    deadline,
+                    json,
+                )
+                .await?
+                .ok_or_else(|| {
+                    Error::BadRequest(
+                        "The pool is forming. Open My entries to refresh your season.".into(),
+                    )
+                })?;
+            return Ok(StreakRoundPick {
+                round_number,
+                entry_id: submission.id,
+                target,
+                metric,
+                prediction,
+                submitted_at,
+                outcome: crate::infra::oracle::StreakPickOutcome::Pending,
+                margin_tenths: 0,
+            });
+        }
         let pick = SubmitStreakPick {
             entry_id: owned.entry_submission.id,
             target,
@@ -6134,11 +6172,28 @@ async fn validate_entry(entry: AddEventEntry, competition: Competition) -> Resul
     if competition.event_submission.scoring_rules().is_streak() {
         if !entry.expected_observations.is_empty() || entry.captain.is_some() {
             return Err(Error::BadRequest(
-                "Streak competitions take weekly picks after kickoff; leave upfront picks empty"
-                    .into(),
+                "Use opening_pick for Streak instead of observations or a Captain".into(),
             ));
         }
+        // Paid tickets and older clients may still enter without an initial
+        // choice. They can make one during the regular Round 1 window.
+        if let Some(pick) = entry.opening_pick {
+            let event = &competition.event_submission;
+            if !event.locations.contains(&pick.target)
+                || !event
+                    .metrics()
+                    .iter()
+                    .any(|metric| metric.id() == pick.metric)
+            {
+                return Err(Error::BadRequest("Choose an available Round 1 line".into()));
+            }
+        }
         return Ok(());
+    }
+    if entry.opening_pick.is_some() {
+        return Err(Error::BadRequest(
+            "Only Streak accepts an opening pick".into(),
+        ));
     }
 
     let metrics = competition.event_submission.metrics();
@@ -6281,6 +6336,7 @@ mod oracle_payout_order_tests {
             .enumerate()
             .map(|(player, &entry)| {
                 AddEntry {
+                    opening_pick: None,
                     id: entry_ids[entry],
                     ticket_id: tickets[player],
                     event_id: competition.id,
@@ -6619,6 +6675,7 @@ mod tests {
     fn entry_key_validation_normalizes_aliases_before_uniqueness_checks() {
         let key = Scalar::from_slice(&[1; 32]).unwrap().base_point_mul();
         let mut entry = AddEntry {
+            opening_pick: None,
             id: Uuid::now_v7(),
             ticket_id: Uuid::now_v7(),
             event_id: Uuid::now_v7(),
@@ -6847,6 +6904,7 @@ mod required_pick_tests {
             wind_speed: Some(ValueOptions::Under),
         };
         let mut entry = AddEventEntry {
+            opening_pick: None,
             id: Uuid::now_v7(),
             event_id: event.id,
             expected_observations: vec![choice("KORD"), choice("KJFK")],
@@ -6901,7 +6959,7 @@ mod required_pick_tests {
             .await
             .is_err());
 
-        // Streak competitions require empty upfront picks and reject upfront picks.
+        // Streak takes a separate opening choice, never single-round observations.
         let mut streak_event = event.clone();
         let interval = 7 * 86_400u64;
         let rounds = 12u32;
@@ -6918,10 +6976,27 @@ mod required_pick_tests {
             pick_mode: crate::infra::oracle::StreakPickMode::AvoidTail,
         });
         assert!(streak_event.validate_oracle_settings().is_ok());
+        assert!(
+            validate_entry(entry.clone(), Competition::new(&streak_event))
+                .await
+                .is_ok()
+        );
+        entry.opening_pick = Some(crate::infra::oracle::OpeningPick {
+            target: "KORD".into(),
+            metric: "temp_high".into(),
+            prediction: crate::infra::oracle::StreakPrediction::NotUnder,
+        });
+        assert!(
+            validate_entry(entry.clone(), Competition::new(&streak_event))
+                .await
+                .is_ok()
+        );
+        entry.opening_pick.as_mut().unwrap().target = "UNKNOWN".into();
         assert!(validate_entry(entry, Competition::new(&streak_event))
             .await
-            .is_ok());
+            .is_err());
         let non_empty = AddEventEntry {
+            opening_pick: None,
             id: Uuid::now_v7(),
             event_id: streak_event.id,
             expected_observations: vec![WeatherChoices {

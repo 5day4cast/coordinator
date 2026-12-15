@@ -320,6 +320,19 @@ impl Queue {
         places: usize,
         locktime: Option<u16>,
     ) -> Self {
+        let mut request = request(start);
+        request.relative_locktime_block_delta = locktime;
+        request.min_players = rules.min_players();
+        request.max_pool_size = rules.max_players();
+        request.number_of_places_win = places;
+        Self::from_request(request, rules, max_entries).await
+    }
+
+    async fn from_request(
+        request: CreateQueuedCompetition,
+        rules: PoolRules,
+        max_entries: u32,
+    ) -> Self {
         let directory = tempfile::tempdir().unwrap();
         let db = DBConnection::new(
             directory.path().to_str().unwrap(),
@@ -350,11 +363,6 @@ impl Queue {
         .await
         .unwrap();
 
-        let mut request = request(start);
-        request.relative_locktime_block_delta = locktime;
-        request.min_players = rules.min_players();
-        request.max_pool_size = rules.max_players();
-        request.number_of_places_win = places;
         let event = request.reference_event().unwrap();
         let created = oracle.create_event(event.clone()).await.unwrap();
         let reference = oracle.get_event_terms(&event.id).await.unwrap();
@@ -436,7 +444,8 @@ impl Queue {
         let player = player.to_string();
         let hash = format!("{:064x}", ticket.as_u128());
         let policy = self.policy(&player, ticket, &hash);
-        let submission = serde_json::to_vec(&AddEventEntry {
+        let mut payload = AddEventEntry {
+            opening_pick: None,
             id: ticket,
             event_id: parent,
             expected_observations: vec![WeatherChoices {
@@ -449,8 +458,22 @@ impl Queue {
                 target: "KORD".into(),
                 metric: "temp_high".into(),
             }),
-        })
-        .unwrap();
+        };
+        if self
+            .competition
+            .event_submission
+            .scoring_rules()
+            .is_streak()
+        {
+            payload.captain = None;
+            payload.expected_observations.clear();
+            payload.opening_pick = Some(crate::infra::oracle::OpeningPick {
+                target: "KORD".into(),
+                metric: "temp_high".into(),
+                prediction: crate::infra::oracle::StreakPrediction::NotOver,
+            });
+        }
+        let submission = serde_json::to_vec(&payload).unwrap();
         self.db
             .execute_write(move |conn| Box::pin(async move {
                 sqlx::query(
@@ -969,6 +992,7 @@ async fn a_lapsed_paid_ticket_frees_its_player_and_its_place() {
 
     // The lapsed ticket's entry is refused where it is written, whatever checked it before.
     let entry = AddEntry {
+        opening_pick: None,
         id: lapsed,
         ticket_id: lapsed,
         ephemeral_pubkey: "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798"
@@ -1708,6 +1732,7 @@ async fn a_paid_entry_is_refused_once_its_entry_id_is_over_an_hour_old() {
     let queue = Queue::new(start, PoolRules::new(2, 25).unwrap(), 100).await;
     let now = OffsetDateTime::now_utc();
     let entry = |ticket: Uuid| AddEntry {
+        opening_pick: None,
         id: ticket,
         ticket_id: ticket,
         ephemeral_pubkey: "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798"
@@ -1898,5 +1923,97 @@ async fn a_player_s_paid_tickets_without_an_entry_are_listed_while_entries_are_o
             .await
             .unwrap(),
         UnenteredTickets::default()
+    );
+}
+
+async fn streak_queue(start: OffsetDateTime) -> Queue {
+    use crate::infra::oracle::{ScoringRules, StreakConfig, StreakPickMode};
+    let mut signup = request(start);
+    signup.max_pool_size = 3;
+    signup.end_observation_date = start + Duration::weeks(3);
+    signup.signing_date = signup.end_observation_date + Duration::hours(3);
+    signup.scoring_rules = Some(ScoringRules::Streak);
+    signup.streak = Some(StreakConfig {
+        total_rounds: 3,
+        round_interval_secs: 7 * 86400,
+        observation_window_secs: 86400,
+        strikes_allowed: 1,
+        pick_mode: StreakPickMode::AvoidTail,
+    });
+    Queue::from_request(signup, PoolRules::new(2, 3).unwrap(), 10).await
+}
+
+#[tokio::test]
+async fn streak_signup_only_the_owner_can_change_a_paid_opening_pick() {
+    use crate::infra::oracle::StreakPrediction;
+    let queue = streak_queue(OffsetDateTime::now_utc() + Duration::hours(1)).await;
+    let id = queue.competition.id;
+    let ticket = queue.ticket("alice", true).await;
+    let change = |who, round| {
+        queue.coordinator.submit_streak_pick(
+            id,
+            round,
+            who,
+            ticket,
+            "KSAW".into(),
+            "wind_speed".into(),
+            StreakPrediction::NotUnder,
+        )
+    };
+    assert!(change("bob", 1).await.is_err());
+    assert!(change("alice", 2).await.is_err());
+    change("alice", 1).await.unwrap();
+    let entries = queue
+        .coordinator
+        .get_competition_entries_for_user(id, "alice")
+        .await
+        .unwrap();
+    let saved = entries[0].entry_submission.opening_pick.as_ref().unwrap();
+    assert_eq!(saved.target, "KSAW");
+    assert_eq!(saved.prediction, StreakPrediction::NotUnder);
+}
+
+#[tokio::test]
+async fn streak_opening_pick_moves_with_the_ticket_and_registers_in_the_pool() {
+    use crate::infra::oracle::StreakPrediction;
+    let queue = streak_queue(OffsetDateTime::now_utc() - Duration::minutes(10)).await;
+    queue.chain_closing_at(20, 30);
+    let alice = queue.ticket("alice", true).await;
+    queue.ticket("bob", true).await;
+    assert_eq!(queue.advance().await, Step::Finished);
+    let pool_id = queue
+        .store()
+        .competition_pools(queue.competition.id)
+        .await
+        .unwrap()[0]
+        .competition_id;
+    let pool = queue.coordinator.get_competition(pool_id).await.unwrap();
+    // Exercise the same two transitions as the worker, including verification
+    // of the new pool event against the terms the players joined.
+    let created = queue.coordinator.process_status(pool.into()).await;
+    assert!(
+        matches!(&created, states::CompetitionStatus::EventCreated(_)),
+        "{created:?}"
+    );
+    let submitted = queue.coordinator.process_status(created).await;
+    assert!(
+        matches!(&submitted, states::CompetitionStatus::EntriesSubmitted(_)),
+        "{submitted:?}"
+    );
+    let view = queue.coordinator.get_streak_rounds(pool_id).await.unwrap();
+    let first = &view.rounds[0];
+    assert_eq!(first.picks.len(), 2);
+    assert!(first.picks.iter().any(|p| p.entry_id == alice
+        && p.target == "KORD"
+        && p.prediction == StreakPrediction::NotOver));
+    assert_eq!(
+        first.lines,
+        queue
+            .coordinator
+            .get_streak_rounds(queue.competition.id)
+            .await
+            .unwrap()
+            .rounds[0]
+            .lines
     );
 }

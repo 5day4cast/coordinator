@@ -472,6 +472,7 @@ mod tests {
         for player in ["alice", "bob"] {
             let (ticket, entry) = (Uuid::now_v7(), Uuid::now_v7());
             let submission = serde_json::to_vec(&crate::infra::oracle::AddEventEntry {
+                opening_pick: None,
                 id: entry,
                 event_id: event.id,
                 expected_observations: vec![crate::infra::oracle::WeatherChoices {
@@ -1059,6 +1060,7 @@ mod tests {
             .add_entry(
                 "player".into(),
                 AddEntry {
+                    opening_pick: None,
                     id: Uuid::now_v7(),
                     ticket_id: Uuid::now_v7(),
                     ephemeral_pubkey: btc_pubkey.to_string(),

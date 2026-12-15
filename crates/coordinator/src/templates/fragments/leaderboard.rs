@@ -240,6 +240,17 @@ pub fn leaderboard(competition: &CompetitionView, now: OffsetDateTime) -> Markup
                 }
                 div { dt { "Players" } dd { (competition.entries()) } }
             }
+            @if competition.scoring_rules.is_streak() && ran(competition.phase) && competition.phase != Phase::Expired {
+                @if split {
+                    p class="notice" { "Open your pool below to make a pick or see your results." }
+                } @else {
+                    section class="streak-play" data-streak-season=(competition.id)
+                            data-telemetry="off" hx-history="false" aria-label="Your Streak season" {
+                        p class="streak-kicker" { "Weekly Streak / Survivor" }
+                        div data-streak-content aria-live="polite" { "Loading your season…" }
+                    }
+                }
+            }
             @if let Some(queue) = queue.filter(|_| split) {
                 (queue_pools(&competition.id, queue, None))
             }
@@ -1052,22 +1063,6 @@ pub fn streak_board(
                                 "Opens " (format::zoned_time(round.open_at, TimeStyle::DateTime))
                             }
                             StreakRoundStatus::Settled => { "Settled" }
-                        }
-                    }
-                    @if !round.lines.is_empty() {
-                        div class="mt-3" {
-                            p class="is-size-7 has-text-weight-semibold mb-1" {
-                                "Round " (round.round_number) " Calibrated Lines (Avoid-Tail: Not Under ≥ lower · Not Over ≤ upper)"
-                            }
-                            div class="tags" {
-                                @for line in &round.lines {
-                                    span class="tag is-light" {
-                                        (line.target) " " (line.metric) ": ["
-                                        (format!("{:+.1}", line.lower)) ", "
-                                        (format!("{:+.1}", line.upper)) "]"
-                                    }
-                                }
-                            }
                         }
                     }
                 } @else {

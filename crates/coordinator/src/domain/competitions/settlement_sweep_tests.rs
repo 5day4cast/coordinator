@@ -536,6 +536,7 @@ impl UnpaidWinners {
         for player in players {
             let (entry_id, ticket_id) = (Uuid::now_v7(), Uuid::now_v7());
             let submission = serde_json::to_string(&AddEventEntry {
+                opening_pick: None,
                 id: entry_id,
                 event_id,
                 expected_observations: vec![],

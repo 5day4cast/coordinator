@@ -52,6 +52,7 @@ fn entry(event_id: Uuid, pubkey: &str, picks: Vec<WeatherChoices>) -> UserEntry 
         ephemeral_pubkey: String::new(),
         payout_hash: String::new(),
         entry_submission: AddEventEntry {
+            opening_pick: None,
             id,
             event_id,
             expected_observations: picks,

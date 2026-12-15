@@ -1,6 +1,7 @@
 #[path = "list_response.rs"]
 mod list_response;
 use axum::http::StatusCode;
+use axum::response::IntoResponse;
 use axum::{
     extract::{Path, Query, State},
     Json,
@@ -636,6 +637,8 @@ pub struct SubmitStreakPickRequest {
 #[derive(Debug, serde::Serialize)]
 pub struct StreakMyView {
     pub my_entry_ids: Vec<Uuid>,
+    pub opening_picks: Vec<crate::infra::oracle::SubmitStreakPick>,
+    pub station_names: std::collections::HashMap<String, String>,
     #[serde(flatten)]
     pub rounds: crate::infra::oracle::EventRoundsResponse,
 }
@@ -648,7 +651,7 @@ pub async fn get_competition_streak(
 ) -> Result<Json<crate::infra::oracle::EventRoundsResponse>, ApiError> {
     let mut rounds = state.coordinator.get_streak_rounds(competition_id).await?;
     for round in &mut rounds.rounds {
-        if round.status == crate::infra::oracle::StreakRoundStatus::Open {
+        if round.status.private_picks() {
             round.picks.clear();
         }
     }
@@ -661,7 +664,7 @@ pub async fn get_competition_streak_me(
     NostrAuth { pubkey, .. }: NostrAuth,
     State(state): State<Arc<AppState>>,
     Path(competition_id): Path<Uuid>,
-) -> Result<Json<StreakMyView>, ApiError> {
+) -> Result<Response, ApiError> {
     let pubkey = pubkey.to_hex();
     let mut rounds = state.coordinator.get_streak_rounds(competition_id).await?;
     let my_entries = state
@@ -673,14 +676,44 @@ pub async fn get_competition_streak_me(
         .map(|entry| entry.entry_submission.id)
         .collect();
     for round in &mut rounds.rounds {
-        if round.status == crate::infra::oracle::StreakRoundStatus::Open {
+        if round.status.private_picks() {
             round.picks.retain(|p| my_entry_ids.contains(&p.entry_id));
         }
     }
-    Ok(Json(StreakMyView {
-        my_entry_ids,
-        rounds,
-    }))
+    let opening_picks = my_entries
+        .iter()
+        .filter_map(|entry| {
+            let submission = &entry.entry_submission;
+            submission
+                .opening_pick
+                .as_ref()
+                .map(|pick| pick.for_entry(submission.id))
+        })
+        .collect();
+    let stations = state.leaderboards.stations(LOAD_WAIT).await;
+    let station_names = stations
+        .value()
+        .map(Vec::as_slice)
+        .unwrap_or_default()
+        .iter()
+        .filter(|s| {
+            rounds
+                .rounds
+                .iter()
+                .any(|r| r.lines.iter().any(|line| line.target == s.station_id))
+        })
+        .map(|s| (s.station_id.clone(), s.station_name.clone()))
+        .collect();
+    Ok((
+        [(axum::http::header::CACHE_CONTROL, "private, no-store")],
+        Json(StreakMyView {
+            my_entry_ids,
+            opening_picks,
+            station_names,
+            rounds,
+        }),
+    )
+        .into_response())
 }
 
 /// Submits or updates an authenticated player's weekly pick for `round_number` of a Streak event.
