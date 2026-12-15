@@ -5,6 +5,8 @@ version = 2
 
 [scope]
 cargo_workspace = true
+dead_dependency_items = "fail"
+dead_dependency_items_scheduled = "warn"
 ignore = [
   "docs/**",
   "**/*.md",
