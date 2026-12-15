@@ -38,7 +38,6 @@ html.site .site-account .button.music-toggle.is-ghost-line:hover {
 }
 
 /* A page that loaded before the songs were listed has no player. */
-body:not(:has(#music)) .weatherstar-controls,
 body:not(:has(#music)) .room-music {
   display: none;
 }

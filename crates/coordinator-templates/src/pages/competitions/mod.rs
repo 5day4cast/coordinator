@@ -7,7 +7,6 @@ use maud::{html, Markup};
 use time::OffsetDateTime;
 
 use crate::{
-    components::music_toggle,
     format::{self, sats, TimeStyle},
     fragments::entry_form::{map_marks, seats, StationForecast},
     shared_map::{station_map, StationPin},
@@ -690,7 +689,7 @@ struct Sections<'a> {
     /// The competition to act on now, above every tab: the soonest to enter, or with none open
     /// the next live one to end.
     featured: Option<&'a CompetitionView>,
-    /// The other format, already in the list on the Open tab.
+    /// The other format open to enter, shown beside `featured` and left out of the lists.
     companion: Option<&'a CompetitionView>,
 }
 
@@ -732,14 +731,12 @@ impl<'a> Sections<'a> {
             .or_else(|| live.first())
             .copied();
 
-        let companion = featured
-            .filter(|first| first.can_enter && options.tab != Tab::Open)
-            .and_then(|first| {
-                open.iter().copied().find(|other| {
-                    other.can_enter
-                        && other.scoring_rules.is_streak() != first.scoring_rules.is_streak()
-                })
-            });
+        let companion = featured.filter(|first| first.can_enter).and_then(|first| {
+            open.iter().copied().find(|other| {
+                other.can_enter
+                    && other.scoring_rules.is_streak() != first.scoring_rules.is_streak()
+            })
+        });
         let (mut page, mut pages) = (0, 1);
         match options.tab {
             Tab::Open => {
@@ -788,7 +785,7 @@ impl<'a> Sections<'a> {
         }
     }
 
-    /// The featured competition, then the tab's lists without it.
+    /// The featured competitions, then the tab's lists without them.
     fn shown(&self) -> impl Iterator<Item = &'a CompetitionView> + '_ {
         let listed = self
             .open
@@ -797,19 +794,24 @@ impl<'a> Sections<'a> {
             .chain(&self.waiting)
             .chain(&self.finished)
             .copied();
+        let listed = without(&listed.collect::<Vec<_>>(), self.featured);
         self.featured
             .into_iter()
             .chain(self.companion)
-            .chain(without(&listed.collect::<Vec<_>>(), self.featured))
+            .chain(without(&listed, self.companion))
     }
 }
 
-/// The featured competition, which the handler fetches weather for.
-pub fn featured_id(competitions: &[CompetitionView], options: &ListOptions) -> Option<String> {
+/// The featured competitions, which the handler fetches weather for.
+pub fn featured_ids(competitions: &[CompetitionView], options: &ListOptions) -> Vec<String> {
     let competitions = listed(competitions);
-    Sections::of(&competitions, options)
+    let sections = Sections::of(&competitions, options);
+    sections
         .featured
+        .into_iter()
+        .chain(sections.companion)
         .map(|competition| competition.id.clone())
+        .collect()
 }
 
 /// The ids of the competitions the list shows for `options`: the ones a page needs refunds and
@@ -838,10 +840,8 @@ pub struct Lobby {
     /// Station id to its city, `Afton, WY`, from the oracle's stations when the handler has
     /// them.
     pub cities: HashMap<String, String>,
-    /// The featured competition's forecasts and map pins, when they are ready.
-    pub weather: Option<(Vec<StationForecast>, Vec<StationPin>)>,
-    /// Whether there are songs for the music button to play.
-    pub music: bool,
+    /// Each featured competition's forecasts and map pins, by its id, when they are ready.
+    pub weather: HashMap<String, (Vec<StationForecast>, Vec<StationPin>)>,
 }
 
 impl Lobby {
@@ -850,21 +850,7 @@ impl Lobby {
     }
 }
 
-/// WeatherStar 4000+ (`vendor/ws4kp`) in widescreen kiosk mode with its Current Conditions and
-/// Regional Forecast, touring the regions its `scripts/custom.js` lists (`tour=true`). Current
-/// Conditions also feeds the crawl along the bottom, which stays blank without it. Every screen is
-/// named on or off, since an unnamed one falls back to what the visitor's browser last saved.
-/// With its alerts screen off, WeatherStar 8.2.3 throws a few errors as it starts; the forecast
-/// plays regardless.
-const WEATHERSTAR_TOUR: &str = concat!(
-    "/weatherstar/?kiosk=true&tour=true&viewMode=wide-enhanced",
-    "&regional-forecast=true&hazards=false&current-weather=true&latest-observations=false",
-    "&hourly=false&hourly-graph=false&travel=false&local-forecast=false&extended-forecast=false",
-    "&almanac=false&spc-outlook=false&climate=false&radar=false&future-radar=false",
-    "&latLon=%7B%22lat%22%3A41.9%2C%22lon%22%3A-87.6%7D",
-);
-
-/// Competitions page content with the cities and the featured competition's weather.
+/// Competitions page content with the cities and the featured competitions' weather.
 pub fn lobby_page(
     competitions: &[CompetitionView],
     options: &ListOptions,
@@ -875,21 +861,12 @@ pub fn lobby_page(
     let sections = Sections::of(competitions, options);
 
     html! {
-        // Outside the refreshed part, so the 30 second refresh never restarts its tour. Desktop
-        // only: shared/page.js loads it where competitions.css shows it.
-        iframe class="weatherstar" data-src=(WEATHERSTAR_TOUR) title="Regional forecast" tabindex="-1" {}
-        @if lobby.music {
-            div class="weatherstar-controls" { (music_toggle()) }
-        }
         div id="competitions-page"
             hx-get=(options.url())
             hx-trigger="every 30s, fw:countdown-ended from:body"
             hx-select="#competitions-page"
             hx-swap="outerHTML" {
-            (intro(sections.featured, lobby, now))
-            @if let Some(other) = sections.companion {
-                (list(&[other], lobby, now))
-            }
+            (intro(&sections, lobby, now))
             (full_list(&sections, options, lobby, now))
         }
     }
@@ -907,8 +884,8 @@ fn without<'a>(
 }
 
 /// The tab's competitions, those `?q=` asks for, the finished a page at a time after those awaiting
-/// results. The featured competition leads the page, so the list doesn't repeat it, and leaves it
-/// out when it is the only one.
+/// results. The featured competitions lead the page, so the list doesn't repeat them, and leaves
+/// them out when they are the only ones.
 fn full_list(
     sections: &Sections,
     options: &ListOptions,
@@ -920,7 +897,7 @@ fn full_list(
         Tab::Live => ("Live", &sections.live, "Nothing is live right now."),
         Tab::Finished => ("Final", &sections.finished, "No final results yet."),
     };
-    let rest = without(shown, sections.featured);
+    let rest = without(&without(shown, sections.featured), sections.companion);
     html! {
         (tabs(sections, options))
         @if !sections.waiting.is_empty() {
@@ -1059,8 +1036,15 @@ fn by_phase<'a>(competitions: &'a [CompetitionView], phases: &[Phase]) -> Vec<&'
         .collect()
 }
 
-/// How to play, and the competition to act on now.
-fn intro(featured: Option<&CompetitionView>, lobby: &Lobby, now: OffsetDateTime) -> Markup {
+/// How to play, and the competitions to act on now. With a daily contest and a weekly pool both
+/// open they sit side by side, the same size, the daily one first.
+fn intro(sections: &Sections, lobby: &Lobby, now: OffsetDateTime) -> Markup {
+    let mut featured: Vec<_> = sections
+        .featured
+        .into_iter()
+        .chain(sections.companion)
+        .collect();
+    featured.sort_by_key(|competition| competition.scoring_rules.is_streak());
     html! {
         section class="intro" {
             div class="intro-text" {
@@ -1069,8 +1053,12 @@ fn intro(featured: Option<&CompetitionView>, lobby: &Lobby, now: OffsetDateTime)
                     a href="/help" hx-get="/help" hx-target="#main-content" hx-push-url="true" { "How to play →" }
                 }
             }
-            @if let Some(competition) = featured {
-                (featured_card(competition, lobby, now))
+            @if featured.len() > 1 {
+                div class="featured-pair" {
+                    @for competition in &featured { (featured_card(competition, lobby, now)) }
+                }
+            } @else {
+                @for competition in &featured { (featured_card(competition, lobby, now)) }
             }
         }
     }
@@ -1148,7 +1136,7 @@ fn featured_card(competition: &CompetitionView, lobby: &Lobby, now: OffsetDateTi
                         @else { "Watch live" }
                     }
                 }
-                @if let Some((stations, pins)) = lobby.weather.as_ref().filter(|(_, pins)| !pins.is_empty()) {
+                @if let Some((stations, pins)) = lobby.weather.get(&competition.id).filter(|(_, pins)| !pins.is_empty()) {
                     div class="featured-map" { (station_map(&map_marks(stations, pins), "Forecast", false)) }
                 }
             }
@@ -1428,8 +1416,10 @@ pub(crate) mod tests {
             .collect()
     }
 
+    /// A daily contest and a weekly pool both lead the page as cards, the daily one first,
+    /// whichever locks first and on every tab, and neither repeats in the lists.
     #[test]
-    fn lobby_offers_both_formats_once_regardless_of_which_locks_first() {
+    fn lobby_features_both_formats_once_side_by_side() {
         for offset in [30, 90] {
             let mut streak = queued("weekly", 1);
             streak.start = NOW + time::Duration::minutes(offset);
@@ -1444,6 +1434,11 @@ pub(crate) mod tests {
                 assert_eq!(page.matches("Weekly Survivor Pool").count(), 1);
                 assert_eq!(page.matches("Join Survivor Pool").count(), 1);
                 assert_eq!(page.matches("Make picks").count(), 1);
+                assert_eq!(page.matches("data-featured-id=").count(), 2);
+                assert!(
+                    position(&page, r#"data-featured-id="regular""#)
+                        < position(&page, r#"data-featured-id="weekly""#)
+                );
                 assert!(page.contains("/competitions/weekly/entry-form"));
                 assert!(page.contains("/competitions/regular/entry-form"));
                 let mut ids = shown_ids(&games, &options);
