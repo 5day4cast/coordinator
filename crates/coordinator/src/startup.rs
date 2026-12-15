@@ -1841,7 +1841,7 @@ pub fn admin_app(app_state: Arc<AppState>, access: Arc<AdminAccess>, network: Ne
         // Serve only hashed static CSS/JS assets unauthenticated for `/admin/login` and admin
         // pages; never mount public `/weatherstar/`, `/ui/`, or satellite routes same-origin
         // with `/admin/*`.
-        .route("/assets/{file}", get(crate::templates::assets::serve_asset))
+        .route("/assets/{file}", get(crate::api::assets::serve_asset))
         .with_state(app_state)
         .layer(middleware::from_fn(operator_response_headers))
         .layer(compression())
@@ -1872,7 +1872,7 @@ async fn public_fallback(
 /// The WASM package (`/ui`) and the embedded scripts and styles (`/assets`).
 fn static_files(state: &AppState) -> Router<Arc<AppState>> {
     crate::api::ui_files::router(&state.ui_dir, state.wasm_version.clone())
-        .route("/assets/{file}", get(crate::templates::assets::serve_asset))
+        .route("/assets/{file}", get(crate::api::assets::serve_asset))
         .route(
             "/weatherstar/",
             get(crate::api::weatherstar::serve_weatherstar),

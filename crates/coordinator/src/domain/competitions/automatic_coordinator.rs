@@ -76,14 +76,7 @@ pub struct InvoiceFallbackRequest {
     pub authorization: coordinator_escrow::payout_protocol::SignedInvoiceAuthorization,
 }
 
-#[derive(Serialize)]
-pub struct PayoutTermsQuote {
-    pub enabled: bool,
-    pub relative_locktime_block_delta: u16,
-    pub max_fee_rate_sat_vb: u64,
-    /// Buy-ins wait in Arkade escrows, refunded to the entry's Lightning Address if the pool never starts.
-    pub arkade: bool,
-}
+pub use coordinator_core::competition::PayoutTermsQuote;
 
 impl Coordinator {
     pub async fn payout_terms_quote(

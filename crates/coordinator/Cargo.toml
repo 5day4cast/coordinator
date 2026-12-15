@@ -15,6 +15,7 @@ e2e-testing = []
 ignored = ["blake2", "h2", "hex", "libsqlite3-sys", "openssl"]
 
 [dependencies]
+coordinator-templates.workspace = true
 coordinator-ui-assets.workspace = true
 coordinator-ark.workspace = true
 coordinator-ark-escrow.workspace = true
@@ -27,7 +28,7 @@ axum-extra.workspace = true
 # Compresses the embedded assets and the WASM package for browsers that accept gzip.
 tower-http = { workspace = true, features = ["compression-gzip"] }
 tower_governor.workspace = true
-maud.workspace = true
+maud = { workspace = true, features = ["axum"] }
 reqwest = { workspace = true, features = ["gzip"] }
 reqwest-middleware.workspace = true
 reqwest-retry.workspace = true

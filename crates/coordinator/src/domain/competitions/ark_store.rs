@@ -29,93 +29,9 @@ pub struct TicketArkEscrow {
     pub vtxo_sats: Option<u64>,
 }
 
-/// A competition's funded escrows, and how many of their players have been refunded.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub struct RefundProgress {
-    /// Paid tickets whose escrow is funded and not written off: the entry fees to return.
-    pub escrowed: u64,
-    pub refunded: u64,
-    /// Funded escrows an operator wrote off: no longer owed, so not in `escrowed`.
-    #[serde(default)]
-    pub written_off: u64,
-    /// Paid tickets without a funded escrow, whose held Lightning payment is the entry fee to
-    /// return. Only the pages ask for these.
-    #[serde(default)]
-    pub held: u64,
-    /// Of `held`, those whose invoice was cancelled, so the payment went back to its payer.
-    #[serde(default)]
-    pub released: u64,
-    /// Of `held`, those whose invoice was settled: the fee was taken and can't be released.
-    #[serde(default)]
-    pub settled: u64,
-    /// When the first escrow not refunded yet can be: its refund locktime. Nothing can be
-    /// refunded before. Only the pages ask for it.
-    #[serde(
-        default,
-        skip_serializing_if = "Option::is_none",
-        with = "time::serde::rfc3339::option"
-    )]
-    pub opens_at: Option<OffsetDateTime>,
-}
-
-impl RefundProgress {
-    /// Every paid entry fee counted here: escrowed, written off, or held by Lightning.
-    pub fn paid(&self) -> u64 {
-        self.escrowed + self.written_off + self.held
-    }
-}
-
-/// Where a funded escrow's refund has got to.
-///
-/// `Minted` → `Submitted` → `Paid` → `Settled`. Each step is recorded before the next begins, so
-/// an outage resumes rather than repeats: a refund never pays a player twice, and never signs a
-/// second spend of one escrow.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ArkRefundState {
-    /// ark-swapd minted the swap this refund pays, for an invoice from the player's address.
-    Minted,
-    /// The refund's transactions are built and its Ark transaction is going to Arkade. The
-    /// escrow may or may not be spent yet, so a resume asks the server before rebuilding.
-    Submitting,
-    /// The escrow was spent into that swap on Arkade: offchain, or in a batch if its VTXO had
-    /// expired.
-    Submitted,
-    /// The player's invoice was paid, and its preimage given to ark-swapd.
-    Paid,
-    /// ark-swapd claimed the swap, so the refund is done.
-    Settled,
-}
-
-impl ArkRefundState {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            ArkRefundState::Minted => "minted",
-            ArkRefundState::Submitting => "submitting",
-            ArkRefundState::Submitted => "submitted",
-            ArkRefundState::Paid => "paid",
-            ArkRefundState::Settled => "settled",
-        }
-    }
-}
-
-impl std::str::FromStr for ArkRefundState {
-    type Err = sqlx::Error;
-
-    fn from_str(state: &str) -> Result<Self, Self::Err> {
-        Ok(match state {
-            "minted" => ArkRefundState::Minted,
-            "submitting" => ArkRefundState::Submitting,
-            "submitted" => ArkRefundState::Submitted,
-            "paid" => ArkRefundState::Paid,
-            "settled" => ArkRefundState::Settled,
-            other => {
-                return Err(sqlx::Error::Decode(
-                    format!("unknown Arkade refund state {other}").into(),
-                ))
-            }
-        })
-    }
-}
+pub use coordinator_core::competition::{
+    ArkCommitment, ArkRefundState, RefundProgress, UnknownArkRefundState,
+};
 
 /// An escrow whose refund an operator wrote off, and why. Cleanup no longer tries to refund
 /// it, and the pages no longer count it as owed.
@@ -184,15 +100,6 @@ pub struct PendingArkSwap {
     pub escrow_address: String,
 }
 
-/// The Arkade batch that funded a competition's pool.
-#[derive(Debug, Clone)]
-pub struct ArkCommitment {
-    pub batch_id: String,
-    /// Consensus hex of the commitment transaction.
-    pub commitment_tx: String,
-    pub funding_vout: u32,
-}
-
 fn refund_row(row: &sqlx::sqlite::SqliteRow) -> Result<TicketArkRefund, sqlx::Error> {
     Ok(TicketArkRefund {
         ticket_id: Uuid::parse_str(row.try_get("ticket_id")?)
@@ -202,7 +109,10 @@ fn refund_row(row: &sqlx::sqlite::SqliteRow) -> Result<TicketArkRefund, sqlx::Er
         invoice: row.try_get("invoice")?,
         payment_hash: row.try_get("payment_hash")?,
         fee_sats: row.try_get::<i64, _>("fee_sats")? as u64,
-        state: row.try_get::<&str, _>("state")?.parse()?,
+        state: row
+            .try_get::<&str, _>("state")?
+            .parse()
+            .map_err(|e: UnknownArkRefundState| sqlx::Error::Decode(Box::new(e)))?,
         ark_txid: row.try_get("ark_txid")?,
         checkpoint_psbt: row.try_get("checkpoint_psbt")?,
         error: row.try_get("error")?,
@@ -869,7 +779,7 @@ impl CompetitionStore {
                     registered: row.try_get("registered")?,
                     refund_state: row
                         .try_get::<Option<&str>, _>("refund_state")?
-                        .map(str::parse)
+                        .map(|raw| raw.parse().map_err(|e| sqlx::Error::Decode(Box::new(e))))
                         .transpose()?,
                     written_off: row.try_get("written_off")?,
                 })

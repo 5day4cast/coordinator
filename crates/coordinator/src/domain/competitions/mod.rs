@@ -633,16 +633,7 @@ impl Ticket {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub enum TicketStatus {
-    Created,   // Initial state
-    Reserved,  // Payment request generated
-    Paid,      // HODL invoice accepted
-    Settled,   // HODL invoice settled
-    Used,      // Entry created with this ticket
-    Expired,   // Payment time window expired
-    Cancelled, // Competition cancelled
-}
+pub use coordinator_core::competition::{TicketStatus, WindowShape};
 
 //TODO: add pagination when it's needed
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -771,61 +762,6 @@ impl CreateEvent {
                 .collect(),
         );
         Ok(shape)
-    }
-}
-
-/// What a competition's window holds, as NOAA Oracle attests it (2.5.0 and later). NOAA
-/// forecasts one daytime high and one overnight low a day, and the oracle counts a forecast
-/// period in the window holding its midpoint. For every US state, highs are centred between
-/// 17:00 and 23:00 UTC and lows between 05:30 and 11:30 UTC.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum WindowShape {
-    /// 24 hours or more, any start: highs, lows and wind.
-    FullDay,
-    /// 12:00–24:00 UTC: every station's daytime high, and wind.
-    Day,
-    /// 00:00–12:00 UTC: every station's overnight low, and wind.
-    Night,
-}
-
-impl WindowShape {
-    pub const RULE: &'static str =
-        "the window must be a full day (24 hours or more), or a day (12:00–24:00 UTC) or night (00:00–12:00 UTC) half";
-
-    pub fn of(start: OffsetDateTime, end: OffsetDateTime) -> Option<Self> {
-        let length = end - start;
-        if length >= Duration::DAY {
-            return Some(Self::FullDay);
-        }
-        let start = start.to_offset(time::UtcOffset::UTC);
-        if length != Duration::hours(12)
-            || start.minute() != 0
-            || start.second() != 0
-            || start.nanosecond() != 0
-        {
-            return None;
-        }
-        match start.hour() {
-            12 => Some(Self::Day),
-            0 => Some(Self::Night),
-            _ => None,
-        }
-    }
-
-    pub fn metrics(self) -> &'static [Metric] {
-        match self {
-            Self::FullDay => &Metric::ALL,
-            Self::Day => &[Metric::TempHigh, Metric::WindSpeed],
-            Self::Night => &[Metric::TempLow, Metric::WindSpeed],
-        }
-    }
-
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::FullDay => "Full day",
-            Self::Day => "Day (12:00–24:00 UTC)",
-            Self::Night => "Night (00:00–12:00 UTC)",
-        }
     }
 }
 

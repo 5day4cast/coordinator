@@ -3,13 +3,11 @@
 
 use crate::api::routes::OperatorCompetition;
 use crate::domain::{
-    leaderboard::Phase, states::CompetitionStatus, Competition, CompetitionError, CompetitionStore,
-    CoordinatorFee, CreateEvent,
+    states::CompetitionStatus, Competition, CompetitionError, CompetitionStore, CoordinatorFee,
+    CreateEvent,
 };
 use crate::infra::db::{DBConnection, DatabasePoolConfig, DatabaseType};
-use crate::templates::pages::competitions::{
-    competitions_page, shown_ids, CompetitionView, ListOptions, Tab,
-};
+use crate::templates::pages::competitions::{lobby_page, shown_ids, ListOptions, Lobby, Tab};
 use dlctix::{
     bitcoin::{Amount, FeeRate},
     hashlock,
@@ -221,7 +219,12 @@ async fn the_list_reads_the_same_rows_order_and_pages_as_the_full_read() {
     assert_eq!(lean.len(), rows.len());
     for (lean, full) in lean.iter().zip(&full) {
         assert_eq!(lean.get_state(), full.get_state(), "{}", full.id);
-        assert_eq!(Phase::of(lean, now), Phase::of(full, now), "{}", full.id);
+        assert_eq!(
+            crate::domain::leaderboard::phase_of(lean, now),
+            crate::domain::leaderboard::phase_of(full, now),
+            "{}",
+            full.id
+        );
         assert_eq!(lean.total_entries, full.total_entries);
         assert_eq!(lean.total_paid_entries, full.total_paid_entries);
         assert_eq!(lean.total_signed_entries, full.total_signed_entries);
@@ -235,7 +238,7 @@ async fn the_list_reads_the_same_rows_order_and_pages_as_the_full_read() {
 
     let full_views: Vec<_> = full
         .iter()
-        .map(|competition| CompetitionView::new(competition, now))
+        .map(|competition| crate::api::routes::pages::views::competition_view(competition, now))
         .collect();
     assert!(full_views.iter().any(|view| view.pot_refunded));
     for tab in [Tab::Open, Tab::Live, Tab::Finished] {
@@ -250,7 +253,9 @@ async fn the_list_reads_the_same_rows_order_and_pages_as_the_full_read() {
                 // As the handler does: complete the shown rows with their contracts.
                 let mut lean_views: Vec<_> = lean
                     .iter()
-                    .map(|competition| CompetitionView::new(competition, now))
+                    .map(|competition| {
+                        crate::api::routes::pages::views::competition_view(competition, now)
+                    })
                     .collect();
                 let shown = shown_ids(&lean_views, &options);
                 assert_eq!(shown, shown_ids(&full_views, &options));
@@ -259,11 +264,11 @@ async fn the_list_reads_the_same_rows_order_and_pages_as_the_full_read() {
                     .filter(|view| shown.contains(&view.id))
                 {
                     let competition = full.iter().find(|c| c.id.to_string() == view.id).unwrap();
-                    view.add_contract(competition);
+                    crate::api::routes::pages::views::add_competition_contract(view, competition);
                 }
                 assert_eq!(
-                    competitions_page(&lean_views, &options, now).into_string(),
-                    competitions_page(&full_views, &options, now).into_string(),
+                    lobby_page(&lean_views, &options, &Lobby::default(), now).into_string(),
+                    lobby_page(&full_views, &options, &Lobby::default(), now).into_string(),
                     "{tab:?}, page {page}, cancelled {show_cancelled}"
                 );
             }
@@ -273,7 +278,7 @@ async fn the_list_reads_the_same_rows_order_and_pages_as_the_full_read() {
         tab: Tab::Finished,
         ..Default::default()
     };
-    let first = competitions_page(&full_views, &finished, now).into_string();
+    let first = lobby_page(&full_views, &finished, &Lobby::default(), now).into_string();
     assert!(first.contains("Page 1 of 3"), "{first}");
     assert!(first.contains("no winner · pot shared back"));
     database.close().await.unwrap();

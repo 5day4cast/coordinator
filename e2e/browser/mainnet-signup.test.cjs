@@ -8,7 +8,7 @@ const path = require('node:path');
 const test = require('node:test');
 const { chromium } = require(process.env.PLAYWRIGHT_CORE || 'playwright');
 const fixtures = process.env.MAINNET_SIGNUP_FIXTURES;
-const templates = path.join(__dirname, '../../crates/coordinator/src/templates');
+const templates = path.join(__dirname, '../../crates/coordinator-templates/src');
 const policy = "default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'; require-trusted-types-for 'script'; trusted-types htmx login-worker pow-worker";
 
 test('mainnet signup works in the dialog, after a refused proof, and without JavaScript', { skip: !fixtures }, async () => {

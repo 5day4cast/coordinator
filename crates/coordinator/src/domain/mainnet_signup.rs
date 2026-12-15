@@ -8,7 +8,7 @@ use crate::{
 };
 use time::{format_description::well_known::Rfc3339, OffsetDateTime};
 
-pub const MAX_EMAIL_BYTES: usize = 254;
+pub use coordinator_core::mainnet_signup::{SignupRow, MAX_EMAIL_BYTES};
 
 pub struct MainnetSignup {
     pub enabled: bool,
@@ -69,9 +69,18 @@ pub struct MainnetSignupStore {
 }
 
 #[derive(sqlx::FromRow)]
-pub struct SignupRow {
-    pub email: String,
-    pub created_at: String,
+struct SignupDbRow {
+    email: String,
+    created_at: String,
+}
+
+impl From<SignupDbRow> for SignupRow {
+    fn from(row: SignupDbRow) -> Self {
+        Self {
+            email: row.email,
+            created_at: row.created_at,
+        }
+    }
 }
 
 impl MainnetSignupStore {
@@ -99,8 +108,9 @@ impl MainnetSignupStore {
     }
 
     pub async fn list(&self, limit: i64, offset: i64) -> Result<Vec<SignupRow>, Error> {
-        Ok(sqlx::query_as("SELECT email, created_at FROM mainnet_signups ORDER BY created_at DESC, email LIMIT ? OFFSET ?")
-            .bind(limit).bind(offset).fetch_all(self.db.read()).await?)
+        let rows: Vec<SignupDbRow> = sqlx::query_as("SELECT email, created_at FROM mainnet_signups ORDER BY created_at DESC, email LIMIT ? OFFSET ?")
+            .bind(limit).bind(offset).fetch_all(self.db.read()).await?;
+        Ok(rows.into_iter().map(SignupRow::from).collect())
     }
 
     pub async fn count(&self) -> Result<i64, Error> {

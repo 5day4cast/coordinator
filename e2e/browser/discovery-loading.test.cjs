@@ -8,7 +8,7 @@ const test = require('node:test');
 const { chromium } = require(process.env.PLAYWRIGHT_CORE || 'playwright');
 const root = path.join(__dirname, '../..');
 const htmx = readFileSync(path.join(root, 'vendor/htmx/4.0.0/htmx.min.js'));
-const mapScript = readFileSync(path.join(root, 'crates/coordinator/src/templates/admin/weather_map.js'));
+const mapScript = readFileSync(path.join(root, 'crates/coordinator-templates/src/admin/weather_map.js'));
 const filters = '/admin/competition?day=2026-10-03&weather=wind&location=Portland';
 
 // The map loads after the station cards, from its own route, as the server renders it.

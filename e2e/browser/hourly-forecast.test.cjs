@@ -7,7 +7,7 @@ const { chromium } = require(process.env.PLAYWRIGHT_CORE || "playwright");
 const script = readFileSync(
   path.join(
     __dirname,
-    "../../crates/coordinator/src/templates/fragments/hourly_forecast/hourly_forecast.js",
+    "../../crates/coordinator-templates/src/fragments/hourly_forecast/hourly_forecast.js",
   ),
   "utf8",
 );

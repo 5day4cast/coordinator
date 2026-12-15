@@ -7,7 +7,7 @@ mod layer_boundary_tests;
 pub mod metrics;
 pub mod satellite_sync;
 pub mod startup;
-pub mod templates;
+pub use coordinator_templates as templates;
 
 // Entry points for the `coordinator` and `wallet-cli` binaries (in `coordinator-cli`); everything
 // else is reached through its module.

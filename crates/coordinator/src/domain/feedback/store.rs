@@ -1,8 +1,8 @@
-use std::{fmt, str::FromStr};
-
-use sqlx::{sqlite::SqliteRow, FromRow, Row};
+use sqlx::{sqlite::SqliteRow, Row};
 use time::{format_description::BorrowedFormatItem, macros::format_description, OffsetDateTime};
 use uuid::Uuid;
+
+pub use coordinator_core::feedback::{FeedbackRow, FeedbackStatus, UnknownFeedbackStatus};
 
 use crate::{domain::Error, infra::db::DBConnection};
 
@@ -20,47 +20,6 @@ fn read_time(text: &str) -> Result<OffsetDateTime, time::error::Parse> {
     time::PrimitiveDateTime::parse(text, STORED_TIME).map(time::PrimitiveDateTime::assume_utc)
 }
 
-/// Where the operator is with a message.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum FeedbackStatus {
-    New,
-    Seen,
-    Done,
-}
-
-impl FeedbackStatus {
-    pub const ALL: [FeedbackStatus; 3] = [Self::New, Self::Seen, Self::Done];
-
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::New => "new",
-            Self::Seen => "seen",
-            Self::Done => "done",
-        }
-    }
-}
-
-impl fmt::Display for FeedbackStatus {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(self.as_str())
-    }
-}
-
-impl FromStr for FeedbackStatus {
-    type Err = Error;
-
-    fn from_str(text: &str) -> Result<Self, Self::Err> {
-        match text {
-            "new" => Ok(Self::New),
-            "seen" => Ok(Self::Seen),
-            "done" => Ok(Self::Done),
-            other => Err(Error::BadRequest(format!(
-                "unknown feedback status {other:?}"
-            ))),
-        }
-    }
-}
-
 /// A message as the form handler stores it; every text is cleaned and capped already.
 #[derive(Clone, Debug)]
 pub struct NewFeedback {
@@ -74,23 +33,6 @@ pub struct NewFeedback {
     pub user_agent: Option<String>,
 }
 
-#[derive(Clone, Debug)]
-pub struct FeedbackRow {
-    pub id: Uuid,
-    pub created_at: OffsetDateTime,
-    pub message: String,
-    pub contact: Option<String>,
-    pub page: Option<String>,
-    pub rid: Option<String>,
-    pub sid: Option<String>,
-    pub pubkey: Option<String>,
-    pub ip: Option<String>,
-    pub user_agent: Option<String>,
-    pub status: FeedbackStatus,
-    pub operator_note: Option<String>,
-    pub notified_at: Option<OffsetDateTime>,
-}
-
 fn decode_error(
     column: &str,
     error: impl std::error::Error + Send + Sync + 'static,
@@ -101,34 +43,32 @@ fn decode_error(
     }
 }
 
-impl FromRow<'_, SqliteRow> for FeedbackRow {
-    fn from_row(row: &SqliteRow) -> Result<Self, sqlx::Error> {
-        let id: String = row.try_get("id")?;
-        let created_at: String = row.try_get("created_at")?;
-        let status: String = row.try_get("status")?;
-        let notified_at: Option<String> = row.try_get("notified_at")?;
-        Ok(Self {
-            id: Uuid::parse_str(&id).map_err(|e| decode_error("id", e))?,
-            created_at: read_time(&created_at).map_err(|e| decode_error("created_at", e))?,
-            message: row.try_get("message")?,
-            contact: row.try_get("contact")?,
-            page: row.try_get("page")?,
-            rid: row.try_get("rid")?,
-            sid: row.try_get("sid")?,
-            pubkey: row.try_get("pubkey")?,
-            ip: row.try_get("ip")?,
-            user_agent: row.try_get("user_agent")?,
-            status: status
-                .parse()
-                .map_err(|e: Error| decode_error("status", std::io::Error::other(e.to_string())))?,
-            operator_note: row.try_get("operator_note")?,
-            notified_at: notified_at
-                .as_deref()
-                .map(read_time)
-                .transpose()
-                .map_err(|e| decode_error("notified_at", e))?,
-        })
-    }
+fn feedback_from_row(row: &SqliteRow) -> Result<FeedbackRow, sqlx::Error> {
+    let id: String = row.try_get("id")?;
+    let created_at: String = row.try_get("created_at")?;
+    let status: String = row.try_get("status")?;
+    let notified_at: Option<String> = row.try_get("notified_at")?;
+    Ok(FeedbackRow {
+        id: Uuid::parse_str(&id).map_err(|e| decode_error("id", e))?,
+        created_at: read_time(&created_at).map_err(|e| decode_error("created_at", e))?,
+        message: row.try_get("message")?,
+        contact: row.try_get("contact")?,
+        page: row.try_get("page")?,
+        rid: row.try_get("rid")?,
+        sid: row.try_get("sid")?,
+        pubkey: row.try_get("pubkey")?,
+        ip: row.try_get("ip")?,
+        user_agent: row.try_get("user_agent")?,
+        status: status
+            .parse()
+            .map_err(|e: UnknownFeedbackStatus| decode_error("status", e))?,
+        operator_note: row.try_get("operator_note")?,
+        notified_at: notified_at
+            .as_deref()
+            .map(read_time)
+            .transpose()
+            .map_err(|e| decode_error("notified_at", e))?,
+    })
 }
 
 const COLUMNS: &str = "id, created_at, message, contact, page, rid, sid, pubkey, ip, user_agent, \
@@ -188,7 +128,7 @@ impl FeedbackStore {
         status: Option<FeedbackStatus>,
         limit: i64,
     ) -> Result<Vec<FeedbackRow>, Error> {
-        let rows = sqlx::query_as::<_, FeedbackRow>(sqlx::AssertSqlSafe(format!(
+        let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
             "SELECT {COLUMNS} FROM feedback WHERE ?1 IS NULL OR status = ?1 \
              ORDER BY created_at DESC, id DESC LIMIT ?2"
         )))
@@ -196,17 +136,20 @@ impl FeedbackStore {
         .bind(limit)
         .fetch_all(self.db.read())
         .await?;
-        Ok(rows)
+        Ok(rows
+            .iter()
+            .map(feedback_from_row)
+            .collect::<Result<Vec<_>, _>>()?)
     }
 
     pub async fn get(&self, id: Uuid) -> Result<Option<FeedbackRow>, Error> {
-        let row = sqlx::query_as::<_, FeedbackRow>(sqlx::AssertSqlSafe(format!(
+        let row = sqlx::query(sqlx::AssertSqlSafe(format!(
             "SELECT {COLUMNS} FROM feedback WHERE id = ?"
         )))
         .bind(id.to_string())
         .fetch_optional(self.db.read())
         .await?;
-        Ok(row)
+        Ok(row.as_ref().map(feedback_from_row).transpose()?)
     }
 
     /// Messages the operator has not opened yet.
@@ -265,7 +208,7 @@ impl FeedbackStore {
         since: OffsetDateTime,
         limit: i64,
     ) -> Result<Vec<FeedbackRow>, Error> {
-        let rows = sqlx::query_as::<_, FeedbackRow>(sqlx::AssertSqlSafe(format!(
+        let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
             "SELECT {COLUMNS} FROM feedback WHERE notified_at IS NULL AND created_at >= ? \
              ORDER BY created_at ASC, id ASC LIMIT ?"
         )))
@@ -273,7 +216,10 @@ impl FeedbackStore {
         .bind(limit)
         .fetch_all(self.db.read())
         .await?;
-        Ok(rows)
+        rows.iter()
+            .map(feedback_from_row)
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(Error::from)
     }
 
     /// Note that the alert for `ids` went out at `at`.

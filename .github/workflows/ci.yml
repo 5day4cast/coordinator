@@ -95,6 +95,7 @@ jobs:
             e2e:
               - 'crates/coordinator/**'
               - 'crates/coordinator-cli/**'
+              - 'crates/coordinator-templates/**'
               - 'crates/coordinator-ui-assets/**'
               - 'crates/coordinator-core/**'
               - 'crates/coordinator-ark/**'
@@ -125,7 +126,7 @@ jobs:
               - '.github/workflows/ci.yml'
               - '!**/*.md'
             ui_unit:
-              - 'crates/coordinator/src/templates/**'
+              - 'crates/coordinator-templates/**'
               - 'crates/coordinator-ui-assets/**'
               - 'crates/coordinator-recover-wasm/page/**'
               - 'e2e/unit/**'

@@ -2,6 +2,7 @@
 members = [
     "crates/coordinator",
     "crates/coordinator-cli",
+    "crates/coordinator-templates",
     "crates/coordinator-ui-assets",
     "crates/coordinator-core",
     "crates/coordinator-wasm",
@@ -19,7 +20,7 @@ members = [
 ]
 # Nitro enclave and VSock relay binaries build only when selected explicitly.
 default-members = [
-    "crates/coordinator", "crates/coordinator-cli", "crates/coordinator-ui-assets", "crates/coordinator-core",
+    "crates/coordinator", "crates/coordinator-cli", "crates/coordinator-templates", "crates/coordinator-ui-assets", "crates/coordinator-core",
     "crates/coordinator-wasm", "crates/synth", "crates/coordinator-escrow",
     "crates/coordinator-ark-escrow", "crates/coordinator-ark", "crates/coordinator-ark-swap",
     "crates/coordinator-recover", "crates/coordinator-recover-wasm",
@@ -38,6 +39,7 @@ name = "coordinator"
 [workspace.dependencies]
 # Internal crates
 coordinator = { path = "crates/coordinator" }
+coordinator-templates = { path = "crates/coordinator-templates" }
 coordinator-ui-assets = { path = "crates/coordinator-ui-assets" }
 coordinator-core = { path = "crates/coordinator-core" }
 coordinator-escrow = { path = "crates/coordinator-escrow" }
@@ -74,7 +76,7 @@ axum = { version = "0.8.1", features = ["http1", "macros", "multipart", "tokio",
 axum-extra = { version = "0.10", features = ["form"] }
 tower-http = { version = "0.5.2", features = ["cors", "fs"] }
 tower_governor = { version = "0.8.0", default-features = false, features = ["axum"] }
-maud = { version = "0.26", features = ["axum"] }
+maud = "0.26"
 reqwest = { version = "0.12", features = ["json", "rustls-tls", "stream"] }
 reqwest-middleware = { version = "0.3.3", features = ["json", "rustls-tls"] }
 reqwest-retry = "0.6.1"

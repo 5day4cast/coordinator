@@ -303,7 +303,7 @@ impl Coordinator {
             .await?
             .iter()
             .filter(|ticket| queued::check_ticket_entry_id(ticket.id, now).is_ok())
-            .map(UnpaidTicket::from_ticket)
+            .map(queued::unpaid_ticket_from)
             .collect())
     }
 

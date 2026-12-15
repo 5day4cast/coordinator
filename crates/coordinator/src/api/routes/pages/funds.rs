@@ -1,5 +1,8 @@
 //! Operator-only, read-only support lookup and bounded service inspections.
-use super::admin::render_admin_fragment;
+use super::{
+    admin::render_admin_fragment,
+    views::{funds_competition_view, funds_page_view, tx_diagram_view},
+};
 use crate::{
     api::admin_auth::AdminCsrf,
     startup::AppState,
@@ -62,21 +65,23 @@ pub async fn funds_page(
             @if let Some(id)=filter.competition {
                 @match tokio::join!(state.coordinator.get_competition(id),state.coordinator.competition_store.funds_page(id,filter.ticket,filter.offset)) {
                     (Ok(c),Ok(page))=> {
+                        @let comp_view = funds_competition_view(&c, &state.network);
+                        @let page_view = funds_page_view(&c, &page, &state.network);
                         h2 { (c.event_submission.locations.join(" · ")) }
                         p { code { (id) } " · " (c.get_state()) " · " a href=(format!("/admin/operations/{id}")) { "Operations and retained errors" } }
                         @if let Some(late) = super::late_results::read(&state, &c, crate::domain::leaderboard::FIRST_READ_WAIT, time::OffsetDateTime::now_utc()).await { (late.notice()) }
                         @if let Some(parent)=c.parent_id {
                             @match state.coordinator.get_competition(parent).await {
-                                Ok(parent)=>(pool_navigation(&parent,c.id)),
+                                Ok(parent)=>(pool_navigation(&funds_competition_view(&parent, &state.network),c.id)),
                                 Err(_)=>p.notice { "Pool navigation unavailable. " a href=(format!("/admin/funds?competition={parent}")) { "Open parent competition" } },
                             }
-                        } @else { (pool_navigation(&c,c.id)) }
+                        } @else { (pool_navigation(&comp_view,c.id)) }
                         p.note { "Database evidence read at " (time::OffsetDateTime::now_utc().format(&time::format_description::well_known::Rfc3339).unwrap_or_default()) ". Open a ticket's service check for current Lightning and Arkade status." }
                         @if page.tickets.len()>5 && filter.ticket.is_none() && filter.view!="flow" {
-                            (pool_funds(&c,&page,&state.network,&state.explorer_url))
+                            (pool_funds(&comp_view,&page_view,&state.explorer_url))
                         } @else if page.total>0 || c.queue.as_ref().is_none_or(|queue|queue.pools.is_empty()) {
                             @if filter.view=="flow" { p { a href=(format!("/admin/funds?competition={id}")) { "Compact pool view" } } }
-                            (funds_graph(&c,&page,&state.network,&state.explorer_url))
+                            (funds_graph(&comp_view,&page_view,&state.explorer_url))
                         } @else { p.note { "Choose a pool to follow its entries, contract funding and payouts." } }
                         @if page.total>0 { p.note { (page.total) " tickets in this scope. Showing " (page.tickets.len()) " starting at " (u64::from(filter.offset)+1) "." } }
                         @if filter.ticket.is_some() { p { a href=(format!("/admin/funds?competition={id}")) { "All tickets in this competition" } } }
@@ -165,7 +170,7 @@ pub async fn funds_chain(
                             _=>p { "Output status lookup unavailable." },
                         }
                         @match spend {
-                            Ok(Ok(Some(tx)))=>(crate::templates::admin::transactions::transaction_diagram(&tx,&state.network,&state.explorer_url,"Spending","Observed spend of this exact output; check confirmation in explorer",None,c.outcome_transaction.as_ref().filter(|t|t.compute_txid()==point.txid).or(c.funding_transaction.as_ref()))),
+                            Ok(Ok(Some(tx)))=>(crate::templates::admin::transactions::transaction_diagram(&tx_diagram_view(&tx,&state.network,"Observed spend of this exact output; check confirmation in explorer",None,c.outcome_transaction.as_ref().filter(|t|t.compute_txid()==point.txid).or(c.funding_transaction.as_ref())),&state.explorer_url,"Spending")),
                             Ok(Ok(None))=>p { "No spending transaction found in the checked history." },
                             _=>p { "Spending transaction lookup incomplete or unavailable." },
                         }

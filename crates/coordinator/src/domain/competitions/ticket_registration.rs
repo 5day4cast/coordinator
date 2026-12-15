@@ -89,28 +89,7 @@ pub struct PaidUnenteredTicket {
 /// again under a new entry id, nor takes a place. A single competition's seat stays with it, as
 /// its payout terms and Keymeld session name every seat's ticket, so there it still counts as the
 /// player's entry: a new ticket would only pay into a competition that can no longer fill.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct LapsedTicket {
-    pub ticket_id: Uuid,
-    pub competition_id: Uuid,
-}
-
-/// What a player whose paid ticket lapsed is told: on the entry form, once, and in a single
-/// competition, where the lapsed ticket still counts as their entry, when they ask for another.
-pub const LAPSED_ENTRY: &str =
-    "Your earlier entry wasn't finished in time; its fee is being refunded";
-
-/// A player's paid tickets that have no entry, in competitions still taking entries.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct UnenteredTickets {
-    /// Those the player can still enter, without paying again (see [`PaidTicket`]).
-    pub paid: Vec<PaidTicket>,
-    /// Those that lapsed, whose entry fees are refunded.
-    pub lapsed: Vec<LapsedTicket>,
-    /// In the single competition asked about, a lapsed ticket keeps the player from paying for
-    /// another seat: it counts as their entry, and they have made as many as one player may.
-    pub pay_refused: bool,
-}
+pub use coordinator_core::competition::{LapsedTicket, PaidTicket, UnenteredTickets, LAPSED_ENTRY};
 
 /// The id of the entry a paid ticket pays for: a queued ticket's own id, or the one named by the
 /// payout authorization the player accepted before paying. None without such an authorization,
@@ -203,25 +182,6 @@ fn lapsed_ticket(row: &SqliteRow, now: OffsetDateTime) -> Result<Option<Uuid>, s
     Ok(ticket_entry_id(&kind, ticket_id, policy.as_deref())
         .is_some_and(|entry_id| entry_window_passed(entry_id, now))
         .then_some(ticket_id))
-}
-
-/// A ticket the player paid for and has not entered yet, while its competition takes entries and
-/// until `finish_by`. The player finishes the entry by sending their picks under `entry_id`, with
-/// the entry key the ticket was paid with; the Keymeld registration sent before paying is used
-/// again.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct PaidTicket {
-    pub ticket_id: Uuid,
-    pub competition_id: Uuid,
-    /// The id the entry key is derived from, as the payout authorization the player signed
-    /// before paying names it.
-    pub entry_id: Uuid,
-    /// The entry key the ticket was paid with.
-    pub ephemeral_pubkey: Option<String>,
-    /// When the entry can no longer be finished: an hour after `entry_id` was made. The ticket
-    /// is refunded after that.
-    #[serde(with = "time::serde::rfc3339")]
-    pub finish_by: OffsetDateTime,
 }
 
 impl CompetitionStore {

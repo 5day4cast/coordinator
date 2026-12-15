@@ -1,4 +1,5 @@
 pub mod admin_auth;
+pub mod assets;
 pub mod extractors;
 pub mod nip98_origins;
 pub mod nip98_replay;

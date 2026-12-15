@@ -3,7 +3,7 @@ const { readFileSync } = require("node:fs");
 const path = require("node:path");
 const test = require("node:test");
 const { chromium } = require(process.env.PLAYWRIGHT_CORE || "playwright");
-const source = file => readFileSync(path.join(__dirname, "../../crates/coordinator/src/templates", file), "utf8");
+const source = file => readFileSync(path.join(__dirname, "../../crates/coordinator-templates/src", file), "utf8");
 
 test("Streak shows a private choice at checkout, lets its owner edit it and carries play into Round 2", async t => {
   const browser = await chromium.launch(process.env.CHROMIUM_PATH ? { executablePath: process.env.CHROMIUM_PATH } : {});

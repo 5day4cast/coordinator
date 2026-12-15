@@ -59,7 +59,7 @@ pub fn has_extension(path: &Path, extension: &str) -> bool {
 
 /// Template files consumed by the browser asset bundle.
 ///
-/// Excluding `.rs` files here ensures editing Rust templates in `crates/coordinator`
+/// Excluding `.rs` files here ensures editing Rust templates in `crates/coordinator-templates`
 /// never re-runs the `oxc`/`lightningcss` build script.
 pub fn is_template_asset(path: &Path) -> bool {
     has_extension(path, "js") || has_extension(path, "css") || has_extension(path, "svg")
@@ -91,8 +91,8 @@ pub fn template_asset_manifest(templates: &Path, files: &[PathBuf]) -> Result<Ve
 /// directory that contains `.rs` files (directly or in any subdirectory) would force
 /// `oxc` and `lightningcss` to re-run whenever Rust template code changes. Instead:
 /// - Watch the top-most asset-only template directories (containing at least one asset
-///   file and zero `.rs` files anywhere in their subtree, e.g. `templates/shared` and
-///   `templates/static`) so new asset files there are discovered automatically.
+///   file and zero `.rs` files anywhere in their subtree, e.g. `src/shared` and
+///   `src/static`) so new asset files there are discovered automatically.
 /// - Watch every individual `.js`, `.css`, and `.svg` file outside those asset-only
 ///   directories (co-located inside `.rs`-bearing directories), and never watch any
 ///   `.rs`-bearing directory itself.

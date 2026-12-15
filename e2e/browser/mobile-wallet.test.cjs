@@ -11,7 +11,7 @@ const path = require('node:path');
 const test = require('node:test');
 const { chromium } = require(process.env.PLAYWRIGHT_CORE || 'playwright');
 
-const templates = path.join(__dirname, '../../crates/coordinator/src/templates');
+const templates = path.join(__dirname, '../../crates/coordinator-templates/src');
 const policy = "default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; img-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'; require-trusted-types-for 'script'; trusted-types htmx login-worker pow-worker";
 
 // A signet invoice for exactly 21 sats, made 2026-09-24 and valid for 20

@@ -242,7 +242,7 @@ fn a_queued_competition_takes_entries_until_its_pools_form() {
         .require_ticket_admission(start - Duration::minutes(2))
         .unwrap();
     assert_eq!(
-        crate::domain::leaderboard::Phase::of(&competition, start + Duration::minutes(1)),
+        crate::domain::leaderboard::phase_of(&competition, start + Duration::minutes(1)),
         crate::domain::leaderboard::Phase::Live,
         "a queued competition is not unfilled at its start: it forms pools"
     );

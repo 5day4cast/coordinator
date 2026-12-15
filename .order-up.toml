@@ -34,7 +34,7 @@ escalate_all = [
 [scope.virtual.coordinator-ui]
 crate = "coordinator"
 paths = [
-  "crates/coordinator/src/templates/**",
+  "crates/coordinator/src/api/assets.rs",
   "crates/coordinator/src/api/routes/home/**",
   "crates/coordinator/src/api/routes/pages/public.rs",
   "crates/coordinator/src/api/routes/pages/oracle_view.rs",
@@ -47,7 +47,7 @@ paths = [
   "crates/coordinator/src/api/ui_files.rs",
   "crates/coordinator/src/api/weatherstar.rs",
 ]
-nextest_filter = "test(templates::) or test(api::routes::pages::) or test(api::ui_files::) or test(api::weatherstar::) or test(startup_tests::public_pages) or test(startup_tests::the_competition_tabs) or test(startup_tests::unknown_public_paths) or test(startup_tests::the_recovery_page)"
+nextest_filter = "test(api::assets::) or test(api::routes::pages::) or test(api::ui_files::) or test(api::weatherstar::) or test(startup_tests::public_pages) or test(startup_tests::the_competition_tabs) or test(startup_tests::unknown_public_paths) or test(startup_tests::the_recovery_page)"
 crap_scope = "changed-files"
 
 [scope.virtual.coordinator-social]
@@ -59,7 +59,7 @@ paths = [
   "crates/coordinator/src/api/routes/pages/feedback.rs",
   "crates/coordinator/src/api/routes/pages/mainnet_signup.rs",
 ]
-nextest_filter = "test(domain::leaderboard::) or test(domain::feedback::) or test(domain::mainnet_signup::) or test(api::routes::pages::feedback::) or test(api::routes::pages::leaderboard_tests::) or test(api::routes::pages::mainnet_signup::) or test(startup_tests::feedback_) or test(startup_tests::mainnet_signup_) or test(infra::feedback_alerts::) or test(templates::fragments::leaderboard::) or test(templates::admin::feedback::) or test(templates::components::feedback::)"
+nextest_filter = "test(domain::leaderboard::) or test(domain::feedback::) or test(domain::mainnet_signup::) or test(api::routes::pages::feedback::) or test(api::routes::pages::leaderboard_tests::) or test(api::routes::pages::mainnet_signup::) or test(startup_tests::feedback_) or test(startup_tests::mainnet_signup_) or test(infra::feedback_alerts::)"
 crap_scope = "changed-files"
 
 [stages.fmt]
@@ -217,7 +217,7 @@ jobs_per_shard = 2
 fixtures = "checkout"
 mem_per_shard_gb = 2
 paths = [
-  "crates/coordinator/src/templates/**",
+  "crates/coordinator-templates/**",
   "crates/coordinator-ui-assets/**",
   "crates/coordinator-recover-wasm/page/**",
   "e2e/**",

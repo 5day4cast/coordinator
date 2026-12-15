@@ -111,7 +111,7 @@ class LocalGateScopingTest(unittest.TestCase):
                         "ORDER_UP_TIER": tier,
                         "ORDER_UP_PACKAGES": "coordinator-synth",
                         "ORDER_UP_CARGO_P_ARGS": "-p coordinator-synth",
-                        "ORDER_UP_NEXTEST_FILTER": "test(templates::)",
+                        "ORDER_UP_NEXTEST_FILTER": "test(api::routes::pages::)",
                         "ORDER_UP_CHANGED_FILES": "docs/RECOVERY.md",
                     }
                 )
@@ -210,14 +210,14 @@ class LocalGateScopingTest(unittest.TestCase):
         )
 
     def test_virtual_ui_scope_applies_nextest_filter_with_no_tests_fail(self):
-        ui_filter = "test(templates::) or test(api::routes::pages::)"
+        ui_filter = "test(api::routes::pages::) or test(api::ui_files::)"
         stdout, _, cmds = self.run_gate(
             env_overrides={
                 "ORDER_UP_TIER": "scoped",
                 "ORDER_UP_PACKAGES": "coordinator",
                 "ORDER_UP_CARGO_P_ARGS": "-p coordinator",
                 "ORDER_UP_NEXTEST_FILTER": ui_filter,
-                "ORDER_UP_CHANGED_FILES": "crates/coordinator/src/templates/pages/help/mod.rs",
+                "ORDER_UP_CHANGED_FILES": "crates/coordinator/src/api/routes/pages/public.rs",
             }
         )
         self.assertEqual(
@@ -248,13 +248,69 @@ class LocalGateScopingTest(unittest.TestCase):
                     "-E",
                     ui_filter,
                 ],
-                UI_UNIT,
             ],
         )
         self.assertIn("doctests: skipping under narrowed nextest filter", stdout)
 
+    def test_templates_crate_scopes_to_templates_and_coordinator_with_ui_unit(self):
+        stdout, _, cmds = self.run_gate(
+            env_overrides={
+                "ORDER_UP_TIER": "scoped",
+                "ORDER_UP_PACKAGES": "coordinator coordinator-templates",
+                "ORDER_UP_CARGO_P_ARGS": "-p coordinator -p coordinator-templates",
+                "ORDER_UP_CHANGED_FILES": "crates/coordinator-templates/src/pages/help/mod.rs",
+            }
+        )
+        self.assertEqual(
+            cmds,
+            [
+                ["cargo", "fmt", "--all", "--check"],
+                [
+                    "cargo",
+                    "clippy",
+                    "--locked",
+                    "-p",
+                    "coordinator",
+                    "-p",
+                    "coordinator-templates",
+                    "--all-targets",
+                    "--",
+                    "-D",
+                    "warnings",
+                    "-A",
+                    "clippy::double_must_use",
+                ],
+                [
+                    "cargo",
+                    "nextest",
+                    "run",
+                    "--locked",
+                    "-p",
+                    "coordinator",
+                    "-p",
+                    "coordinator-templates",
+                    "--no-tests=fail",
+                ],
+                [
+                    "cargo",
+                    "test",
+                    "--locked",
+                    "-p",
+                    "coordinator",
+                    "-p",
+                    "coordinator-templates",
+                    "--doc",
+                ],
+                UI_UNIT,
+            ],
+        )
+        self.assertIn("fuzz: skipping (no matching changed files)", stdout)
+        self.assertIn("proptest: skipping (no matching changed files)", stdout)
+
     def test_mixed_coordinator_and_synth_retains_synth_doctests_under_filter(self):
-        mixed_filter = "package(coordinator-synth) or (package(coordinator) and (test(templates::)))"
+        mixed_filter = (
+            "package(coordinator-synth) or (package(coordinator) and (test(api::routes::pages::)))"
+        )
         _, _, cmds = self.run_gate(
             "--factory-phase",
             "tests",
@@ -533,7 +589,7 @@ class LocalGateScopingTest(unittest.TestCase):
                     env_overrides={
                         "ORDER_UP_TIER": "scoped",
                         "ORDER_UP_PACKAGES": "coordinator-synth",
-                        "ORDER_UP_NEXTEST_FILTER": "test(templates::)",
+                        "ORDER_UP_NEXTEST_FILTER": "test(api::routes::pages::)",
                         "ORDER_UP_CHANGED_FILES": "docs/RECOVERY.md",
                         "ORDER_UP_SCOPE_JSON": scope_json,
                     },

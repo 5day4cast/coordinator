@@ -1,0 +1,420 @@
+//! Pure oracle, weather station, and NOAA NDFD hourly forecast DTOs shared across crates.
+
+use serde::{Deserialize, Serialize};
+use time::OffsetDateTime;
+use uuid::Uuid;
+
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error("invalid option: {0}")]
+pub struct InvalidValueOption(pub String);
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub enum ValueOptions {
+    Over,
+    // Par is what was forecasted for this value
+    Par,
+    Under,
+}
+
+impl std::fmt::Display for ValueOptions {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Over => write!(f, "over"),
+            Self::Par => write!(f, "par"),
+            Self::Under => write!(f, "under"),
+        }
+    }
+}
+
+impl TryFrom<&str> for ValueOptions {
+    type Error = InvalidValueOption;
+
+    fn try_from(s: &str) -> Result<Self, Self::Error> {
+        match s {
+            "over" => Ok(ValueOptions::Over),
+            "par" => Ok(ValueOptions::Par),
+            "under" => Ok(ValueOptions::Under),
+            val => Err(InvalidValueOption(val.to_owned())),
+        }
+    }
+}
+
+impl TryFrom<String> for ValueOptions {
+    type Error = InvalidValueOption;
+
+    fn try_from(s: String) -> Result<Self, Self::Error> {
+        Self::try_from(s.as_str())
+    }
+}
+
+/// How the oracle scores an event's picks. Chosen when the event is created.
+///
+/// - `Lines`: each station and metric has a Par band on the miss (observed minus forecast),
+///   fitted on how recent forecasts missed, the station's own once it has enough windows and
+///   every station's pooled until then, so Over, Par, and Under each happened about a third of
+///   the time. The oracle copies the bands into the event when it is created. Every right pick
+///   earns 10 points.
+/// - `Fixed`: each metric's fixed Par rule (temperatures to the whole degree, exact knots). Par
+///   earns 20 points, a right Over or Under 10. Competitions created before lines keep it.
+/// - `Showdown`: DFS Showdown against the event's frozen lines. Each right pick earns 10.0–15.0
+///   points (stored as integer tenths, 100–150) by margin or Par bullseye closeness, with one
+///   required 2× Captain pick per entry.
+/// - `streak`: multi-round weekly Streak / Survivor against per-round frozen lines.
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum ScoringRules {
+    #[default]
+    Fixed,
+    Lines,
+    Showdown,
+    Streak,
+}
+
+impl ScoringRules {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Fixed => "fixed",
+            Self::Lines => "lines",
+            Self::Showdown => "showdown",
+            Self::Streak => "streak",
+        }
+    }
+
+    pub fn parse(text: &str) -> Option<Self> {
+        [Self::Fixed, Self::Lines, Self::Showdown, Self::Streak]
+            .into_iter()
+            .find(|rules| rules.as_str() == text.trim())
+    }
+
+    /// Whether this scoring rule freezes and scores against per-station Par lines.
+    pub fn uses_lines(self) -> bool {
+        matches!(self, Self::Lines | Self::Showdown | Self::Streak)
+    }
+
+    /// Whether this scoring rule runs multi-round weekly Streak / Survivor picks.
+    pub fn is_streak(self) -> bool {
+        matches!(self, Self::Streak)
+    }
+
+    /// Format a `base_score` for display (`63.4` for Showdown, `4w (+12.5)` for Streak,
+    /// `50` otherwise).
+    pub fn format_points(self, points: u64) -> String {
+        match self {
+            Self::Showdown => format!("{}.{}", points / 10, points % 10),
+            Self::Streak => {
+                const ALIVE_BONUS: u64 = 10_000_000;
+                const MARGIN_SCALE: u64 = 10_000;
+                let packed = points % ALIVE_BONUS;
+                let streak = packed / MARGIN_SCALE;
+                let margin = packed % MARGIN_SCALE;
+                if margin == 0 {
+                    format!("{streak}w")
+                } else {
+                    format!("{streak}w (+{}.{})", margin / 10, margin % 10)
+                }
+            }
+            Self::Fixed | Self::Lines => points.to_string(),
+        }
+    }
+}
+
+/// How each weekly Streak pick is judged against the round's calibrated line band.
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum StreakPickMode {
+    #[default]
+    AvoidTail,
+}
+
+impl StreakPickMode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::AvoidTail => "avoid_tail",
+        }
+    }
+
+    pub fn parse(text: &str) -> Option<Self> {
+        [Self::AvoidTail]
+            .into_iter()
+            .find(|mode| mode.as_str() == text.trim())
+    }
+}
+
+/// Weekly pick direction in a Streak / Survivor round.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum StreakPrediction {
+    NotUnder,
+    NotOver,
+}
+
+impl StreakPrediction {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::NotUnder => "not_under",
+            Self::NotOver => "not_over",
+        }
+    }
+
+    pub fn parse(text: &str) -> Option<Self> {
+        [Self::NotUnder, Self::NotOver]
+            .into_iter()
+            .find(|p| p.as_str() == text.trim())
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::NotUnder => "Not Under (Par / Over)",
+            Self::NotOver => "Not Over (Par / Under)",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum StreakPickOutcome {
+    #[default]
+    Pending,
+    Win,
+    Loss,
+    Push,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum StreakEliminationReason {
+    Loss,
+    MissedPick,
+}
+
+/// Configurable season parameters for a Streak / Survivor competition.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+pub struct StreakConfig {
+    pub total_rounds: u32,
+    pub round_interval_secs: u64,
+    pub observation_window_secs: u64,
+    #[serde(default = "default_streak_strikes")]
+    pub strikes_allowed: u32,
+    #[serde(default)]
+    pub pick_mode: StreakPickMode,
+}
+
+fn default_streak_strikes() -> u32 {
+    1
+}
+
+impl StreakConfig {
+    pub fn mode_label(&self) -> &'static str {
+        match self.strikes_allowed {
+            0 => "ESPN Reset",
+            1 => "1-Strike Survivor",
+            2 => "2-Strike Mulligan",
+            _ => "Multi-Strike Survivor",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum StreakRoundStatus {
+    Upcoming,
+    Open,
+    Locked,
+    Settled,
+}
+
+impl StreakRoundStatus {
+    pub fn private_picks(self) -> bool {
+        matches!(self, Self::Upcoming | Self::Open)
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct SubmitStreakPick {
+    pub entry_id: Uuid,
+    pub target: String,
+    pub metric: String,
+    pub prediction: StreakPrediction,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct StreakRoundPick {
+    pub round_number: u32,
+    pub entry_id: Uuid,
+    pub target: String,
+    pub metric: String,
+    pub prediction: StreakPrediction,
+    #[serde(with = "time::serde::rfc3339")]
+    pub submitted_at: OffsetDateTime,
+    pub outcome: StreakPickOutcome,
+    pub margin_tenths: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct StreakStanding {
+    pub entry_id: Uuid,
+    pub alive: bool,
+    pub strikes: u32,
+    pub current_streak: u32,
+    pub current_margin: u64,
+    pub best_streak: u32,
+    pub best_margin: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub eliminated_round: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub elimination_reason: Option<StreakEliminationReason>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct StreakReading {
+    pub target: String,
+    pub metric: String,
+    pub baseline: Option<f64>,
+    pub observed: Option<f64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct OracleLine {
+    pub target: String,
+    pub metric: String,
+    pub lower: f64,
+    pub upper: f64,
+    pub window_hours: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct StreakRoundView {
+    pub round_number: u32,
+    pub status: StreakRoundStatus,
+    #[serde(with = "time::serde::rfc3339")]
+    pub open_at: OffsetDateTime,
+    #[serde(with = "time::serde::rfc3339")]
+    pub start_observation_date: OffsetDateTime,
+    #[serde(with = "time::serde::rfc3339")]
+    pub end_observation_date: OffsetDateTime,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        with = "time::serde::rfc3339::option"
+    )]
+    pub settled_at: Option<OffsetDateTime>,
+    #[serde(default)]
+    pub lines: Vec<OracleLine>,
+    #[serde(default)]
+    pub readings: Vec<StreakReading>,
+    #[serde(default)]
+    pub picks: Vec<StreakRoundPick>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct EventRoundsResponse {
+    pub event_id: Uuid,
+    pub streak: StreakConfig,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub current_round: Option<u32>,
+    pub standings: Vec<StreakStanding>,
+    pub rounds: Vec<StreakRoundView>,
+}
+
+/// A weather station the oracle reads, from `GET /stations`.
+#[derive(Debug, Clone, Deserialize)]
+pub struct Station {
+    pub station_id: String,
+    pub station_name: String,
+    #[serde(default)]
+    pub state: String,
+    #[serde(default)]
+    pub iata_id: String,
+    #[serde(default)]
+    pub elevation_m: Option<f64>,
+    pub latitude: f64,
+    pub longitude: f64,
+}
+
+/// One metric's forecast and observed value at a station over one past UTC day.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct PastDay {
+    pub metric: String,
+    #[serde(with = "time::serde::rfc3339")]
+    pub window_start: OffsetDateTime,
+    pub baseline: f64,
+    pub observed: f64,
+}
+
+/// Pure data types for NOAA's National Digital Forecast Database hourly grid.
+pub mod ndfd {
+    use time::OffsetDateTime;
+
+    /// NOAA leaves out every place past the hundredth.
+    pub const MAX_POINTS: usize = 100;
+    /// No forecast for this place and hour, as outside the country.
+    const MISSING: u8 = u8::MAX;
+    /// Added to a temperature so that one below zero fits a byte.
+    pub const TEMP_OFFSET: f64 = 60.0;
+
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum Kind {
+        /// Degrees Fahrenheit.
+        Temp,
+        /// Sustained, in knots.
+        Wind,
+    }
+
+    /// The forecast at each of a list of places, at each of `times`. Hundreds of places by dozens of
+    /// hours, so each whole-number value is a byte.
+    #[derive(Debug, Clone, Default)]
+    pub struct Hours {
+        pub times: Vec<OffsetDateTime>,
+        /// Every place's values, the first place's first.
+        temp: Vec<u8>,
+        wind: Vec<u8>,
+    }
+
+    impl Hours {
+        /// `temp` and `wind`: each place's value at each of `times`.
+        pub fn new(
+            times: Vec<OffsetDateTime>,
+            temp: &[Vec<Option<f64>>],
+            wind: &[Vec<Option<f64>>],
+        ) -> Self {
+            let bytes = |values: &[Vec<Option<f64>>], offset: f64| {
+                values
+                    .iter()
+                    .flatten()
+                    .map(|value| value.map_or(MISSING, |value| byte(value + offset)))
+                    .collect()
+            };
+            Self {
+                times,
+                temp: bytes(temp, TEMP_OFFSET),
+                wind: bytes(wind, 0.0),
+            }
+        }
+
+        pub fn value(&self, kind: Kind, place: usize, time: usize) -> Option<f64> {
+            let byte = self.byte(kind, place, time);
+            let offset = match kind {
+                Kind::Temp => TEMP_OFFSET,
+                Kind::Wind => 0.0,
+            };
+            (byte != MISSING).then(|| f64::from(byte) - offset)
+        }
+
+        /// The value as `hourly_forecast.js` reads it: 255 where there is none, and a temperature
+        /// with [`TEMP_OFFSET`] added.
+        pub fn byte(&self, kind: Kind, place: usize, time: usize) -> u8 {
+            let values = match kind {
+                Kind::Temp => &self.temp,
+                Kind::Wind => &self.wind,
+            };
+            values
+                .get(place * self.times.len() + time)
+                .copied()
+                .unwrap_or(MISSING)
+        }
+    }
+
+    fn byte(value: f64) -> u8 {
+        value.round().clamp(0.0, f64::from(MISSING - 1)) as u8
+    }
+}

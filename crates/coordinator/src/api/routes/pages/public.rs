@@ -206,6 +206,7 @@ pub(super) fn page(
             .as_ref()
             .and_then(|manifest| manifest.conus_url())
             .unwrap_or_else(|| crate::api::satellite::SATELLITE_PATH.to_owned());
+        let request_id = crate::api::request_context::current().map(|ctx| ctx.rid);
         let config = PageConfig {
             title,
             api_base: &state.remote_url,
@@ -227,6 +228,8 @@ pub(super) fn page(
             google_drive_client_id: state.google_drive_client_id.as_deref(),
             google_drive_oauth_url: state.google_drive_oauth_url.as_deref(),
             google_drive_api_url: state.google_drive_api_url.as_deref(),
+            request_id: request_id.as_deref(),
+            telemetry_enabled: crate::api::telemetry::enabled(),
         };
         base(&config, content).into_string()
     };
@@ -289,7 +292,7 @@ async fn competition_views(state: &AppState, now: OffsetDateTime) -> Vec<Competi
         Ok(competitions) => competitions
             .iter()
             .map(|competition| {
-                let mut view = CompetitionView::new(competition, now);
+                let mut view = super::views::competition_view(competition, now);
                 view.network_fee = network_fee.filter(|_| view.can_enter);
                 view
             })
@@ -334,7 +337,7 @@ async fn complete(state: &AppState, views: &mut [CompetitionView], shown: &[Stri
             Ok(competition) => {
                 let id = competition.id.to_string();
                 if let Some(view) = views.iter_mut().find(|view| view.id == id) {
-                    view.add_contract(&competition);
+                    super::views::add_competition_contract(view, &competition);
                 }
             }
             Err(error) => error!("failed to load a shown competition: {error}"),
@@ -364,12 +367,12 @@ async fn competition_view(
     competition: &Competition,
     now: OffsetDateTime,
 ) -> CompetitionView {
-    let mut view = CompetitionView::new(competition, now);
+    let mut view = super::views::competition_view(competition, now);
     view.refunds = refund_status(state, &[competition.id])
         .await
         .remove(&competition.id)
         .unwrap_or_default();
-    view.add_funding(competition, &state.explorer_url);
+    super::views::add_competition_funding(&mut view, competition, &state.explorer_url);
     view
 }
 
@@ -853,7 +856,7 @@ async fn watch_lineup(
     let competitions: Vec<CompetitionView> = match competitions {
         Ok(competitions) => competitions
             .iter()
-            .map(|competition| CompetitionView::new(competition, now))
+            .map(|competition| super::views::competition_view(competition, now))
             .collect(),
         Err(error) => {
             warn!("the watch party could not list the competitions: {error}");
@@ -1037,7 +1040,7 @@ pub async fn help_fragment(
             .await
             .inspect_err(|error| warn!("help payout terms for {id}: {error}"))
             .ok();
-        let view = CompetitionView::new(&competition, now());
+        let view = super::views::competition_view(&competition, now());
         help_page_with_terms(open_advanced, Some((&view, terms.as_ref())))
     } else {
         help_page(open_advanced)
@@ -1244,7 +1247,7 @@ pub async fn entry_forecasts_fragment(
             return failed("entryForecasts", &url, "forecasts");
         }
     };
-    let view = CompetitionView::new(&competition, now());
+    let view = super::views::competition_view(&competition, now());
     let content = if view.can_enter {
         if competition.event_submission.scoring_rules().is_streak() {
             maud::html! {
@@ -1294,7 +1297,7 @@ pub async fn hourly_forecast_fragment(
         return StatusCode::NOT_FOUND.into_response();
     }
     let now = now();
-    let view = CompetitionView::new(&competition, now);
+    let view = super::views::competition_view(&competition, now);
     if view.start <= now {
         return fragment(entries_closed(&view), Caching::Public);
     }
@@ -1559,7 +1562,7 @@ pub async fn queue_pools_fragment(
             return StatusCode::SERVICE_UNAVAILABLE.into_response();
         }
     };
-    let view = CompetitionView::new(&competition, now());
+    let view = super::views::competition_view(&competition, now());
     let Some(queue) = view.queue.queued() else {
         return StatusCode::NOT_FOUND.into_response();
     };
@@ -1954,7 +1957,7 @@ pub async fn own_entry_detail_fragment(
     let now = now();
     let id = entry_id.to_string();
     let owner = auth.is_some_and(|auth| auth.pubkey.to_hex() == entry.pubkey);
-    if !owner || Phase::of(&competition, now) != Phase::Upcoming {
+    if !owner || crate::domain::leaderboard::phase_of(&competition, now) != Phase::Upcoming {
         return fragment(withheld_picks_detail(&id, now), Caching::Private);
     }
     let (picks, stations) = tokio::join!(
@@ -2011,7 +2014,7 @@ pub async fn entry_progress(
     let stations = stations_by_id(stations.value().map(Vec::as_slice).unwrap_or_default());
     let opens_at = competition.event_submission.start_observation_date;
     let prizes = in_the_money(
-        &CompetitionView::new(&competition, now()),
+        &super::views::competition_view(&competition, now()),
         board.phase,
         board.rows.iter().any(|row| row.standing.score > 0),
     );
@@ -2143,7 +2146,7 @@ pub async fn contest_board(
         }
     };
     let stations = stations_by_id(stations.value().map(Vec::as_slice).unwrap_or_default());
-    let view = CompetitionView::new(&competition, now());
+    let view = super::views::competition_view(&competition, now());
     let board = leaderboard_view(&board, &competition.event_submission.locations, &stations);
     let scored = ran(board.phase) && view.has_ranked_prizes();
     let prizes: Vec<u64> = if scored {
@@ -2375,7 +2378,7 @@ mod account_page_tests {
     /// answered 401, and htmx swapped nothing.
     #[test]
     fn every_account_page_is_signed_by_the_htmx_extension() {
-        let script = include_str!("../../../templates/shared/htmx_auth.js");
+        let script = include_str!("../../../../../coordinator-templates/src/shared/htmx_auth.js");
         let required = script
             .split("const AUTH_OPTIONAL")
             .next()
@@ -2395,9 +2398,46 @@ mod tests {
     use super::*;
     use crate::{
         domain::leaderboard::{LeaderboardRow, Player, Rule, Standing},
-        infra::{oracle::WeatherChoices, oracle_weather::Station},
-        templates::pages::competitions::tests::view,
+        infra::{
+            oracle::{ScoringRules, WeatherChoices},
+            oracle_weather::Station,
+        },
     };
+    use time::macros::datetime;
+
+    fn view(id: &str, phase: Phase, start_offset_minutes: i64) -> CompetitionView {
+        let start = datetime!(2026-09-24 12:00 UTC) + time::Duration::minutes(start_offset_minutes);
+        CompetitionView {
+            id: id.to_owned(),
+            phase,
+            start,
+            end: start + time::Duration::minutes(10),
+            signing: start + time::Duration::minutes(15),
+            expiry: None,
+            entry_fee: 5000,
+            ticket_price: 5250,
+            network_fee: None,
+            service_fee_percent: "5%".into(),
+            total_pool: 15000,
+            total_entries: 1,
+            total_allowed_entries: 3,
+            paid_places: 1,
+            can_enter: phase == Phase::Upcoming,
+            number_of_values_per_entry: 9,
+            max_entries_per_player: 1,
+            name: None,
+            locations: vec!["KPWM".into()],
+            scoring_rules: ScoringRules::Fixed,
+            metrics: Metric::ALL.to_vec(),
+            window_shape: None,
+            refunds: RefundProgress::default(),
+            pot_refunded: false,
+            refund_shares: None,
+            queue: Queue::Single,
+            unlisted: false,
+            funding: None,
+        }
+    }
 
     #[test]
     fn the_watch_party_tunes_to_the_cities_of_competitions_still_running() {

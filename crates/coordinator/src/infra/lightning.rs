@@ -234,18 +234,7 @@ struct PaymentsPage {
 /// Payments read per page of LND's payment history.
 const PAYMENTS_PAGE: usize = 500;
 
-#[derive(Debug, Default, Deserialize)]
-pub struct NodeInfo {
-    pub alias: Option<String>,
-    pub identity_pubkey: Option<String>,
-    pub version: Option<String>,
-    pub synced_to_chain: Option<bool>,
-    pub synced_to_graph: Option<bool>,
-    pub block_height: Option<u32>,
-    pub num_active_channels: Option<u32>,
-    pub num_inactive_channels: Option<u32>,
-    pub num_pending_channels: Option<u32>,
-}
+pub use coordinator_core::admin_reports::wallet::NodeInfo;
 
 #[derive(Debug, Default, Deserialize)]
 pub struct ChannelBalance {
@@ -253,6 +242,18 @@ pub struct ChannelBalance {
     pub remote_balance: Option<ChannelAmount>,
     pub unsettled_local_balance: Option<ChannelAmount>,
     pub pending_open_local_balance: Option<ChannelAmount>,
+}
+
+impl ChannelBalance {
+    pub fn to_balances(&self) -> coordinator_core::admin_reports::wallet::ChannelBalances {
+        let parse = |amount: Option<&ChannelAmount>| amount.and_then(|v| v.sat.parse::<u64>().ok());
+        coordinator_core::admin_reports::wallet::ChannelBalances {
+            local_sat: parse(self.local_balance.as_ref()),
+            remote_sat: parse(self.remote_balance.as_ref()),
+            unsettled_local_sat: parse(self.unsettled_local_balance.as_ref()),
+            pending_open_local_sat: parse(self.pending_open_local_balance.as_ref()),
+        }
+    }
 }
 
 /// LND REST represents uint64 amounts as decimal strings.

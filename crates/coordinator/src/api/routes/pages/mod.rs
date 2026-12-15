@@ -37,6 +37,7 @@ mod public;
 mod recover;
 #[cfg(test)]
 mod satchel_tests;
+pub mod views;
 
 pub use admin::*;
 pub use public::*;

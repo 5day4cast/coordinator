@@ -14,17 +14,15 @@
 mod limits;
 mod store;
 
+pub use coordinator_core::feedback::{
+    excerpt, FeedbackRow, FeedbackStatus, UnknownFeedbackStatus, MAX_CONTACT_CHARS,
+    MAX_MESSAGE_CHARS, MAX_META_CHARS,
+};
 pub use limits::{FeedbackLimits, LimitRule, Limited};
-pub use store::{FeedbackRow, FeedbackStatus, FeedbackStore, NewFeedback};
+pub use store::{FeedbackStore, NewFeedback};
 
 use crate::domain::SignupPow;
 
-/// Characters a message may have.
-pub const MAX_MESSAGE_CHARS: usize = 2000;
-/// Characters kept of the optional contact.
-pub const MAX_CONTACT_CHARS: usize = 200;
-/// Characters kept of the user agent and the page path.
-pub const MAX_META_CHARS: usize = 200;
 /// Leading zero bits the feedback proof of work needs at idle traffic: about a second in a
 /// browser. Tests solve an easier one.
 pub const FEEDBACK_POW_BITS: u8 = if cfg!(test) { 8 } else { 18 };
@@ -100,17 +98,6 @@ pub fn page_path(url: &str) -> Option<String> {
         return None;
     }
     clean_text(path, MAX_META_CHARS, false).filter(|path| !path.contains(' '))
-}
-
-/// The first `max` characters of a message on one line, with an ellipsis when cut.
-pub fn excerpt(message: &str, max: usize) -> String {
-    let flat: String = message.split_whitespace().collect::<Vec<_>>().join(" ");
-    if flat.chars().count() <= max {
-        return flat;
-    }
-    let mut cut: String = flat.chars().take(max.saturating_sub(1)).collect();
-    cut.push('…');
-    cut
 }
 
 #[cfg(test)]

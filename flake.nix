@@ -103,7 +103,7 @@
             || (builtins.match ".*\\.svg$" path != null)
             # Vendored browser assets (fonts, avatars, WeatherStar, htmx, Bulma) bundled by coordinator-ui-assets.
             || (builtins.match ".*/vendor(/.*)?$" path != null)
-            # Map land silhouette included by coordinator's weather map template.
+            # Map land silhouette included by coordinator-templates's weather map template.
             || (builtins.match ".*\\.path$" path != null)
             # Keymeld enclave measurements compiled into the browser WASM.
             || (builtins.match ".*/keymeld-trusted-pcrs\\.json$" path != null)

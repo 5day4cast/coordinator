@@ -10,17 +10,7 @@ use uuid::Uuid;
 use super::{Competition, CompetitionStore, Coordinator};
 use crate::domain::Error;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct OperatorPayoutProgress {
-    pub paid: usize,
-    pub expected: usize,
-}
-
-impl OperatorPayoutProgress {
-    pub fn all_paid(self) -> bool {
-        self.expected > 0 && self.paid == self.expected
-    }
-}
+pub use coordinator_core::competition::OperatorPayoutProgress;
 
 #[derive(Deserialize)]
 struct Terms {

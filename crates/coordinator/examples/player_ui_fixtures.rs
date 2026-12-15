@@ -439,6 +439,8 @@ fn main() -> Result<(), Box<dyn Error>> {
         google_drive_client_id: None,
         google_drive_oauth_url: None,
         google_drive_api_url: None,
+        request_id: None,
+        telemetry_enabled: false,
     };
     for (name, content) in pages {
         let page = without_scripts(&base(&config, content).into_string());

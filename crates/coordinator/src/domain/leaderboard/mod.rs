@@ -29,7 +29,8 @@ use tokio::sync::Semaphore;
 use tokio_util::{sync::CancellationToken, task::TaskTracker};
 use uuid::Uuid;
 
-pub use phase::Phase;
+pub use coordinator_core::leaderboard::PickProgress;
+pub use phase::{phase_of, Phase};
 pub use progress::{side, Metric, PickState, Rule, Standing};
 
 use crate::{
@@ -227,44 +228,6 @@ pub struct Player {
     pub avatar: Option<String>,
 }
 
-#[derive(Debug, Clone)]
-pub struct PickProgress {
-    pub station_id: String,
-    pub metric: Metric,
-    pub pick: ValueOptions,
-    /// True when this pick is the entry's 2× Captain under Showdown rules.
-    pub captain: bool,
-    /// Scoring rules used to interpret `points` (Showdown uses integer tenths).
-    pub rules: ScoringRules,
-    /// What the pick is scored against; `None` until the oracle gives a lines event's band.
-    pub rule: Option<Rule>,
-    /// What the oracle compares with; fixed once the window opens.
-    pub forecast: Option<f64>,
-    /// Observed over the window so far: the running high, low or peak wind.
-    pub observed: Option<f64>,
-    pub state: PickState,
-    /// Points if the window ended now; the oracle's once the result is final.
-    pub points: u64,
-    pub hit: bool,
-    /// Hours of the window the observations cover so far, and the window's length.
-    pub hours_covered: f64,
-    pub hours_total: f64,
-}
-
-impl PickProgress {
-    /// The most the pick can finish with. Settled picks count what they scored; the rest what a
-    /// right pick can score at its ceiling. Under Showdown a `LockedIn` pick can still gain
-    /// margin bonus up to the +5.0 cap, so its ceiling stays `best_points_for`.
-    pub fn max_points(&self) -> u64 {
-        match self.state {
-            PickState::Final => self.points,
-            PickState::LockedIn if self.rules != ScoringRules::Showdown => self.points,
-            PickState::Out => 0,
-            _ => progress::best_points_for(self.rules, &self.pick, self.rule, self.captain),
-        }
-    }
-}
-
 /// Builds leaderboards, and serves the oracle's weather to pages without making them wait.
 pub struct Leaderboards {
     coordinator: Arc<Coordinator>,
@@ -430,7 +393,7 @@ impl Leaderboards {
         for competition in &competitions {
             by_id.insert(competition.id, competition);
             // Upcoming ones too: the entry form shows their forecasts.
-            let phase = Phase::of(competition, now);
+            let phase = phase_of(competition, now);
             let current = match phase {
                 Phase::Upcoming | Phase::Live => true,
                 // Scored too, so the attested result reaches the cache without a page asking.
@@ -736,7 +699,7 @@ pub fn build(
     let weather_value = weather.value();
     let scored = weather_value.is_some_and(|weather| weather.event.is_final());
     // The phase says what the rows show: Scored only with the oracle's attested scores.
-    let phase = match Phase::of(competition, now) {
+    let phase = match phase_of(competition, now) {
         Phase::AwaitingResult if scored => Phase::Scored,
         // The coordinator has the attestation, but the cached weather predates it.
         Phase::Scored if !scored => Phase::AwaitingResult,

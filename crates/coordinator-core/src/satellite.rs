@@ -4,6 +4,7 @@
 use std::ops::Range;
 
 pub const NOAA_BASE_URL: &str = "https://cdn.star.nesdis.noaa.gov";
+pub const SATELLITE_PATH: &str = "/satellite.mp4";
 
 /// Band 7, shortwave infrared, which shows clouds by day and night. About four hours of frames;
 /// NOAA renews the file about hourly.

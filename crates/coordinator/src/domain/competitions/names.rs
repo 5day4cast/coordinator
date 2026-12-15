@@ -3,7 +3,7 @@
 use uuid::Uuid;
 
 /// The most characters an operator's name for a competition may have, so it fits on a card.
-pub const COMPETITION_NAME_LENGTH: usize = 40;
+pub use coordinator_core::competition::COMPETITION_NAME_LENGTH;
 
 /// Each region's states (USPS codes, as the oracle gives them) and the names it can take.
 const REGIONS: &[(&[&str], &[&str])] = &[

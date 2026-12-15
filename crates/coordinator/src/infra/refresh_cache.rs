@@ -60,6 +60,20 @@ impl<V> Cached<V> {
     pub fn value(&self) -> Option<&V> {
         self.latest.as_deref().map(|fetched| &fetched.value)
     }
+
+    pub fn snapshot(&self) -> coordinator_core::cache::CacheSnapshot<'_, V> {
+        coordinator_core::cache::CacheSnapshot {
+            latest: self
+                .latest
+                .as_deref()
+                .map(|fetched| coordinator_core::cache::CachedEntryRef {
+                    value: &fetched.value,
+                    fetched_at: fetched.fetched_at,
+                    age_secs: fetched.age().as_secs(),
+                }),
+            refreshing: self.refreshing,
+        }
+    }
 }
 
 impl<V> Clone for Cached<V> {

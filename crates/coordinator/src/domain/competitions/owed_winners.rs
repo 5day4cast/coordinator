@@ -12,81 +12,11 @@
 //! the winners still owed. See `docs/ops/owed-winners.md`.
 
 use super::*;
-use serde::Deserialize;
 use sqlx::Row;
 use std::collections::HashSet;
 use time::format_description::well_known::Rfc3339;
 
-/// The longest note an operator may keep with a settled winner.
-pub const MAX_SETTLED_NOTE_CHARS: usize = 500;
-
-/// A winner the coordinator owes, or owed.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct OwedWinner {
-    pub entry_id: Uuid,
-    pub competition_id: Uuid,
-    /// The winner's share of the pot, in sats, before any sweep's fee.
-    pub amount_sats: u64,
-    /// When the coordinator found the winner's Lightning payout window closed with them unpaid.
-    pub owed_since: String,
-    /// The first block at which the coordinator's reclaim path on the winner's output opens.
-    pub sweepable_at_height: Option<u32>,
-    /// When an operator approved sweeping the winner's output to the coordinator's key.
-    pub sweep_approved_at: Option<String>,
-    /// When the coordinator broadcast that sweep.
-    pub swept_at: Option<String>,
-    /// When the winner's output was found spent by the winner's own claim, and in which
-    /// transaction.
-    pub claimed_on_chain_at: Option<String>,
-    pub claim_txid: Option<String>,
-    /// When an operator recorded paying the winner, and how.
-    pub settled_at: Option<String>,
-    pub settled_note: Option<String>,
-}
-
-impl OwedWinner {
-    /// Whether the coordinator still owes the winner: no operator recorded paying them, and they
-    /// did not claim their output on chain.
-    pub fn is_owed(&self) -> bool {
-        self.settled_at.is_none() && self.claimed_on_chain_at.is_none()
-    }
-
-    /// Where the winner's output stands, for the operator.
-    pub fn output_status(&self) -> String {
-        if let Some(at) = &self.claimed_on_chain_at {
-            return format!(
-                "Claimed on chain by the winner at {at}{}",
-                self.claim_txid
-                    .as_deref()
-                    .map(|txid| format!(" in {txid}"))
-                    .unwrap_or_default()
-            );
-        }
-        if let Some(at) = &self.swept_at {
-            return format!("Swept to the coordinator at {at}");
-        }
-        let from = self
-            .sweepable_at_height
-            .map(|height| format!(" from block {height}"))
-            .unwrap_or_default();
-        if self.sweep_approved_at.is_some() {
-            format!("Sweep approved; it is broadcast{from}")
-        } else {
-            format!("Held: sweeping it needs an operator's approval (possible{from})")
-        }
-    }
-}
-
-/// What the metrics report about owed winners.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct OwedWinnerCounts {
-    /// Winners still owed.
-    pub owed: i64,
-    /// What they are owed, in sats.
-    pub owed_sats: i64,
-    /// Owed winners whose output is not swept and whose sweep no operator has approved.
-    pub sweeps_held: i64,
-}
+pub use coordinator_core::competition::{OwedWinner, OwedWinnerCounts, MAX_SETTLED_NOTE_CHARS};
 
 fn owed_winner_row(row: &sqlx::sqlite::SqliteRow) -> Result<OwedWinner, sqlx::Error> {
     let uuid = |column: &str| -> Result<Uuid, sqlx::Error> {

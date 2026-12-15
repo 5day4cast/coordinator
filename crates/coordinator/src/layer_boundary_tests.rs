@@ -4,6 +4,7 @@
 use std::path::{Path, PathBuf};
 
 const FORBIDDEN_ROOTS: &[&str] = &["api", "templates"];
+const FORBIDDEN_CRATES: &[&str] = &["coordinator_templates"];
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Token {
@@ -253,13 +254,68 @@ fn skip_raw_string(bytes: &[u8], start: usize, line: &mut usize) -> Option<usize
 }
 
 /// Find every reference to `crate::api`, `crate::templates`, `crate::{ ..., api::..., templates::... }`,
-/// or `super::...::(api|templates)` in `source`. Returns `(line, forbidden_root)` pairs.
+/// `super::...::(api|templates)`, or direct `coordinator_templates::` imports in `source`.
+/// Returns `(line, forbidden_root)` pairs.
 fn find_forbidden_back_imports(source: &str) -> Vec<(usize, String)> {
     let tokens = tokenize_rust(source);
     let mut violations = Vec::new();
     let mut i = 0;
 
     while i < tokens.len() {
+        if let Token::Ident(name, line) = &tokens[i] {
+            if FORBIDDEN_CRATES.contains(&name.as_str()) {
+                let preceded_by_colon = i > 0 && matches!(tokens[i - 1], Token::ColonColon);
+                let is_root_path = if preceded_by_colon {
+                    // Leading `::coordinator_templates::...` is root-anchored when not preceded by
+                    // a path-segment identifier (keywords like `use` or non-ident tokens still anchor at root).
+                    i < 2
+                        || !matches!(
+                            &tokens[i - 2],
+                            Token::Ident(prev, _)
+                                if !matches!(
+                                    prev.as_str(),
+                                    "use"
+                                        | "pub"
+                                        | "in"
+                                        | "return"
+                                        | "as"
+                                        | "let"
+                                        | "match"
+                                        | "if"
+                                        | "else"
+                                        | "where"
+                                        | "impl"
+                                        | "for"
+                                        | "const"
+                                        | "static"
+                                        | "type"
+                                        | "ref"
+                                        | "mut"
+                                        | "move"
+                                )
+                        )
+                } else {
+                    true
+                };
+                let is_direct_import = if preceded_by_colon {
+                    i >= 2 && matches!(&tokens[i - 2], Token::Ident(prev, _) if prev == "use")
+                } else {
+                    i > 0
+                        && matches!(
+                            &tokens[i - 1],
+                            Token::Ident(prev, _) if prev == "use" || prev == "crate"
+                        )
+                };
+                if is_root_path
+                    && (matches!(tokens.get(i + 1), Some(Token::ColonColon)) || is_direct_import)
+                {
+                    violations.push((*line, name.clone()));
+                    i += 1;
+                    continue;
+                }
+            }
+        }
+
         let is_root_anchor = match &tokens[i] {
             Token::Ident(name, _) if name == "crate" || name == "super" => {
                 matches!(tokens.get(i + 1), Some(Token::ColonColon))
@@ -400,6 +456,26 @@ fn back_import_scanner_catches_direct_grouped_inline_and_super_imports_only() {
     assert_eq!(
         find_forbidden_back_imports("use super::super::api::extractors::create_auth_event;"),
         vec![(1, "api".to_owned())]
+    );
+    assert_eq!(
+        find_forbidden_back_imports("use coordinator_templates::pages::competitions::Tab;"),
+        vec![(1, "coordinator_templates".to_owned())]
+    );
+    assert_eq!(
+        find_forbidden_back_imports("fn f() { let _ = ::coordinator_templates::foo; }"),
+        vec![(1, "coordinator_templates".to_owned())]
+    );
+    assert_eq!(
+        find_forbidden_back_imports("use ::coordinator_templates::pages::competitions::Tab;"),
+        vec![(1, "coordinator_templates".to_owned())]
+    );
+    assert_eq!(
+        find_forbidden_back_imports("use coordinator_templates as t;"),
+        vec![(1, "coordinator_templates".to_owned())]
+    );
+    assert_eq!(
+        find_forbidden_back_imports("extern crate coordinator_templates;"),
+        vec![(1, "coordinator_templates".to_owned())]
     );
 
     // Comments, strings, raw strings, external crates, and non-root submodules are allowed.

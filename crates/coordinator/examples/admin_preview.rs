@@ -55,7 +55,8 @@ fn main() -> anyhow::Result<()> {
         }))),
         refreshing: false,
     };
-    let content = maud::html! { div class="notification" { "Read-only layout preview · saved oracle data · creation is not connected" } (discovery(&filters, &window, &data, "signet", 1)) };
+    let snapshot = data.snapshot();
+    let content = maud::html! { div class="notification" { "Read-only layout preview · saved oracle data · creation is not connected" } (discovery(&filters, &window, &snapshot, "signet", 1)) };
     let page = admin_base(
         &AdminPageConfig {
             title: "Weather discovery preview",
@@ -107,8 +108,15 @@ fn main() -> anyhow::Result<()> {
         value: bitcoin::Amount::from_sat(15000),
         script_pubkey: script,
     });
+    let diagram = coordinator::api::routes::views::tx_diagram_view(
+        &tx,
+        "signet",
+        "Preview only: this transaction has not been broadcast",
+        Some(&psbt.to_string()),
+        None,
+    );
     let content = maud::html! { main.admin-workspace { p.eyebrow { "Layout fixture · synthetic transaction" } h1 { "Inspect the money" }
-        (coordinator::templates::admin::transactions::transaction_diagram(&tx, "signet", "", "Funding", "Preview only: this transaction has not been broadcast", Some(&psbt.to_string()), None))
+        (coordinator::templates::admin::transactions::transaction_diagram(&diagram, "", "Funding"))
     } };
     let page = admin_base(
         &AdminPageConfig {
@@ -239,7 +247,9 @@ fn funds_preview(out: &std::path::Path, tx: &bitcoin::Transaction) -> anyhow::Re
             funding_vout: 0,
         }),
     };
-    let content = maud::html! {main.admin-workspace {p.eyebrow {"Synthetic support fixture · no real customer payments"} h1 {"Follow the money"} (coordinator::templates::admin::funds::funds_graph(&c,&data,"signet",""))}};
+    let c_view = coordinator::api::routes::views::funds_competition_view(&c, "signet");
+    let data_view = coordinator::api::routes::views::funds_page_view(&c, &data, "signet");
+    let content = maud::html! {main.admin-workspace {p.eyebrow {"Synthetic support fixture · no real customer payments"} h1 {"Follow the money"} (coordinator::templates::admin::funds::funds_graph(&c_view,&data_view,""))}};
     let page = admin_base(
         &AdminPageConfig {
             title: "Funds support preview",
@@ -276,7 +286,9 @@ fn funds_preview(out: &std::path::Path, tx: &bitcoin::Transaction) -> anyhow::Re
     }
     refund.tickets[1].ticket.write_off =
         Some("Player registration never arrived; customer support review".into());
-    let content = maud::html! {main.admin-workspace {p.eyebrow {"Synthetic refund fixture · no real customer payments"} h1 {"Refunds and recovery"} (coordinator::templates::admin::funds::funds_graph(&c,&refund,"signet",""))}};
+    let c_view = coordinator::api::routes::views::funds_competition_view(&c, "signet");
+    let refund_view = coordinator::api::routes::views::funds_page_view(&c, &refund, "signet");
+    let content = maud::html! {main.admin-workspace {p.eyebrow {"Synthetic refund fixture · no real customer payments"} h1 {"Refunds and recovery"} (coordinator::templates::admin::funds::funds_graph(&c_view,&refund_view,""))}};
     std::fs::write(
         out.join("customer-refunds.html"),
         admin_base(
@@ -317,7 +329,8 @@ fn funds_preview(out: &std::path::Path, tx: &bitcoin::Transaction) -> anyhow::Re
             _ => None,
         };
     }
-    let content = maud::html! {main.admin-workspace {p.eyebrow {"Synthetic refund fixture · no real customer payments"} h1 {"Refunds before the worker starts"} (coordinator::templates::admin::funds::funds_graph(&c,&waiting,"signet",""))}};
+    let waiting_view = coordinator::api::routes::views::funds_page_view(&c, &waiting, "signet");
+    let content = maud::html! {main.admin-workspace {p.eyebrow {"Synthetic refund fixture · no real customer payments"} h1 {"Refunds before the worker starts"} (coordinator::templates::admin::funds::funds_graph(&c_view,&waiting_view,""))}};
     std::fs::write(
         out.join("refund-waiting.html"),
         admin_base(
@@ -400,11 +413,12 @@ fn large_pools_preview(
             "/competition-pools.html",
         )
     };
+    let parent_view = coordinator::api::routes::views::funds_competition_view(&parent, "signet");
     std::fs::write(
         out.join("competition-pools.html"),
         render(maud::html! {
             main.admin-workspace {p.eyebrow {"Synthetic preview · 75 entries across three pools"} h1 {"KSEA · KPDX competition"}
-                (pool_navigation(&parent,parent.id)) p.note {"Select a pool to follow its own contract and entries."}
+                (pool_navigation(&parent_view,parent.id)) p.note {"Select a pool to follow its own contract and entries."}
             }
         }),
     )?;
@@ -480,8 +494,10 @@ fn large_pools_preview(
             tickets,
             commitment: None,
         };
-        let heading = maud::html! {p.eyebrow {"Synthetic preview · no real payments"} h1 {"KSEA · KPDX competition"} (pool_navigation(&parent,c.id))};
-        let content = maud::html! {main.admin-workspace {(heading.clone()) (pool_funds(&c,&page,"signet",""))}};
+        let c_view = coordinator::api::routes::views::funds_competition_view(&c, "signet");
+        let page_view = coordinator::api::routes::views::funds_page_view(&c, &page, "signet");
+        let heading = maud::html! {p.eyebrow {"Synthetic preview · no real payments"} h1 {"KSEA · KPDX competition"} (pool_navigation(&parent_view,c.id))};
+        let content = maud::html! {main.admin-workspace {(heading.clone()) (pool_funds(&c_view,&page_view,""))}};
         std::fs::write(
             out.join(format!("pool-{}.html", index + 1)),
             render(content),
@@ -489,7 +505,7 @@ fn large_pools_preview(
         std::fs::write(
             out.join(format!("pool-{}-flow.html", index + 1)),
             render(
-                maud::html! {main.admin-workspace {(heading.clone()) (funds_graph(&c,&page,"signet",""))}},
+                maud::html! {main.admin-workspace {(heading.clone()) (funds_graph(&c_view,&page_view,""))}},
             ),
         )?;
         for (row, ticket) in page.tickets.iter().take(25).enumerate() {
@@ -498,10 +514,12 @@ fn large_pools_preview(
                 tickets: vec![ticket.clone()],
                 commitment: None,
             };
+            let entry_page_view =
+                coordinator::api::routes::views::funds_page_view(&c, &entry_page, "signet");
             std::fs::write(
                 out.join(format!("pool-{}-entry-{}.html", index + 1, row + 1)),
                 render(
-                    maud::html! {main.admin-workspace {(heading.clone()) (funds_graph(&c,&entry_page,"signet",""))}},
+                    maud::html! {main.admin-workspace {(heading.clone()) (funds_graph(&c_view,&entry_page_view,""))}},
                 ),
             )?;
         }
@@ -511,10 +529,9 @@ fn large_pools_preview(
 
 fn wallet_preview(out: &std::path::Path) -> anyhow::Result<()> {
     use coordinator::{
-        domain::admin_wallet::WalletOverview,
+        domain::admin_wallet::{OnchainBalance, WalletOverview},
         infra::{
             ark_swap::SwapWallet,
-            bitcoin::WalletBalance,
             lightning::{ChannelBalance, NodeInfo},
         },
         templates::admin::wallet::wallet_page,
@@ -525,13 +542,16 @@ fn wallet_preview(out: &std::path::Path) -> anyhow::Result<()> {
         node: Some(serde_json::from_value::<NodeInfo>(
             serde_json::json!({"alias":"Example coordinator node", "identity_pubkey":"02abcdef0123456789abcdef0123456789abcdef0123456789abcdef012345678901", "synced_to_chain":true, "synced_to_graph":true, "num_active_channels":3, "num_inactive_channels":1,"num_pending_channels":0,"block_height":283000}),
         )?),
-        channels: Some(serde_json::from_value::<ChannelBalance>(
-            serde_json::json!({"local_balance":{"sat":"1250000"},"remote_balance":{"sat":"2800000"},"unsettled_local_balance":{"sat":"15000"}}),
-        )?),
-        onchain: Some(WalletBalance {
-            confirmed: bitcoin::Amount::from_sat(500000),
-            unconfirmed: bitcoin::Amount::from_sat(20000),
-            locked: bitcoin::Amount::from_sat(150000),
+        channels: Some(
+            serde_json::from_value::<ChannelBalance>(
+                serde_json::json!({"local_balance":{"sat":"1250000"},"remote_balance":{"sat":"2800000"},"unsettled_local_balance":{"sat":"15000"}}),
+            )?
+            .to_balances(),
+        ),
+        onchain: Some(OnchainBalance {
+            confirmed_sat: 500000,
+            unconfirmed_sat: 20000,
+            locked_sat: 150000,
         }),
         ark_configured: true,
         ark: Some(SwapWallet {
@@ -1213,6 +1233,7 @@ fn visitors_ux_preview(out: &std::path::Path) -> anyhow::Result<()> {
         truncated: false,
         took: std::time::Duration::from_millis(85),
     };
+    let logs_view = logs.view();
     let page = admin_base(
         &AdminPageConfig {
             title: "Visitors & UX preview",
@@ -1224,7 +1245,7 @@ fn visitors_ux_preview(out: &std::path::Path) -> anyhow::Result<()> {
         },
         maud::html! {
             p.notice { "Synthetic layout preview · no real browser sessions" }
-            (visitors_page_with_ux(&logs, &VisitorQuery::default(), Some(&report)))
+            (visitors_page_with_ux(&logs_view, &VisitorQuery::default(), Some(&report)))
             div.admin-workspace { (friction_sessions_fragment(Ok(&friction), Window::Day)) }
         },
     )

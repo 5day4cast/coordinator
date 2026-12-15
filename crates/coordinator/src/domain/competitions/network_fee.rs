@@ -22,11 +22,7 @@ pub const FEE_ESTIMATE_UNAVAILABLE: &str =
     "The Bitcoin network fee estimate is unavailable right now, so no ticket was issued; try again in a moment";
 
 /// The message a player sees while entries are paused.
-pub const ENTRIES_PAUSED: &str = "Entries are paused while Bitcoin network fees are high";
-
-/// The message a player sees while the Arkade server is failing batch steps (`arkade_health.rs`).
-pub const ARKADE_UNAVAILABLE: &str =
-    "Entries are paused while the Arkade network recovers; try again in a little while";
+pub use coordinator_core::competition::{ARKADE_UNAVAILABLE, ENTRIES_PAUSED};
 
 /// `ceil(((base + per_player × n + anchor_vbytes) × rate × multiplier / 100 + anchor_sats) / n)`
 /// sats, `n` the priced pool size, the rate floored at `min_sat_per_vb`, and the anchor that of

@@ -3,27 +3,11 @@
 
 use dlctix::secp::Point;
 use log::debug;
-use uuid::Uuid;
 
 use super::{winner_payout_sats, Coordinator, SearchBy};
 use crate::domain::Error;
 
-/// A winning entry's payout.
-#[derive(Debug, Clone)]
-pub struct EligiblePayout {
-    pub competition_id: Uuid,
-    pub entry_id: Uuid,
-    /// The payout job's status, or else where the payout stands: "On-chain
-    /// settlement", "Queued automatically" or "Awaiting invoice".
-    pub status: String,
-    pub amount_sats: u64,
-    /// The Lightning Address the entry authorized for automatic payout.
-    pub automatic_lightning_address: Option<String>,
-    /// The winner may still collect with an invoice instead.
-    pub allow_invoice_fallback: bool,
-    /// The entry's payout is held in the Keymeld escrow.
-    pub escrow_enabled: bool,
-}
+pub use coordinator_core::competition::EligiblePayout;
 
 impl Coordinator {
     /// The payouts owed to the player with `pubkey` (hex), in entry order.

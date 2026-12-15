@@ -6,8 +6,8 @@ const { createServer } = require('node:http');
 const path = require('node:path');
 const test = require('node:test');
 const { chromium } = require(process.env.PLAYWRIGHT_CORE || 'playwright');
-const source = readFileSync(path.join(__dirname, '../../crates/coordinator/src/templates/shared/satchel.js'), 'utf8');
-const authSource = readFileSync(path.join(__dirname, '../../crates/coordinator/src/templates/components/modals/modals.js'), 'utf8');
+const source = readFileSync(path.join(__dirname, '../../crates/coordinator-templates/src/shared/satchel.js'), 'utf8');
+const authSource = readFileSync(path.join(__dirname, '../../crates/coordinator-templates/src/components/modals/modals.js'), 'utf8');
 const listen = async (server) => { await new Promise(resolve => server.listen(0, '127.0.0.1', resolve)); return `http://127.0.0.1:${server.address().port}`; };
 
 test('Open Satchel and Pay with Satchel navigate the tab after asynchronous signing', async () => {

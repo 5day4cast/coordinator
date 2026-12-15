@@ -120,30 +120,7 @@ impl EventReadings {
     }
 }
 
-/// A weather station the oracle reads, from `GET /stations`.
-#[derive(Debug, Clone, Deserialize)]
-pub struct Station {
-    pub station_id: String,
-    pub station_name: String,
-    #[serde(default)]
-    pub state: String,
-    #[serde(default)]
-    pub iata_id: String,
-    #[serde(default)]
-    pub elevation_m: Option<f64>,
-    pub latitude: f64,
-    pub longitude: f64,
-}
-
-/// One metric's forecast and observed value at a station over one past UTC day.
-#[derive(Debug, Clone, PartialEq, Deserialize)]
-pub struct PastDay {
-    pub metric: String,
-    #[serde(with = "time::serde::rfc3339")]
-    pub window_start: OffsetDateTime,
-    pub baseline: f64,
-    pub observed: f64,
-}
+pub use coordinator_core::oracle::{PastDay, Station};
 
 /// The observations at one station over a window so far.
 #[derive(Debug, Clone)]

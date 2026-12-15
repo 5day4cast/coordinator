@@ -5,7 +5,7 @@ const path = require("node:path");
 const test = require("node:test");
 const { chromium } = require(process.env.PLAYWRIGHT_CORE || "playwright");
 const root = path.join(__dirname, "../..");
-const templates = path.join(root, "crates/coordinator/src/templates");
+const templates = path.join(root, "crates/coordinator-templates/src");
 
 const competitions = [
   { id: "soon", start: 10, fee: 1050, prize: 9000 },

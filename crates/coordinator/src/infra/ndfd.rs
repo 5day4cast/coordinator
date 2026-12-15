@@ -10,83 +10,13 @@ use anyhow::Context;
 use futures::future::try_join_all;
 use time::{format_description::well_known::Rfc3339, OffsetDateTime};
 
+pub use coordinator_core::oracle::ndfd::{Hours, Kind, MAX_POINTS, TEMP_OFFSET};
+
 const SOURCE: &str =
     "https://digital.weather.gov/xml/sample_products/browser_interface/ndfdXMLclient.php";
 const USER_AGENT: &str = concat!("coordinator/", env!("CARGO_PKG_VERSION"));
-/// NOAA leaves out every place past the hundredth.
-pub const MAX_POINTS: usize = 100;
 /// A hundred places' week of hours is about 0.8 MB.
 const MAX_BYTES: usize = 4_000_000;
-/// No forecast for this place and hour, as outside the country.
-const MISSING: u8 = u8::MAX;
-/// Added to a temperature so that one below zero fits a byte.
-pub const TEMP_OFFSET: f64 = 60.0;
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Kind {
-    /// Degrees Fahrenheit.
-    Temp,
-    /// Sustained, in knots.
-    Wind,
-}
-
-/// The forecast at each of a list of places, at each of `times`. Hundreds of places by dozens of
-/// hours, so each whole-number value is a byte.
-#[derive(Debug, Clone, Default)]
-pub struct Hours {
-    pub times: Vec<OffsetDateTime>,
-    /// Every place's values, the first place's first.
-    temp: Vec<u8>,
-    wind: Vec<u8>,
-}
-
-impl Hours {
-    /// `temp` and `wind`: each place's value at each of `times`.
-    pub fn new(
-        times: Vec<OffsetDateTime>,
-        temp: &[Vec<Option<f64>>],
-        wind: &[Vec<Option<f64>>],
-    ) -> Self {
-        let bytes = |values: &[Vec<Option<f64>>], offset: f64| {
-            values
-                .iter()
-                .flatten()
-                .map(|value| value.map_or(MISSING, |value| byte(value + offset)))
-                .collect()
-        };
-        Self {
-            times,
-            temp: bytes(temp, TEMP_OFFSET),
-            wind: bytes(wind, 0.0),
-        }
-    }
-
-    pub fn value(&self, kind: Kind, place: usize, time: usize) -> Option<f64> {
-        let byte = self.byte(kind, place, time);
-        let offset = match kind {
-            Kind::Temp => TEMP_OFFSET,
-            Kind::Wind => 0.0,
-        };
-        (byte != MISSING).then(|| f64::from(byte) - offset)
-    }
-
-    /// The value as `hourly_forecast.js` reads it: 255 where there is none, and a temperature
-    /// with [`TEMP_OFFSET`] added.
-    pub fn byte(&self, kind: Kind, place: usize, time: usize) -> u8 {
-        let values = match kind {
-            Kind::Temp => &self.temp,
-            Kind::Wind => &self.wind,
-        };
-        values
-            .get(place * self.times.len() + time)
-            .copied()
-            .unwrap_or(MISSING)
-    }
-}
-
-fn byte(value: f64) -> u8 {
-    value.round().clamp(0.0, f64::from(MISSING - 1)) as u8
-}
 
 /// The forecast at each of `places`, a latitude and longitude each, at the first one's times.
 pub async fn fetch(places: Vec<(f64, f64)>) -> anyhow::Result<Hours> {
