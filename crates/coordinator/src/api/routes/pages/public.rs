@@ -55,7 +55,7 @@ use crate::{
             entry_form::{
                 entries_closed, entry_form, forecast_choices, forecasts_url, history, history_id,
                 history_url, paid_notice, payout_line, ticket_status, unpaid_notice, Forecasts,
-                NetworkFee, PaidNotice, PayoutDestination, TicketProgress,
+                NetworkFee, PaidNotice, PayoutDestination, PickKind, StreakRound, TicketProgress,
             },
             hourly_forecast::{hourly_forecast, hourly_id, hourly_url, Area},
             leaderboard::{
@@ -1136,10 +1136,6 @@ fn pending<V>(cached: &Cached<V>) -> Pending {
 
 /// The entry form's forecasts, from what the cache has after up to `wait`.
 async fn forecasts(state: &AppState, competition: &Competition, wait: Duration) -> Forecasts {
-    // Streak uses frozen round lines instead of season-wide forecasts.
-    if competition.event_submission.scoring_rules().is_streak() {
-        return Forecasts::Pending(Pending::Unavailable);
-    }
     let (weather, stations) = tokio::join!(
         state.leaderboards.weather(competition, wait),
         state.leaderboards.stations(wait),
@@ -1163,6 +1159,20 @@ async fn forecasts(state: &AppState, competition: &Competition, wait: Duration) 
         Some(_) => Forecasts::Pending(Pending::Unavailable),
         None => Forecasts::Pending(pending(&weather)),
     }
+}
+
+/// The Streak round whose forecasts [`forecasts`] gave, from the weather it just read.
+async fn streak_round(state: &AppState, competition: &Competition) -> Option<StreakRound> {
+    let weather = state
+        .leaderboards
+        .weather(competition, Duration::ZERO)
+        .await;
+    let round = weather.value()?.round.as_ref()?;
+    Some(StreakRound {
+        number: round.number,
+        start: round.start,
+        end: round.end,
+    })
 }
 
 /// Entry form for a competition
@@ -1218,17 +1228,12 @@ pub async fn entry_form_fragment(
         unpaid.as_ref(),
         PaidNotice::of(&unentered),
     );
-    page(
-        &headers,
-        &state,
-        if view.scoring_rules.is_streak() {
-            "Join Streak · 5day4cast"
-        } else {
-            "Make picks · 5day4cast"
-        },
-        content,
-        Caching::Private,
-    )
+    let title = if view.scoring_rules.is_streak() {
+        format!("Join {} · 5day4cast", view.weekly_game())
+    } else {
+        "Make picks · 5day4cast".to_string()
+    };
+    page(&headers, &state, &title, content, Caching::Private)
 }
 
 /// The entry form's forecasts, loaded after the form when the cache had none
@@ -1248,23 +1253,35 @@ pub async fn entry_forecasts_fragment(
         }
     };
     let view = super::views::competition_view(&competition, now());
-    let content = if view.can_enter {
-        if competition.event_submission.scoring_rules().is_streak() {
-            maud::html! {
-                div id="entryForecasts" data-streak-entry="true" class="notification is-info is-light" {
-                    p { "Make your Round 1 pick before paying. Make later picks from My entries." }
-                }
-            }
-        } else {
+    let rules = competition.event_submission.scoring_rules();
+    let content = if rules.is_streak() {
+        // A season is picked round by round, long after entries close.
+        let (forecasts, round) = if matches!(view.phase, Phase::Upcoming | Phase::Live) {
             let forecasts = forecasts(&state, &competition, FIRST_READ_WAIT).await;
-            forecast_choices(
-                &competition_id.to_string(),
-                &forecasts,
-                competition.event_submission.scoring_rules()
-                    == crate::infra::oracle::ScoringRules::Showdown,
-                again.asked(),
+            (forecasts, streak_round(&state, &competition).await)
+        } else {
+            (
+                Forecasts::Ready {
+                    stations: vec![],
+                    pins: vec![],
+                },
+                None,
             )
-        }
+        };
+        forecast_choices(
+            &competition_id.to_string(),
+            &forecasts,
+            PickKind::Streak(round),
+            again.asked(),
+        )
+    } else if view.can_enter {
+        let forecasts = forecasts(&state, &competition, FIRST_READ_WAIT).await;
+        forecast_choices(
+            &competition_id.to_string(),
+            &forecasts,
+            PickKind::of(rules, None),
+            again.asked(),
+        )
     } else {
         // A competition that filled while the form loaded says so, not that entries closed.
         entries_closed(&view)
@@ -1298,7 +1315,8 @@ pub async fn hourly_forecast_fragment(
     }
     let now = now();
     let view = super::views::competition_view(&competition, now);
-    if view.start <= now {
+    let streak = competition.event_submission.scoring_rules().is_streak();
+    if !streak && view.start <= now {
         return fragment(entries_closed(&view), Caching::Public);
     }
     let (stations, pins) = match forecasts(&state, &competition, FIRST_READ_WAIT).await {
@@ -1309,6 +1327,14 @@ pub async fn hourly_forecast_fragment(
                 Caching::Public,
             )
         }
+    };
+    // A Streak season's picks are on the day its round plays.
+    let window = match streak {
+        false => (view.start, view.end),
+        true => match streak_round(&state, &competition).await {
+            Some(round) if round.start > now => (round.start, round.end),
+            _ => return fragment(entries_closed(&view), Caching::Public),
+        },
     };
     let station = stations
         .iter()
@@ -1326,13 +1352,7 @@ pub async fn hourly_forecast_fragment(
         })
         .await;
     let content = match cached.latest.as_deref() {
-        Some(hours) => hourly_forecast(
-            station,
-            &area,
-            &hours.value,
-            (view.start, view.end),
-            hours.fetched_at,
-        ),
+        Some(hours) => hourly_forecast(station, &area, &hours.value, window, hours.fetched_at),
         None => placeholder_from("NOAA", &id, &url, what, pending(&cached), again.asked()),
     };
     fragment(content, Caching::Public)
@@ -1373,7 +1393,11 @@ pub async fn history_fragment(
                 .iter()
                 .find(|station| station.station_id == station_id)
             {
-                Some(station) => history(station, past),
+                Some(station) => history(
+                    station,
+                    past,
+                    competition.event_submission.scoring_rules().is_streak(),
+                ),
                 None => return StatusCode::NOT_FOUND.into_response(),
             }
         }
@@ -1673,9 +1697,10 @@ pub async fn leaderboard_rows_fragment(
                     };
                     names.insert(entry.entry_submission.id, display);
                 }
+                let cities = cities(&state).await;
                 fragment(
                     crate::templates::fragments::leaderboard::streak_board(
-                        &view, &rounds, &names, now,
+                        &view, &rounds, &names, &cities, now,
                     ),
                     Caching::Public,
                 )
@@ -2436,6 +2461,7 @@ mod tests {
             queue: Queue::Single,
             unlisted: false,
             funding: None,
+            streak: None,
         }
     }
 

@@ -917,7 +917,7 @@
 .history-days > span {
   flex: 1;
   display: grid;
-  grid-template-rows: repeat(3, 20px);
+  grid-auto-rows: 20px;
   align-items: center;
   padding: 0 0.75px;
 }

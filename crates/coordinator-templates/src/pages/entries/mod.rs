@@ -271,8 +271,8 @@ fn entry_row(row: &EntryRow, explorers: Explorers) -> Markup {
                     (phase_badge(competition))
                     @if streak {
                         span class="cell-note" {
-                            @if matches!(competition.phase, Phase::Upcoming | Phase::Live) { "Weekly Streak" }
-                            @else { "Streak · Results" }
+                            @if matches!(competition.phase, Phase::Upcoming | Phase::Live) { "Weekly " (competition.weekly_game()) }
+                            @else { (competition.weekly_game()) " · Results" }
                         }
                     }
                 }

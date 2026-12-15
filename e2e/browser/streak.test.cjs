@@ -5,7 +5,7 @@ const test = require("node:test");
 const { chromium } = require(process.env.PLAYWRIGHT_CORE || "playwright");
 const source = file => readFileSync(path.join(__dirname, "../../crates/coordinator-templates/src", file), "utf8");
 
-test("Streak shows a private choice at checkout, lets its owner edit it and carries play into Round 2", async t => {
+test("Streak picks from the round's forecast cards at checkout and each week after", async t => {
   const browser = await chromium.launch(process.env.CHROMIUM_PATH ? { executablePath: process.env.CHROMIUM_PATH } : {});
   t.after(() => browser.close());
   const page = await browser.newPage({ viewport: { width: 360, height: 780 } });
@@ -16,8 +16,6 @@ test("Streak shows a private choice at checkout, lets its owner edit it and carr
   const lines = [
     { target: "KORD", metric: "temp_high", lower: -1.0300000000000047, upper: 0.9700000000000024 },
     { target: "KDEN", metric: "wind_speed", lower: -2, upper: 3 },
-    { target: "KORD", metric: "temp_low", lower: -0.00000000001, upper: 2.5 },
-    { target: "KORD", metric: "wind_speed", lower: 2.5, upper: 4.5 },
   ];
   const view = {
     event_id: "season", current_round: 1, standings: [], my_entry_ids: [], opening_picks: [],
@@ -27,9 +25,10 @@ test("Streak shows a private choice at checkout, lets its owner edit it and carr
       status: "upcoming", lines, readings: [], picks: [],
     })),
   };
-  const html = `<meta charset="utf-8"><body><style>${source("fragments/streak.css")}</style>
-    <form id="entryForm"><section class="streak-play" data-streak-join="season" data-entry-limit="1">
-    <h2></h2><p data-streak-intro>Pay once</p><div data-streak-content></div></section></form><p data-streak-summary></p><button id="submitEntry">Join</button>
+  const html = `<meta charset="utf-8"><body><style>*, ::before, ::after { box-sizing: border-box }${source("fragments/streak.css")}${source("fragments/entry_form/entry_form.css")}</style>
+    <form id="entryForm"><section class="streak-play" data-streak-join="season" data-entry-limit="1" data-weekly="Survivor Pool">
+    <h2></h2><p data-streak-intro>Pay once</p><div data-streak-content></div></section>${cards(1)}</form>
+    <p data-streak-summary></p><button id="submitEntry">Join</button><p id="errorMessage"></p>
     <script>${source("shared/authorized_client.js")}
     const session = {nostrClient:{getAuthHeader:async () => "test-signature"}};
     const isLoggedIn = () => Boolean(session.nostrClient);
@@ -56,91 +55,121 @@ test("Streak shows a private choice at checkout, lets its owner edit it and carr
     else view.rounds[n - 1].picks = [saved];
     await route.fulfill({ json: saved });
   });
+  const summary = page.locator("[data-streak-summary]");
+  const radio = name => page.getByRole("radio", { name });
+
+  // Checkout: one side of one forecast, worded by the card, checked against the oracle's line.
   await page.goto("https://test.invalid/");
-  await page.getByRole("radio", {name: /Not Under/}).check();
-  const cards = page.locator(".streak-options");
-  assert.match(await cards.innerText(), /no more than 1\.03°F below forecast/);
-  assert.match(await cards.innerText(), /no more than 0\.97°F above forecast/);
-  assert.match(await page.locator("[data-streak-summary]").innerText(), /1\.03°F/);
+  await page.getByText("2 weekly rounds. A wrong pick or no pick puts you out.").waitFor();
+  await radio(/Chicago High · Warmer/).check({ force: true });
+  assert.match(await summary.innerText(), /Chicago High · Warmer · wins at 69\.0°F or more/);
   assert.deepEqual(await page.evaluate(() => entryForm.streakChoice.line), lines[0]);
-  await page.getByRole("combobox").selectOption({ index: 2 });
-  assert.match(await cards.innerText(), /at or above forecast/);
-  await page.getByRole("combobox").selectOption({ index: 3 });
-  assert.match(await cards.innerText(), /at least 2\.5 kt above forecast/);
-  assert.match(await cards.innerText(), /no more than 4\.5 kt above forecast/);
-  await page.getByRole("combobox").selectOption({ index: 1 });
-  assert.equal(await page.evaluate(() => entryForm.streakChoice), null);
-  await page.getByRole("radio", {name: /Not Over/}).check();
+  await radio(/Denver Peak wind · Calmer/).check({ force: true });
+  assert.equal(await radio(/Chicago High · Warmer/).isChecked(), false, "one pick for the round");
   const pick = await page.evaluate(() => entryForm.streakChoice.pick);
-  assert.deepEqual(pick, {target: "KDEN", metric: "wind_speed", prediction: "not_over"});
+  assert.deepEqual(pick, { target: "KDEN", metric: "wind_speed", prediction: "not_over" });
   assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
   await page.evaluate(() => entryForm.showStreakReceipt(entryForm.streakChoice, true));
   await page.getByText("Your Round 1 pick is in").waitFor();
   assert.equal(await page.locator("[data-streak-intro]").isVisible(), false);
-  await page.getByRole("button", {name: /Round 2 deadline/}).waitFor();
+  assert.equal(await page.locator("#entryForecasts").isVisible(), false);
+  await page.getByRole("button", { name: /Round 2 deadline/ }).waitFor();
+
   view.my_entry_ids = ["mine"];
-  view.opening_picks = [{...pick, entry_id: "mine"}];
+  view.opening_picks = [{ ...pick, entry_id: "mine" }];
   await page.reload();
   await page.getByText(/Already entered/).waitFor();
   assert.equal(await page.locator("#submitEntry").isVisible(), false);
-  assert.equal(await page.locator("[data-streak-intro]").isVisible(), false);
+  assert.equal(await page.locator("#entryForecasts").isVisible(), false);
+
+  // The season page: the same cards beside the player's own season.
   view.my_entry_ids = [];
-  await page.evaluate(() => {
-    document.body.innerHTML = '<section class="streak-play" data-streak-season="season" data-entry-limit="1" data-streak-signup="/competitions/season/entry-form"><div data-streak-content></div></section>';
+  await page.evaluate(cards => {
+    document.body.innerHTML = '<div class="streak-season">' + cards + '<section class="streak-play" data-streak-season="season" data-entry-limit="1" data-weekly="Survivor Pool" data-streak-signup="/competitions/season/entry-form"><div data-streak-content></div></section></div>';
     document.dispatchEvent(new Event("htmx:after:swap"));
-  });
-  const signup = page.getByRole("link", {name: "Join Streak"});
+  }, cards(1));
+  const signup = page.getByRole("link", { name: "Join Survivor Pool" });
   assert.equal(await signup.getAttribute("href"), "/competitions/season/entry-form");
+  assert.equal(await radio(/Chicago High · Warmer/).isDisabled(), true, "nothing to pick for");
   view.my_entry_ids = ["mine"];
   const opening = view.opening_picks;
   view.opening_picks = [];
   await page.getByText("Refresh season").click();
-  await page.getByText("Choose a side to save your pick.").waitFor();
+  await page.getByText("Pick a forecast and a side above.").waitFor();
   assert.equal(await page.getByText("Save Round 1 pick").isDisabled(), true);
-  assert.match(await cards.innerText(), /1\.03°F below forecast/);
+  assert.equal(await page.getByText("Pick for this entry").isVisible(), false);
   assert.equal(await signup.count(), 0);
   view.opening_picks = opening;
   await page.getByText("Refresh season").click();
-  await page.getByText(/Saved · KDEN/).waitFor();
-  assert.equal(await signup.count(), 0);
+  await page.getByText(/Your pick · Denver Peak wind · Calmer · wins at 13\.0 kt or less/).waitFor();
+  assert.equal(await radio(/Denver Peak wind · Calmer/).isChecked(), true);
   assert.equal(await page.getByText("Update pick").isDisabled(), true);
   assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
-  await page.setViewportSize({ width: 1280, height: 800 });
-  const [left, right] = await cards.locator("label").evaluateAll(nodes => nodes.map(n => n.offsetTop));
-  assert.equal(left, right);
-  await page.getByRole("radio", {name: /Not Under/}).check();
-  await page.getByText("Unsaved changes").waitFor();
+  await radio(/Chicago High · Warmer/).check({ force: true });
+  await page.getByText(/Not saved yet · Chicago High · Warmer/).waitFor();
   refused = true;
   await page.getByText("Update pick").click();
   await page.getByText(/Couldn’t confirm/).waitFor();
-  assert.match(await page.locator(".streak-saved").textContent(), /Not Over/);
+  assert.equal(await radio(/Chicago High · Warmer/).isDisabled(), false);
+  assert.match(await page.locator(".streak-saved").textContent(), /Calmer/);
   refused = false;
   await page.getByText("Update pick").click();
-  await page.getByText(/Saved · KDEN.*Not Under/).waitFor();
-  assert.equal(saves[0].entry_id, "mine");
-  view.standings = [{entry_id:"mine", alive:true, strikes:0, best_streak:1}];
+  await page.getByText(/Your pick · Chicago High · Warmer/).waitFor();
+  assert.deepEqual(saves[0], { entry_id: "mine", target: "KORD", metric: "temp_high", prediction: "not_under" });
+
+  view.standings = [{ entry_id: "mine", alive: true, strikes: 0, best_streak: 1 }];
   view.rounds[0].picks = view.opening_picks;
   view.rounds[0].status = "locked";
   await page.getByText("Refresh season").click();
-  await page.getByText(/Picks locked/).waitFor();
-  assert.equal(await page.getByRole("radio").count(), 0);
+  await page.getByText(/Picks are locked. Waiting for the result./).waitFor();
+  assert.equal(await radio(/Chicago High · Warmer/).isChecked(), true);
+  assert.equal(await radio(/Chicago High · Warmer/).isDisabled(), true);
+
+  // Round 2 opens: Round 1's cards wait for the page to load Round 2's.
   view.rounds[0].status = "settled";
   Object.assign(view.rounds[0].picks[0], { outcome: "win", margin_tenths: 30 });
-  view.rounds[0].readings = [{ ...pick, baseline: 10.029999999999999, observed: 11.000000000000002 }];
+  view.rounds[0].readings = [{ target: "KORD", metric: "temp_high", baseline: 70.029999999999999, observed: 71.000000000000002 }];
   view.rounds[1].status = "open";
   view.current_round = 2;
   await page.getByText("Refresh season").click();
-  await page.getByText(/Forecast 10\.03 kt · Observed 11 kt · Margin \+3\.0/).waitFor();
-  await page.getByRole("radio", {name: /Not Over/}).check();
+  await page.getByText(/Final forecast 70\.03°F · Observed 71°F · Margin \+3\.0/).waitFor();
+  await page.getByText(/forecasts just changed/).waitFor();
+  assert.equal(await radio(/Denver Peak wind · Calmer/).isDisabled(), true);
+  await page.evaluate(cards => {
+    document.getElementById("entryForecasts").outerHTML = cards;
+    document.dispatchEvent(new Event("htmx:after:swap"));
+  }, cards(2));
+  assert.equal(await page.getByText(/forecasts just changed/).isVisible(), false);
+  await radio(/Denver Peak wind · Calmer/).check({ force: true });
   await page.getByText("Save Round 2 pick").click();
-  await page.getByText(/Saved · KORD/).waitFor();
+  await page.getByText(/Your pick · Denver Peak wind · Calmer/).waitFor();
   assert.equal(saves.length, 2);
-  assert.match(await page.locator(".streak-saved").innerText(), /0\.97°F above forecast/);
   assert.doesNotMatch(await page.locator("body").innerText(), /\d+\.\d{3,}/);
   await page.evaluate(() => {
     session.nostrClient = null;
     document.body.dispatchEvent(new Event("fw:logout"));
   });
-  assert.doesNotMatch(await page.locator("body").innerText(), /KORD|KDEN/);
+  await page.getByText("Log in to pick and see your results.").waitFor();
+  assert.doesNotMatch(await page.locator("[data-streak-content]").innerText(), /Your pick|Round 1/);
+  assert.equal(await radio(/Denver Peak wind · Calmer/).isChecked(), false);
   assert.deepEqual(errors, []);
 });
+
+// A round's cards as `forecast_choices` renders them for Streak, with today's forecasts of 70°F
+// and 10 kt against `lines`.
+function cards(round) {
+  const side = (target, metric, prediction, word, label) =>
+    `<label class="pick-option"><input type="radio" name="streak-pick" value="${prediction}" data-target="${target}" data-metric="${metric}" data-label="${label}" aria-label="${label}"><span class="pick-choice">${word}</span></label>`;
+  const card = (city, metric, label, cool, warm) =>
+    `<fieldset class="station-picks"><legend class="station-head"><span class="station-city">${city}</span></legend>
+      <div class="station-rows"><div class="pick-row"><div class="pick-metric"><span class="pick-label">${label}</span></div>
+      <div class="pick-line is-streak" data-metric="${metric}"><div class="pick-options">${cool}${warm}</div></div></div></div></fieldset>`;
+  return `<div id="entryForecasts" data-streak-round="${round}">
+    ${card("Chicago", "temp_high", "High",
+      side("KORD", "temp_high", "not_over", "Cooler", "Chicago High · Cooler · wins at 71.0°F or less"),
+      side("KORD", "temp_high", "not_under", "Warmer", "Chicago High · Warmer · wins at 69.0°F or more"))}
+    ${card("Denver", "wind_speed", "Peak wind",
+      side("KDEN", "wind_speed", "not_over", "Calmer", "Denver Peak wind · Calmer · wins at 13.0 kt or less"),
+      side("KDEN", "wind_speed", "not_under", "Windier", "Denver Peak wind · Windier · wins at 8.0 kt or more"))}
+  </div>`;
+}

@@ -77,6 +77,7 @@ pub fn competition_view(competition: &Competition, now: OffsetDateTime) -> Compe
         queue,
         unlisted: !competition.is_listed(),
         funding: None,
+        streak: event.streak,
     };
     add_competition_contract(&mut view, competition);
     view

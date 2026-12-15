@@ -913,7 +913,8 @@ async fn pool_pages_timings() {
 }
 
 /// A multi-month Streak competition's entry form renders without asking the oracle for
-/// season-wide forecasts or event weather.
+/// season-wide forecasts. Its round's forecasts load after it, and only once the oracle has
+/// the round: until then they say so and are asked for again.
 #[tokio::test]
 async fn streak_entry_form_renders_without_oracle_forecast_requests() {
     let forecast_calls = Arc::new(AtomicUsize::new(0));
@@ -994,17 +995,18 @@ async fn streak_entry_form_renders_without_oracle_forecast_requests() {
     let form = coordinator
         .get(&format!("/competitions/{}/entry-form", competition.id))
         .await;
-    assert!(form.contains("Weekly Streak / Survivor Pool"), "{form}");
+    assert!(form.contains("Make your Round 1 pick"), "{form}");
     assert!(
-        !form.contains("entryForecasts"),
-        "streak form omits forecast choices: {form}"
+        form.contains(r#"<div id="entryForecasts" hx-get="#)
+            && form.contains(r#"hx-trigger="load""#),
+        "the round's forecasts load after the form: {form}"
     );
     let fragment = coordinator
         .get(&format!("/competitions/{}/entry-forecasts", competition.id))
         .await;
     assert!(
-        fragment.contains("data-streak-entry=\"true\""),
-        "{fragment}"
+        fragment.contains("forecasts are unavailable right now"),
+        "the oracle has no rounds for this event: {fragment}"
     );
 
     let weather = coordinator
@@ -1013,7 +1015,8 @@ async fn streak_entry_form_renders_without_oracle_forecast_requests() {
         .weather(&competition, Duration::from_secs(5))
         .await;
     let value = weather.value().expect("event readings fetched");
-    assert!(!value.forecasts_unavailable());
+    assert!(value.round.is_none());
+    assert!(value.forecasts_unavailable(), "asked for again soon");
     assert_eq!(
         crate::domain::leaderboard::entry_form_unavailable(&competition, &weather),
         Some(false)

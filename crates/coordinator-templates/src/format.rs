@@ -243,6 +243,56 @@ pub fn pick_word(pick: &ValueOptions, rule: Option<Rule>) -> &'static str {
     }
 }
 
+/// A Streak pick's side as its button says it: the warm side wins in range or above, the cool
+/// side in range or below.
+pub fn streak_word(metric: Metric, warm: bool) -> &'static str {
+    match (metric, warm) {
+        (Metric::WindSpeed, true) => "Windier",
+        (Metric::WindSpeed, false) => "Calmer",
+        (Metric::TempHigh | Metric::TempLow, true) => "Warmer",
+        (Metric::TempHigh | Metric::TempLow, false) => "Cooler",
+    }
+}
+
+/// What a Streak side needs, against today's forecast: `45.4°F or more`. Without a forecast,
+/// against the one it will be judged on: `no more than 2.3°F under the forecast`. `None` until
+/// the round's line is known.
+pub fn streak_target(
+    metric: Metric,
+    forecast: Option<f64>,
+    rule: Option<Rule>,
+    warm: bool,
+) -> Option<String> {
+    let edge = match rule? {
+        Rule::Line { lower, upper } => {
+            if warm {
+                lower
+            } else {
+                upper
+            }
+        }
+        Rule::Fixed => 0.0,
+    };
+    if let Some(forecast) = forecast {
+        let bound = metric.bound(forecast + edge);
+        return Some(if warm {
+            format!("{bound} or more")
+        } else {
+            format!("{bound} or less")
+        });
+    }
+    let off = metric.bound(edge.abs());
+    Some(match (warm, edge) {
+        (_, edge) if edge.abs() < 0.05 => {
+            format!("the forecast or {}", if warm { "more" } else { "less" })
+        }
+        (true, edge) if edge < 0.0 => format!("no more than {off} under the forecast"),
+        (true, _) => format!("at least {off} over the forecast"),
+        (false, edge) if edge > 0.0 => format!("no more than {off} over the forecast"),
+        (false, _) => format!("at least {off} under the forecast"),
+    })
+}
+
 /// A wind pick's bound in miles per hour, for its button's tooltip: `≈ 9–11 mph`. Temperatures
 /// need none.
 pub fn pick_hint(

@@ -14,14 +14,21 @@ use crate::{
     assets,
     components::{avatar_image, tip, tip_start},
     format::{self, ordinal, sats, MetricText, TimeStyle},
-    fragments::picks::{detail_url, LIVE_REFRESH},
+    fragments::{
+        entry_form::streak_choices,
+        picks::{detail_url, LIVE_REFRESH},
+    },
     pages::competitions::{phase_badge, CompetitionView, PoolLink, Queue, QueueView, Refunds},
     shared_map::{station_map, MapMark, StationPin},
 };
 use coordinator_core::{
-    leaderboard::{Metric, Phase, PickState, Rule},
-    oracle::{EventRoundsResponse, ScoringRules, ValueOptions},
+    leaderboard::{side, Metric, Phase, PickState, Rule},
+    oracle::{
+        EventRoundsResponse, ScoringRules, StreakPrediction, StreakRoundStatus, StreakRoundView,
+        ValueOptions,
+    },
 };
+use std::cmp::Ordering;
 use uuid::Uuid;
 
 /// One leaderboard row as shown.
@@ -252,12 +259,21 @@ pub fn leaderboard(competition: &CompetitionView, now: OffsetDateTime) -> Markup
                 @if split {
                     p class="notice" { "Open your pool below to make a pick or see your results." }
                 } @else {
-                    section class="streak-play" data-streak-season=(competition.id)
-                            data-entry-limit=(competition.max_entries_per_player)
-                            data-streak-signup=[competition.can_enter.then(|| competition.url())]
-                            data-telemetry="off" hx-history="false" aria-label="Your Streak season" {
-                        p class="streak-kicker" { "Weekly Streak / Survivor" }
-                        div data-streak-content aria-live="polite" { "Loading your season…" }
+                    // This week's forecasts are the picker, beside the player's own season, as
+                    // on the entry form where Round 1 is picked.
+                    @let picking = matches!(competition.phase, Phase::Upcoming | Phase::Live);
+                    div class=(if picking { "entry-form streak-season entry-layout" } else { "streak-season" }) {
+                        @if picking {
+                            div class="entry-main" { (streak_choices(&competition.id)) }
+                        }
+                        section class="streak-play entry-panel" data-streak-season=(competition.id)
+                                data-entry-limit=(competition.max_entries_per_player)
+                                data-weekly=(competition.weekly_game())
+                                data-streak-signup=[competition.can_enter.then(|| competition.url())]
+                                data-telemetry="off" hx-history="false" aria-label="Your season" {
+                            p class="streak-kicker" { "Your season" }
+                            div data-streak-content aria-live="polite" { "Loading your season…" }
+                        }
                     }
                 }
             }
@@ -1009,11 +1025,13 @@ fn pick_summary(picks: &[PickSquare]) -> String {
     format!("{right} locked in, {wrong} out, {open} still open")
 }
 
-/// Live season standings and round schedule for a Streak / Survivor competition.
+/// Live season standings and round schedule for a Streak competition, then how everyone picked
+/// each round once its picks locked. `cities`: station id to the city players know.
 pub fn streak_board(
     competition: &CompetitionView,
     rounds: &EventRoundsResponse,
     player_names: &std::collections::HashMap<Uuid, String>,
+    cities: &std::collections::HashMap<String, String>,
     now: OffsetDateTime,
 ) -> Markup {
     use coordinator_core::oracle::{StreakEliminationReason, StreakPickOutcome, StreakRoundStatus};
@@ -1024,7 +1042,7 @@ pub fn streak_board(
             div id="leaderboardScores" class="streak-board" data-competition-id=(competition.id) {
                 p class="box" {
                     @if competition.phase == Phase::Upcoming {
-                        "Standings will appear after kickoff on "
+                        "Standings start with the season on "
                         (format::zoned_time(competition.start, TimeStyle::DateTime)) "."
                     } @else {
                         "Standings are unavailable."
@@ -1034,6 +1052,7 @@ pub fn streak_board(
         };
     }
     let alive_count = rounds.standings.iter().filter(|s| s.alive).count();
+    let survivor = config.strikes_allowed > 0;
     let total_players = rounds.standings.len();
     let current = rounds
         .current_round
@@ -1062,21 +1081,21 @@ pub fn streak_board(
                         "Round " (round.round_number) " of " (config.total_rounds) ": "
                         @match round.status {
                             StreakRoundStatus::Open => {
-                                "Picks open — closes in "
+                                "picks close in "
                                 (format::duration(round.start_observation_date - now))
-                                " (" (format::zoned_time(round.start_observation_date, TimeStyle::DateTime)) ")"
+                                ", " (format::zoned_time(round.start_observation_date, TimeStyle::DateTime))
                             }
                             StreakRoundStatus::Locked => {
-                                "Observation window live — settles after "
+                                "picks are locked. Results come after "
                                 (format::zoned_time(round.end_observation_date, TimeStyle::DateTime))
                             }
                             StreakRoundStatus::Upcoming if round.round_number == 1 => {
-                                "Picks close " (format::zoned_time(round.start_observation_date, TimeStyle::DateTime))
+                                "picks close " (format::zoned_time(round.start_observation_date, TimeStyle::DateTime))
                             }
                             StreakRoundStatus::Upcoming => {
-                                "Opens " (format::zoned_time(round.open_at, TimeStyle::DateTime))
+                                "opens " (format::zoned_time(round.open_at, TimeStyle::DateTime))
                             }
-                            StreakRoundStatus::Settled => { "Settled" }
+                            StreakRoundStatus::Settled => { "results are in" }
                         }
                     }
                 } @else {
@@ -1094,9 +1113,15 @@ pub fn streak_board(
                             @if config.strikes_allowed > 1 {
                                 th { "Strikes" }
                             }
-                            th { "Current" }
-                            th { "Best Streak" }
-                            th { "Margin" }
+                            // A wrong pick in a Survivor pool costs a strike without resetting the
+                            // streak, so its streak is the player's right picks.
+                            @if survivor {
+                                th { "Right picks" }
+                            } @else {
+                                th { "Streak now" }
+                                th { "Best streak" }
+                            }
+                            th { "Margin" (tip("How far the counted right picks cleared their lines, added up. It breaks ties.")) }
                             th { "Rounds" }
                         }
                     }
@@ -1114,10 +1139,10 @@ pub fn streak_board(
                                         span class="tag is-success is-light" { "Alive" }
                                     } @else {
                                         span class="tag is-danger is-light" {
-                                            "Out Rd " (s.eliminated_round.unwrap_or(0))
+                                            "Out in Round " (s.eliminated_round.unwrap_or(0))
                                             @match s.elimination_reason {
-                                                Some(StreakEliminationReason::MissedPick) => { " (Missed)" }
-                                                Some(StreakEliminationReason::Loss) => { " (Loss)" }
+                                                Some(StreakEliminationReason::MissedPick) => { " · no pick" }
+                                                Some(StreakEliminationReason::Loss) => { " · wrong pick" }
                                                 None => {}
                                             }
                                         }
@@ -1126,8 +1151,10 @@ pub fn streak_board(
                                 @if config.strikes_allowed > 1 {
                                     td { (s.strikes) " / " (config.strikes_allowed) }
                                 }
-                                td { (s.current_streak) "w" }
-                                td { strong { (s.best_streak) "w" } }
+                                @if !survivor {
+                                    td { (s.current_streak) "w" }
+                                }
+                                td { strong { (s.best_streak) @if !survivor { "w" } } }
                                 td { (format!("+{}.{}", s.best_margin / 10, s.best_margin % 10)) }
                                 td {
                                     @for round in &rounds.rounds {
@@ -1155,8 +1182,138 @@ pub fn streak_board(
                     }
                 }
             }
+            (crowd_split(rounds, cities))
         }
     }
+}
+
+/// How everyone picked each round whose picks have locked, newest first: for each forecast
+/// picked, the share that took each side, and once settled, which sides won. Picks stay private
+/// while a round takes them, so nobody can follow the crowd.
+fn crowd_split(
+    rounds: &EventRoundsResponse,
+    cities: &std::collections::HashMap<String, String>,
+) -> Markup {
+    let shown: Vec<_> = rounds
+        .rounds
+        .iter()
+        .rev()
+        .filter(|round| !round.status.private_picks() && !round.picks.is_empty())
+        .collect();
+    if shown.is_empty() {
+        return html! {};
+    }
+    html! {
+        section class="streak-split" {
+            h2 class="title is-5" { "How everyone picked" }
+            @for round in shown {
+                div class="streak-split-round" {
+                    p class="streak-split-head" {
+                        b { "Round " (round.round_number) }
+                        " · " (picks(round.picks.len()))
+                        @if round.status != StreakRoundStatus::Settled { " · results to come" }
+                    }
+                    ul {
+                        @for split in Split::of(round) {
+                            li {
+                                span class="streak-split-what" {
+                                    (cities.get(&split.target).map_or(split.target.as_str(), String::as_str))
+                                    " " (split.metric.label())
+                                }
+                                span class="streak-split-bar" style=(format!("--share: {}%", split.warm_share())) aria-hidden="true" {}
+                                @for (warm, share, won) in [
+                                    (true, split.warm_share(), split.won.map(|(warm, _)| warm)),
+                                    (false, 100 - split.warm_share(), split.won.map(|(_, cool)| cool)),
+                                ] {
+                                    span class=(if warm { "streak-split-side is-warm" } else { "streak-split-side is-cool" }) {
+                                        (format::streak_word(split.metric, warm)) " " b { (share) "%" }
+                                        @if won == Some(true) {
+                                            " " span class="streak-split-won" { "won" }
+                                        }
+                                    }
+                                }
+                                small { (picks((split.warm + split.cool) as usize)) }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn picks(count: usize) -> String {
+    format!("{count} {}", if count == 1 { "pick" } else { "picks" })
+}
+
+/// One forecast's picks in a round: how many took the warm side and the cool side, and once
+/// the round has its reading, whether each side won.
+struct Split {
+    target: String,
+    metric: Metric,
+    warm: u32,
+    cool: u32,
+    won: Option<(bool, bool)>,
+}
+
+impl Split {
+    /// The round's forecasts that were picked, most picked first.
+    fn of(round: &StreakRoundView) -> Vec<Self> {
+        let mut splits: Vec<Self> = vec![];
+        for pick in &round.picks {
+            let Some(metric) = Metric::ALL
+                .into_iter()
+                .find(|metric| metric.id() == pick.metric)
+            else {
+                continue;
+            };
+            let at = match splits
+                .iter()
+                .position(|split| split.target == pick.target && split.metric == metric)
+            {
+                Some(at) => at,
+                None => {
+                    splits.push(Self {
+                        target: pick.target.clone(),
+                        metric,
+                        warm: 0,
+                        cool: 0,
+                        won: won(round, &pick.target, metric),
+                    });
+                    splits.len() - 1
+                }
+            };
+            match pick.prediction {
+                StreakPrediction::NotUnder => splits[at].warm += 1,
+                StreakPrediction::NotOver => splits[at].cool += 1,
+            }
+        }
+        splits.sort_by_key(|split| std::cmp::Reverse(split.warm + split.cool));
+        splits
+    }
+
+    fn warm_share(&self) -> u32 {
+        (f64::from(self.warm) * 100.0 / f64::from(self.warm + self.cool)).round() as u32
+    }
+}
+
+/// Which sides of `metric` at `target` won `round`, warm then cool: both when the reading lands
+/// in range. `None` until the round has its reading.
+fn won(round: &StreakRoundView, target: &str, metric: Metric) -> Option<(bool, bool)> {
+    let line = round
+        .lines
+        .iter()
+        .find(|line| line.target == target && line.metric == metric.id())?;
+    let reading = round
+        .readings
+        .iter()
+        .find(|reading| reading.target == target && reading.metric == metric.id())?;
+    let rule = Rule::Line {
+        lower: line.lower,
+        upper: line.upper,
+    };
+    let landed = side(Some(rule), metric, reading.baseline, reading.observed)?;
+    Some((landed != Ordering::Less, landed != Ordering::Greater))
 }
 
 #[cfg(test)]
@@ -1206,10 +1363,131 @@ mod tests {
             standings: vec![],
             rounds: vec![],
         };
-        let board = streak_board(&game, &rounds, &Default::default(), NOW).into_string();
-        assert!(board.contains("Standings will appear after kickoff"));
+        let board = streak_board(
+            &game,
+            &rounds,
+            &Default::default(),
+            &Default::default(),
+            NOW,
+        )
+        .into_string();
+        assert!(board.contains("Standings start with the season"));
         assert!(!board.contains("0 of 0"));
         assert!(!board.contains("<table"));
+    }
+
+    #[test]
+    fn a_locked_round_shows_how_everyone_picked_and_which_side_won() {
+        use coordinator_core::oracle::{
+            OracleLine, StreakConfig, StreakPickOutcome, StreakReading, StreakRoundPick,
+            StreakStanding,
+        };
+        let pick = |round_number, target: &str, metric: &str, prediction| StreakRoundPick {
+            round_number,
+            entry_id: Uuid::now_v7(),
+            target: target.into(),
+            metric: metric.into(),
+            prediction,
+            submitted_at: NOW,
+            outcome: StreakPickOutcome::Pending,
+            margin_tenths: 0,
+        };
+        let round = |round_number, status, picks| StreakRoundView {
+            round_number,
+            status,
+            open_at: NOW,
+            start_observation_date: NOW,
+            end_observation_date: NOW,
+            settled_at: None,
+            lines: vec![OracleLine {
+                target: "KORD".into(),
+                metric: "temp_high".into(),
+                lower: -1.0,
+                upper: 1.0,
+                window_hours: 24,
+            }],
+            readings: vec![StreakReading {
+                target: "KORD".into(),
+                metric: "temp_high".into(),
+                baseline: Some(40.0),
+                observed: Some(41.5),
+            }],
+            picks,
+        };
+        let warm = StreakPrediction::NotUnder;
+        let cool = StreakPrediction::NotOver;
+        let rounds = EventRoundsResponse {
+            event_id: Uuid::now_v7(),
+            streak: StreakConfig {
+                total_rounds: 12,
+                round_interval_secs: 604800,
+                observation_window_secs: 86400,
+                strikes_allowed: 1,
+                pick_mode: Default::default(),
+            },
+            current_round: Some(2),
+            standings: vec![StreakStanding {
+                entry_id: Uuid::now_v7(),
+                alive: true,
+                strikes: 0,
+                current_streak: 1,
+                current_margin: 5,
+                best_streak: 1,
+                best_margin: 5,
+                eliminated_round: None,
+                elimination_reason: None,
+            }],
+            rounds: vec![
+                round(
+                    1,
+                    StreakRoundStatus::Settled,
+                    vec![
+                        pick(1, "KORD", "temp_high", warm),
+                        pick(1, "KDEN", "wind_speed", cool),
+                        pick(1, "KORD", "temp_high", warm),
+                        pick(1, "KORD", "temp_high", cool),
+                    ],
+                ),
+                round(
+                    2,
+                    StreakRoundStatus::Open,
+                    vec![pick(2, "KORD", "temp_low", warm)],
+                ),
+            ],
+        };
+        let cities = std::collections::HashMap::from([("KORD".to_string(), "Chicago".to_string())]);
+        let board = streak_board(
+            &view("season", Phase::Live, -60),
+            &rounds,
+            &Default::default(),
+            &cities,
+            NOW,
+        )
+        .into_string();
+        let split = &board[board.find("How everyone picked").expect(&board)..];
+        assert!(split.contains("Round 1</b> · 4 picks"), "{split}");
+        assert!(
+            !split.contains("Round 2"),
+            "an open round's picks stay private"
+        );
+        let chicago = &split[split.find("Chicago High").unwrap()..split.find("KDEN").unwrap()];
+        assert!(
+            chicago.contains("Warmer <b>67%</b> <span class=\"streak-split-won\">won</span>"),
+            "{chicago}"
+        );
+        assert!(
+            chicago.contains("Cooler <b>33%</b></span>"),
+            "a reading over the range: {chicago}"
+        );
+        assert!(chicago.contains("3 picks"));
+        assert!(
+            split.contains("Calmer <b>100%</b></span>"),
+            "no reading, no result: {split}"
+        );
+        assert!(
+            split.find("Chicago High") < split.find("KDEN"),
+            "most picked first"
+        );
     }
 
     #[test]

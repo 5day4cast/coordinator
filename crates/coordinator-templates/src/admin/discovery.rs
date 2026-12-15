@@ -126,10 +126,10 @@ pub fn discovery(
                                     p.note { "Fixed-size terms apply when pool formation is unchecked." }
                                     div.form-grid {
                                         label { "Fixed-size seats" input type="number" name="total_allowed_entries" value="3" min="2" required; }
-                                        label { "Scoring" select name="scoring_rules" { option value="showdown" selected { "Showdown (10–15 pts + 2× Captain)" } option value="streak" { "Streak (Weekly Survivor)" } option value="lines" { "Lines" } option value="fixed" { "Fixed" } } }
-                                        label { "Streak weeks (when Streak)" input type="number" name="streak_total_rounds" value="12" min="2" max="52"; }
-                                        label { "Streak cadence days" input type="number" name="streak_round_interval_days" value="7" min="1" max="14"; }
-                                        label { "Streak mode" select name="streak_strikes_allowed" { option value="1" selected { "1-Strike Survivor (default)" } option value="2" { "2-Strike Mulligan" } option value="0" { "ESPN Streak Reset" } } }
+                                        label { "Scoring" select name="scoring_rules" { option value="showdown" selected { "Showdown (10–15 pts + 2× Captain)" } option value="streak" { "Weekly Survivor Pool" } option value="lines" { "Lines" } option value="fixed" { "Fixed" } } }
+                                        label { "Weeks (Survivor Pool)" input type="number" name="streak_total_rounds" value="12" min="2" max="52"; }
+                                        label { "Days between rounds (Survivor Pool)" input type="number" name="streak_round_interval_days" value="7" min="1" max="14"; }
+                                        label { "Survivor Pool mode" select name="streak_strikes_allowed" { option value="1" selected { "1-Strike Survivor (default)" } option value="2" { "2-Strike Mulligan" } option value="0" { "Streak Reset (no strikes)" } } }
                                         label { "Blocks between settlement stages" input type="number" name="relative_locktime_block_delta" value=(block_delta) min="1" required; }
                                     }
                                 }

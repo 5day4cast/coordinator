@@ -1,5 +1,5 @@
 //! A city's History panel: for each pick, which of its last 30 days each side won, green for a
-//! hit and red for a miss, and how often.
+//! hit and red for a miss, and how often. A Streak pick has two sides, each winning in range too.
 
 use std::{cmp::Ordering, collections::BTreeSet};
 
@@ -7,18 +7,35 @@ use maud::{html, Markup};
 use time::macros::format_description;
 
 use super::StationForecast;
-use crate::format::{pick_word, MetricText};
+use crate::format::{pick_word, streak_word, MetricText};
 use coordinator_core::{
     leaderboard::{side, Metric, Rule},
     oracle::{PastDay, ValueOptions},
 };
 
+/// A lane: its side's word, and the days it wins on, by where the reading landed.
+type Lane = (&'static str, &'static [Ordering]);
+
 /// The sides of a pick, top to bottom as its buttons are.
-const SIDES: [(Ordering, ValueOptions); 3] = [
-    (Ordering::Greater, ValueOptions::Over),
-    (Ordering::Equal, ValueOptions::Par),
-    (Ordering::Less, ValueOptions::Under),
-];
+fn lanes(metric: Metric, rule: Option<Rule>, streak: bool) -> Vec<Lane> {
+    if streak {
+        return vec![
+            (
+                streak_word(metric, true),
+                &[Ordering::Greater, Ordering::Equal],
+            ),
+            (
+                streak_word(metric, false),
+                &[Ordering::Equal, Ordering::Less],
+            ),
+        ];
+    }
+    vec![
+        (pick_word(&ValueOptions::Over, rule), &[Ordering::Greater]),
+        (pick_word(&ValueOptions::Par, rule), &[Ordering::Equal]),
+        (pick_word(&ValueOptions::Under, rule), &[Ordering::Less]),
+    ]
+}
 
 /// Where the past results of a competition's station load from.
 pub fn history_url(competition_id: &str, station_id: &str) -> String {
@@ -32,7 +49,7 @@ pub fn history_id(station_id: &str) -> String {
 
 /// The panel for `station`. Each day's own forecast is judged by the rule its picks are judged by
 /// now, so a lane answers what its button would have done.
-pub fn history(station: &StationForecast, past: &[PastDay]) -> Markup {
+pub fn history(station: &StationForecast, past: &[PastDay], streak: bool) -> Markup {
     let dates: BTreeSet<_> = past.iter().map(|day| day.window_start).collect();
     let boards: Vec<Board> = station
         .forecasts
@@ -46,7 +63,7 @@ pub fn history(station: &StationForecast, past: &[PastDay]) -> Markup {
                         .and_then(|day| Day::new(*metric, *rule, day))
                 })
                 .collect();
-            Board::new(*metric, *rule, days)
+            Board::new(*metric, lanes(*metric, *rule, streak), days)
         })
         .collect();
     let id = history_id(&station.station_id);
@@ -99,32 +116,35 @@ impl Day {
 /// One pick's days, oldest first, `None` where the station has no result for it.
 struct Board {
     metric: Metric,
-    rule: Option<Rule>,
+    lanes: Vec<Lane>,
     days: Vec<Option<Day>>,
     /// The newest day with a result, which shows first.
     newest: usize,
 }
 
 impl Board {
-    fn new(metric: Metric, rule: Option<Rule>, days: Vec<Option<Day>>) -> Option<Self> {
+    fn new(metric: Metric, lanes: Vec<Lane>, days: Vec<Option<Day>>) -> Option<Self> {
         Some(Self {
             metric,
-            rule,
+            lanes,
             newest: days.iter().rposition(Option::is_some)?,
             days,
         })
     }
 
-    /// How many of its days `side` won, in whole percent.
-    fn share(&self, side: Ordering) -> u32 {
+    /// How many of its days `lane` won, in whole percent.
+    fn share(&self, (_, wins): Lane) -> u32 {
         let judged = self.days.iter().flatten();
-        let hits = judged.clone().filter(|day| day.side == side).count();
+        let hits = judged
+            .clone()
+            .filter(|day| wins.contains(&day.side))
+            .count();
         (hits as f64 / judged.count() as f64 * 100.0).round() as u32
     }
 
     fn draw(&self) -> Markup {
-        let shares = SIDES.map(|(side, _)| self.share(side));
-        let most = shares.into_iter().max();
+        let shares: Vec<u32> = self.lanes.iter().map(|lane| self.share(*lane)).collect();
+        let most = shares.iter().max();
         let newest = self.days[self.newest].as_ref().map(|day| &day.text);
         html! {
             div class="history-pick" {
@@ -134,9 +154,9 @@ impl Board {
                 }
                 div class="history-lanes" {
                     div class="history-sides" {
-                        @for ((_, pick), share) in SIDES.iter().zip(shares) {
+                        @for ((word, _), share) in self.lanes.iter().zip(&shares) {
                             span class=[(Some(share) == most).then_some("is-most")] {
-                                (pick_word(pick, self.rule)) " " b { (share) "%" }
+                                (word) " " b { (share) "%" }
                             }
                         }
                     }
@@ -148,8 +168,8 @@ impl Board {
                             @match day {
                                 Some(day) => {
                                     span class=[(at == self.newest).then_some("is-shown")] data-day=(day.text) {
-                                        @for (side, _) in SIDES {
-                                            i class=[(side == day.side).then_some("is-hit")] {}
+                                        @for (_, wins) in &self.lanes {
+                                            i class=[wins.contains(&day.side).then_some("is-hit")] {}
                                         }
                                     }
                                 }
@@ -200,6 +220,30 @@ mod tests {
     }
 
     #[test]
+    fn a_streak_side_also_wins_the_days_in_range() {
+        let range = Rule::Line {
+            lower: -1.0,
+            upper: 1.0,
+        };
+        let html = streak_panel(
+            range,
+            &[
+                past(Metric::TempHigh, 1, 40.0, 41.0),
+                past(Metric::TempHigh, 2, 40.0, 41.1),
+                past(Metric::TempHigh, 3, 40.0, 38.9),
+                past(Metric::WindSpeed, 3, 10.0, 14.0),
+            ],
+        );
+        assert_eq!(shares(&html), ["67%", "67%", "100%", "0%"]);
+        assert!(html.contains("Warmer <b>67%</b>") && html.contains("Cooler <b>67%</b>"));
+        assert!(html.contains("Windier <b>100%</b>") && html.contains("Calmer <b>0%</b>"));
+        assert!(
+            html.contains(r#"data-day="Dec 1: forecast 40°, got 41.0°"><i class="is-hit"></i><i class="is-hit"></i></span>"#),
+            "in range is a hit for both sides: {html}"
+        );
+    }
+
+    #[test]
     fn a_contest_on_the_forecast_itself_counts_exact_hits() {
         let html = panel(
             Rule::Fixed,
@@ -227,7 +271,19 @@ mod tests {
                 .map(|metric| (metric, Some(40.0), Some(rule)))
                 .to_vec(),
         };
-        history(&station, past).into_string()
+        history(&station, past, false).into_string()
+    }
+
+    fn streak_panel(rule: Rule, past: &[PastDay]) -> String {
+        let station = StationForecast {
+            station_id: "KORD".into(),
+            station_name: None,
+            satellite_loop: None,
+            forecasts: Metric::ALL
+                .map(|metric| (metric, Some(40.0), Some(rule)))
+                .to_vec(),
+        };
+        history(&station, past, true).into_string()
     }
 
     fn past(metric: Metric, day: i64, baseline: f64, observed: f64) -> PastDay {

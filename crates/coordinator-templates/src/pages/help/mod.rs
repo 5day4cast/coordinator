@@ -100,11 +100,13 @@ pub fn help_page_with_terms(
                         strong { "2× Captain" } " (worth 20.0–30.0 points if right)."
                     }
                     li {
-                        strong { "Weekly Streak / Survivor" }
-                        " — Make a real Round 1 pick, then pay once for the season. Open My entries → View season to change it before lock and make each later pick. "
-                        "Choose one city and weather measure. Not Under wins at or above the lower limit. Not Over wins at or below the upper limit. Inside the band both sides win. "
-                        "A missing reading is a push. Miss a deadline and you’re out. A loss costs a strike in Survivor or resets your streak in Reset mode. "
-                        "Survivors rank first in Survivor pools, which can end early. The longest streak wins within each group, then the winning margin across that streak."
+                        strong { "Weekly Survivor Pool:" }
+                        " Pick Round 1 and pay once for the whole season. Each week, open My entries and then View season to pick the next round before it locks. "
+                        "Pick one forecast in one city and a side. Each side shows the number it needs. Warmer (Windier for wind) wins at that number or more. "
+                        "Cooler (Calmer for wind) wins at that number or less. The two numbers sit a little apart, so a reading between them wins for both. "
+                        "A wrong pick or a missed week puts you out, unless the season gives you more strikes. A missing reading is a push. "
+                        "The last player standing wins, and a season ends early once one is left. If more than one is left at the end, the most right picks wins, then the winning margin. "
+                        "A Weekly Streak season plays the same way, except a wrong pick only resets your streak and the longest streak wins."
                     }
                     li {
                         strong { "Classic Lines scoring:" } " Older or Lines-mode contests award a flat " (LINE_POINTS)

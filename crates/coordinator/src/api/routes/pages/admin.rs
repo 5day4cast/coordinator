@@ -278,7 +278,7 @@ pub struct CreateCompetitionForm {
     /// Streak mode: cadence in days per round (default 7).
     #[serde(default)]
     pub streak_round_interval_days: Option<u64>,
-    /// Streak mode: 1 = 1-Strike Survivor (default), 2 = 2-Strike Mulligan, 0 = ESPN Reset.
+    /// Streak mode: 1 = 1-Strike Survivor (default), 2 = 2-Strike Mulligan, 0 = Streak Reset.
     #[serde(default)]
     pub streak_strikes_allowed: Option<u32>,
 }
