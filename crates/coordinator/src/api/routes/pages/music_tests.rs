@@ -59,10 +59,10 @@ async fn music_is_offered_and_allowed_only_when_configured() {
             assert!(page.contains(&format!(
                 r#"data-songs="[&quot;{bucket}/5day%20Songs/Some%20Band%20-%20First%20Song.mp3&quot;]""#
             )));
-            assert_eq!(page.matches("music-toggle").count(), 2);
+            assert_eq!(page.matches("music-toggle").count(), 1);
             assert_eq!(page.matches("<audio").count(), 1);
 
-            // Every other page has the header's, and a page swapped into this one no player.
+            // Every page has the header's, and a page swapped into this one no player.
             let open = |path: &str, htmx: bool| {
                 let mut request = Request::get(path);
                 if htmx {
@@ -82,7 +82,7 @@ async fn music_is_offered_and_allowed_only_when_configured() {
             assert_eq!(help.matches("music-toggle").count(), 1);
             assert_eq!(help.matches("<audio").count(), 1);
             let lobby = open("/competitions", true).await;
-            assert_eq!(lobby.matches("music-toggle").count(), 1);
+            assert!(!lobby.contains("music-toggle"));
             assert!(!lobby.contains("<audio"));
         } else {
             assert!(policy.contains("media-src 'self';"), "{policy}");
