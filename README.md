@@ -341,7 +341,7 @@ regional NOAA GOES loops of the last 4 to 8 hours (refreshing from `/watch/loops
 tabs), while its **Satellite Classics** channel plays clips from `ui_settings.loops`. Operators can curate either
 channel's lineup from `/admin/watch-videos`.
 
-Its **City cam** channel plays a live traffic camera in each city listed in
+Its **Live Look** channel plays a live traffic camera in each city listed in
 `crates/coordinator-templates/src/pages/watch/cams.rs`: public HLS streams that state and city
 transportation departments publish. Browsers fetch them from the agency directly, through the
 vendored hls.js. Each camera's origin joins the public

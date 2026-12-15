@@ -191,7 +191,7 @@ test("the tuner searches every city, and the room swaps monitors and goes theate
   await expect(page.locator("#watchRoom [data-theater]").filter({ visible: true })).toHaveCount(0);
 });
 
-test("the City cam channel plays the camera nearest the city in place of WeatherStar", async ({
+test("Live Look offers the tuned city's camera and lists every city that has one", async ({
   page,
 }) => {
   await page.goto("/");
@@ -199,16 +199,23 @@ test("the City cam channel plays the camera nearest the city in place of Weather
   const first = page.locator("#watchRoom .monitor").first();
   await expect(first).toBeVisible({ timeout: 10000 });
 
-  // The Camera list starts at the camera nearest the city the tuner shows.
+  // The Showing list names the camera of the city the tuner shows, else how many cities have one.
   await first.locator(".tune").click();
+  const live = first.locator("select[name=channel] option[value=cam]");
+  await first.locator("select[name=city]").selectOption("Kansas City, MO");
+  await expect(live).toHaveText(/^Live Look · \d+ cities$/);
   await first.locator("select[name=city]").selectOption("Seattle, WA");
+  await expect(live).toHaveText("Live Look: Seattle, WA");
+
+  // Picking it swaps the city search for a list of the cities with cameras, at this one's.
   await first.locator("select[name=channel]").selectOption("cam");
   await expect(first.locator(".tuner-city")).toBeHidden();
+  await expect(first.locator(".tuner-cam")).toBeVisible();
   await expect(first.locator("select[name=cam]")).toHaveValue("Seattle, WA");
   await first.getByRole("button", { name: "Tune in" }).click();
 
   await expect(first.locator(".plate-city")).toHaveText("Seattle, WA");
-  await expect(first.locator(".plate-channel")).toHaveText("City cam");
+  await expect(first.locator(".plate-channel")).toHaveText("Live Look");
   await expect(first.locator("iframe")).toHaveAttribute("src", "about:blank");
   await expect(first.locator(".cam")).toBeVisible();
   await expect(first.locator(".cam .loop-title")).toHaveText("3rd Ave & Columbia St");

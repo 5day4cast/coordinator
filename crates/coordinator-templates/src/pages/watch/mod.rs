@@ -419,9 +419,10 @@ fn monitor(channel: usize, cities: &[TuningGroup], entries: &[TrackedEntry]) -> 
                         }
                     }
                 }
-                // The City cam channel follows a camera instead of a city.
+                // The City cam channel follows a camera instead of a city, from a list of only the
+                // cities that have one.
                 label class="tuner-cam" hidden {
-                    "Camera"
+                    "City"
                     select name="cam" {
                         @for cam in CITY_CAMS {
                             option value=(cam.city) data-city=(cam.city) data-lat=(cam.lat)

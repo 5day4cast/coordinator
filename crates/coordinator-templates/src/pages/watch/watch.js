@@ -575,7 +575,7 @@ const ROOM_CHANNELS = {
   // Manually curated highlight clips from the site's media folder.
   highlights: { label: "Satellite Classics", displays: [], loops: "highlights", credit: "CSU/CIRA & NOAA" },
   // A live traffic camera in a city, so the room sees its weather on the ground right now.
-  cam: { label: "City cam", displays: [], follows: "cam" },
+  cam: { label: "Live Look", displays: [], follows: "cam" },
 };
 
 // Each monitor's channel until the player tunes it. A site with no satellite loops shows the
@@ -590,6 +590,9 @@ const ROOM_LOOPS_RETRY_MS = 30_000;
 const ROOM_LOOP_CREDIT = "CSU/CIRA & NOAA";
 // How long a camera whose stream failed waits before it starts over, in milliseconds.
 const ROOM_CAM_RETRY_MS = 15_000;
+// A camera this many miles from a city counts as the city's own, since a city's weather station
+// often sits at its airport, well out of downtown.
+const ROOM_CAM_MILES = 30;
 
 // A double tap is two taps this close together, in milliseconds.
 const ROOM_DOUBLE_TAP_MS = 350;
@@ -1028,17 +1031,40 @@ async function roomPlayCam(monitor, cam) {
   video.play().catch(() => {});
 }
 
-// Selects, in a tuner's Camera list, the camera nearest `place`.
-function roomNearestCam(tuner, place) {
-  const select = tuner.querySelector("select[name=cam]");
-  const away = (option) =>
-    Math.hypot(
-      Number(option.dataset.lat) - place.lat,
-      (Number(option.dataset.lon) - place.lon) * Math.cos((place.lat * Math.PI) / 180),
-    );
-  select.value = [...select.options].reduce((near, option) =>
-    away(option) < away(near) ? option : near,
-  ).value;
+// The camera within ROOM_CAM_MILES of `place`, the nearest if there are several, by its city.
+function roomCamNear(place) {
+  let near;
+  let nearest = ROOM_CAM_MILES;
+  for (const [city, cam] of roomFollowed.cam) {
+    const miles =
+      69 *
+      Math.hypot(
+        Number(cam.lat) - place.lat,
+        (Number(cam.lon) - place.lon) * Math.cos((place.lat * Math.PI) / 180),
+      );
+    if (miles <= nearest) {
+      near = city;
+      nearest = miles;
+    }
+  }
+  return near;
+}
+
+// The city a tuner's City list shows, which its search blanks while the player types.
+function roomTunerPlace(tuner) {
+  const option = tuner.querySelector("select[name=city]").selectedOptions[0];
+  return option && { lat: Number(option.dataset.lat), lon: Number(option.dataset.lon) };
+}
+
+// Names, in a tuner's Showing list, the camera of the city it shows, or else how many cities have
+// one, so a player sees which cities they can watch without guessing.
+function roomLabelCam(tuner) {
+  const option = tuner.querySelector("select[name=channel] option[value=cam]");
+  if (!option) return;
+  const place = roomTunerPlace(tuner);
+  const near = place && roomCamNear(place);
+  const { label } = ROOM_CHANNELS.cam;
+  option.textContent = near ? `${label}: ${near}` : `${label} · ${roomFollowed.cam.size} cities`;
 }
 
 function roomRender(room, state) {
@@ -1096,6 +1122,7 @@ function roomTuneButtons(tuner) {
 function roomShowTuner(monitor, open) {
   const tuner = monitor.querySelector(".tuner");
   tuner.hidden = !open;
+  if (open) roomLabelCam(tuner);
   for (const button of roomTuneButtons(tuner)) {
     button.setAttribute("aria-expanded", String(open));
   }
@@ -1316,15 +1343,12 @@ function roomWireMonitor(room, monitor, index, state, update) {
     .addEventListener("click", () => roomShowTuner(monitor, tuner.hidden));
   channel.addEventListener("change", () => {
     roomShowTunerFields(tuner, channel.value);
-    // A camera starts at the one nearest the city the tuner shows.
-    if (channel.value === "cam") {
-      const place = city.selectedOptions[0];
-      const near = place
-        ? { lat: Number(place.dataset.lat), lon: Number(place.dataset.lon) }
-        : state.monitors[index];
-      roomNearestCam(tuner, near);
-    }
+    // The cameras' own City list starts at the camera of the city the tuner showed.
+    const place = roomTunerPlace(tuner) ?? state.monitors[index];
+    const near = channel.value === "cam" && roomCamNear(place);
+    if (near) tuner.querySelector("select[name=cam]").value = near;
   });
+  city.addEventListener("change", () => roomLabelCam(tuner));
   tuner.addEventListener("submit", (event) => {
     event.preventDefault();
     const { follows } = ROOM_CHANNELS[channel.value];
