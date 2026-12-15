@@ -1,10 +1,10 @@
-//! Alerts for new feedback, pushed to ntfy. One push at most every [`PUSH_EVERY`]; messages
+//! Alerts for new feedback, pushed to ntfy. One push at most every `PUSH_EVERY`; messages
 //! that arrive in between are folded into the next push as "+N more". A failed push leaves
 //! its messages unnotified, so the next tick tries again, until they are a day old.
 //!
 //! Email goes through ntfy too: with `notify_email` set, each push carries ntfy's `Email`
 //! header. A server without email refuses that header, and so does one whose email allowance
-//! is used up; the push is sent again without it, and email stays off for [`EMAIL_PAUSE`].
+//! is used up; the push is sent again without it, and email stays off for `EMAIL_PAUSE`.
 
 use std::{
     io::Read,
@@ -19,17 +19,17 @@ use tokio_util::{sync::CancellationToken, task::TaskTracker};
 use zeroize::Zeroizing;
 
 use coordinator_config::FeedbackSettings;
+use coordinator_infra::lease_store::WorkerLeases;
 
 use super::{excerpt, FeedbackRow, FeedbackStore, DUPLICATE_WINDOW_SECS};
-use crate::domain::WorkerLeases;
 
 /// The shortest time between two pushes.
-pub const PUSH_EVERY: Duration = Duration::from_secs(120);
+const PUSH_EVERY: Duration = Duration::from_secs(120);
 /// How often unnotified messages are looked for.
 const TICK: Duration = Duration::from_secs(15);
 /// How long email stays off after ntfy refuses it: long enough for its hourly email
 /// allowance to refill, short enough that email set up later is picked up without a restart.
-pub const EMAIL_PAUSE: Duration = Duration::from_secs(3600);
+const EMAIL_PAUSE: Duration = Duration::from_secs(3600);
 /// Messages older than this are not pushed any more.
 const GIVE_UP_AFTER_SECS: i64 = DUPLICATE_WINDOW_SECS;
 /// Characters of a message a push carries.
@@ -41,14 +41,14 @@ const LEASE: &str = "feedback-alerts";
 
 /// What one push says.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Push {
-    pub body: String,
-    pub click: Option<String>,
+struct Push {
+    body: String,
+    click: Option<String>,
 }
 
 /// The push for `rows`, oldest first: the first message's excerpt and page, and how many
 /// more arrived.
-pub fn push_for(rows: &[FeedbackRow], admin_url: Option<&str>) -> Option<Push> {
+fn push_for(rows: &[FeedbackRow], admin_url: Option<&str>) -> Option<Push> {
     let first = rows.first()?;
     let mut body = excerpt(&first.message, EXCERPT_CHARS);
     body.push('\n');
@@ -109,7 +109,7 @@ impl FeedbackAlerts {
     }
 
     /// Send one push, with the `Email` header unless the server refused it recently.
-    pub async fn send(&self, push: &Push) -> anyhow::Result<()> {
+    async fn send(&self, push: &Push) -> anyhow::Result<()> {
         let email = self.email.as_deref().filter(|_| !self.email_paused());
         match self.post(push, email).await {
             Err(Refusal::Email) => {
@@ -170,7 +170,7 @@ impl FeedbackAlerts {
         Err(Refusal::Other(anyhow!("ntfy answered {status}")))
     }
 
-    /// Push unnotified messages every [`TICK`], at most once per [`PUSH_EVERY`], on the
+    /// Push unnotified messages every `TICK`, at most once per `PUSH_EVERY`, on the
     /// coordinator that holds the alerts lease.
     pub fn spawn(
         self: Arc<Self>,

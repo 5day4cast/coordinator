@@ -1052,7 +1052,7 @@ mod tests {
     fn watcher(store: &CompetitionStore, address: std::net::SocketAddr) -> PayoutWatcher {
         PayoutWatcher {
             leases: Arc::new(crate::domain::WorkerLeases::new(
-                Arc::new(store.clone()),
+                store.db_connection(),
                 "test".into(),
                 Duration::from_secs(30),
             )),

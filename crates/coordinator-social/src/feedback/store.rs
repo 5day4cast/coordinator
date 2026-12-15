@@ -2,9 +2,10 @@ use sqlx::{sqlite::SqliteRow, Row};
 use time::{format_description::BorrowedFormatItem, macros::format_description, OffsetDateTime};
 use uuid::Uuid;
 
-pub use coordinator_core::feedback::{FeedbackRow, FeedbackStatus, UnknownFeedbackStatus};
+use coordinator_core::feedback::{FeedbackRow, FeedbackStatus, UnknownFeedbackStatus};
+use coordinator_infra::db::DBConnection;
 
-use crate::{domain::Error, infra::db::DBConnection};
+use crate::SocialError as Error;
 
 /// How times are written: UTC, one fixed width, so they sort as text and use the index.
 const STORED_TIME: &[BorrowedFormatItem<'static>] =
@@ -203,7 +204,7 @@ impl FeedbackStore {
     }
 
     /// Messages received at or after `since` whose alert has not gone out, oldest first.
-    pub async fn unnotified(
+    pub(crate) async fn unnotified(
         &self,
         since: OffsetDateTime,
         limit: i64,
@@ -223,7 +224,11 @@ impl FeedbackStore {
     }
 
     /// Note that the alert for `ids` went out at `at`.
-    pub async fn mark_notified(&self, ids: Vec<Uuid>, at: OffsetDateTime) -> Result<(), Error> {
+    pub(crate) async fn mark_notified(
+        &self,
+        ids: Vec<Uuid>,
+        at: OffsetDateTime,
+    ) -> Result<(), Error> {
         if ids.is_empty() {
             return Ok(());
         }
@@ -249,7 +254,7 @@ mod tests {
     use time::macros::datetime;
 
     use super::*;
-    use crate::infra::db::{DatabasePoolConfig, DatabaseType};
+    use coordinator_infra::db::{DatabasePoolConfig, DatabaseType};
 
     async fn store() -> (TempDir, FeedbackStore) {
         let dir = tempfile::tempdir().unwrap();

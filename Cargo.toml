@@ -5,6 +5,7 @@ members = [
     "crates/coordinator-config",
     "crates/coordinator-infra",
     "crates/coordinator-metrics",
+    "crates/coordinator-social",
     "crates/coordinator-templates",
     "crates/coordinator-ui-assets",
     "crates/coordinator-core",
@@ -23,7 +24,7 @@ members = [
 ]
 # Nitro enclave and VSock relay binaries build only when selected explicitly.
 default-members = [
-    "crates/coordinator", "crates/coordinator-cli", "crates/coordinator-config", "crates/coordinator-infra", "crates/coordinator-metrics", "crates/coordinator-templates", "crates/coordinator-ui-assets", "crates/coordinator-core",
+    "crates/coordinator", "crates/coordinator-cli", "crates/coordinator-config", "crates/coordinator-infra", "crates/coordinator-metrics", "crates/coordinator-social", "crates/coordinator-templates", "crates/coordinator-ui-assets", "crates/coordinator-core",
     "crates/coordinator-wasm", "crates/synth", "crates/coordinator-escrow",
     "crates/coordinator-ark-escrow", "crates/coordinator-ark", "crates/coordinator-ark-swap",
     "crates/coordinator-recover", "crates/coordinator-recover-wasm",
@@ -45,6 +46,7 @@ coordinator = { path = "crates/coordinator" }
 coordinator-config = { path = "crates/coordinator-config" }
 coordinator-infra = { path = "crates/coordinator-infra" }
 coordinator-metrics = { path = "crates/coordinator-metrics" }
+coordinator-social = { path = "crates/coordinator-social" }
 coordinator-templates = { path = "crates/coordinator-templates" }
 coordinator-ui-assets = { path = "crates/coordinator-ui-assets" }
 coordinator-core = { path = "crates/coordinator-core" }

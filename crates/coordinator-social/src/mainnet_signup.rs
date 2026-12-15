@@ -1,14 +1,14 @@
 //! Email addresses submitted for the mainnet launch announcement.
-use crate::{
-    domain::{
-        feedback::{FeedbackLimits, FEEDBACK_POW_BITS, FEEDBACK_POW_MAX_BITS, FEEDBACK_POW_STEP},
-        Error, SignupPow,
-    },
-    infra::db::DBConnection,
-};
+pub use coordinator_core::mainnet_signup::SignupRow;
+use coordinator_core::mainnet_signup::MAX_EMAIL_BYTES;
+use coordinator_infra::db::DBConnection;
 use time::{format_description::well_known::Rfc3339, OffsetDateTime};
 
-pub use coordinator_core::mainnet_signup::{SignupRow, MAX_EMAIL_BYTES};
+use crate::{
+    feedback::{FeedbackLimits, FEEDBACK_POW_BITS, FEEDBACK_POW_MAX_BITS, FEEDBACK_POW_STEP},
+    users::SignupPow,
+    SocialError as Error,
+};
 
 pub struct MainnetSignup {
     pub enabled: bool,

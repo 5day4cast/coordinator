@@ -1,0 +1,56 @@
+[package]
+name = "coordinator-social"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "User accounts, authentication proof-of-work, feedback, mainnet signups, and watch-video curation for coordinator"
+
+[features]
+default = []
+# Expose test-only constants (e.g. lower FEEDBACK_POW_BITS for integration tests).
+test-support = []
+
+[dependencies]
+coordinator-config.workspace = true
+coordinator-core.workspace = true
+coordinator-infra.workspace = true
+coordinator-metrics.workspace = true
+
+# HTTP (feedback ntfy alerts)
+reqwest.workspace = true
+
+# Async
+tokio.workspace = true
+tokio-util.workspace = true
+
+# Serialization
+serde.workspace = true
+serde_json.workspace = true
+
+# Database
+sqlx.workspace = true
+sole-writer.workspace = true
+
+# Logging & Error handling
+anyhow.workspace = true
+log.workspace = true
+thiserror.workspace = true
+
+# Crypto / Auth
+argon2 = "0.5"
+hmac = "0.12"
+rand.workspace = true
+sha2.workspace = true
+
+# Time & Utilities
+base64.workspace = true
+time.workspace = true
+uuid.workspace = true
+zeroize.workspace = true
+
+[dev-dependencies]
+axum.workspace = true
+coordinator-infra = { workspace = true, features = ["test-support"] }
+hex.workspace = true
+tempfile = "3"

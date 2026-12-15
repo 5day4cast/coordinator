@@ -632,6 +632,141 @@ class LocalGateScopingTest(unittest.TestCase):
         )
         self.assertIn("ui-unit: skipping (no matching changed files)", stdout)
 
+    def test_social_crate_non_auth_scopes_and_skips_fuzz_proptest_and_ui_unit(self):
+        stdout, _, cmds = self.run_gate(
+            env_overrides={
+                "ORDER_UP_TIER": "scoped",
+                "ORDER_UP_PACKAGES": "coordinator coordinator-social",
+                "ORDER_UP_CARGO_P_ARGS": "-p coordinator -p coordinator-social",
+                "ORDER_UP_CHANGED_FILES": "crates/coordinator-social/src/feedback/store.rs",
+            }
+        )
+        self.assertEqual(
+            cmds,
+            [
+                ["cargo", "fmt", "--all", "--check"],
+                [
+                    "cargo",
+                    "clippy",
+                    "--locked",
+                    "-p",
+                    "coordinator",
+                    "-p",
+                    "coordinator-social",
+                    "--all-targets",
+                    "--",
+                    "-D",
+                    "warnings",
+                    "-A",
+                    "clippy::double_must_use",
+                ],
+                [
+                    "cargo",
+                    "nextest",
+                    "run",
+                    "--locked",
+                    "-p",
+                    "coordinator",
+                    "-p",
+                    "coordinator-social",
+                    "--no-tests=fail",
+                ],
+                [
+                    "cargo",
+                    "test",
+                    "--locked",
+                    "-p",
+                    "coordinator",
+                    "-p",
+                    "coordinator-social",
+                    "--doc",
+                ],
+            ],
+        )
+        self.assertIn("fuzz: skipping (no matching changed files)", stdout)
+        self.assertIn("proptest: skipping (no matching changed files)", stdout)
+        self.assertIn("ui-unit: skipping (no matching changed files)", stdout)
+
+    def test_social_crate_users_auth_path_runs_fuzz_and_proptest(self):
+        for changed in (
+            "crates/coordinator-social/src/users/password.rs",
+            "crates/coordinator-social/src/lib.rs",
+            "crates/coordinator-social/Cargo.toml",
+        ):
+            with self.subTest(changed=changed):
+                stdout, _, cmds = self.run_gate(
+                    env_overrides={
+                        "ORDER_UP_TIER": "scoped",
+                        "ORDER_UP_PACKAGES": "coordinator coordinator-social",
+                        "ORDER_UP_CARGO_P_ARGS": "-p coordinator -p coordinator-social",
+                        "ORDER_UP_CHANGED_FILES": changed,
+                    }
+                )
+                self.assertEqual(
+                    cmds,
+                    [
+                        ["cargo", "fmt", "--all", "--check"],
+                        [
+                            "nix",
+                            "develop",
+                            ".#fuzz",
+                            "--no-update-lock-file",
+                            "--command",
+                            "bash",
+                            "scripts/fuzz/fuzz.sh",
+                            "check",
+                        ],
+                        [
+                            "cargo",
+                            "clippy",
+                            "--locked",
+                            "-p",
+                            "coordinator",
+                            "-p",
+                            "coordinator-social",
+                            "--all-targets",
+                            "--",
+                            "-D",
+                            "warnings",
+                            "-A",
+                            "clippy::double_must_use",
+                        ],
+                        [
+                            "env",
+                            "PROPTEST_CASES=256",
+                            "cargo",
+                            "test",
+                            "--locked",
+                            "-p",
+                            "coordinator",
+                            "--test",
+                            "properties",
+                        ],
+                        [
+                            "cargo",
+                            "nextest",
+                            "run",
+                            "--locked",
+                            "-p",
+                            "coordinator",
+                            "-p",
+                            "coordinator-social",
+                            "--no-tests=fail",
+                        ],
+                        [
+                            "cargo",
+                            "test",
+                            "--locked",
+                            "-p",
+                            "coordinator",
+                            "-p",
+                            "coordinator-social",
+                            "--doc",
+                        ],
+                    ],
+                )
+                self.assertIn("ui-unit: skipping (no matching changed files)", stdout)
+
     def test_custody_path_runs_full_coordinator_proptest_and_fuzz(self):
         _, _, cmds = self.run_gate(
             env_overrides={

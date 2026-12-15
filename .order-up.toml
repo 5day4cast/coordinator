@@ -54,12 +54,10 @@ crap_scope = "changed-files"
 crate = "coordinator"
 paths = [
   "crates/coordinator/src/domain/leaderboard/**",
-  "crates/coordinator/src/domain/feedback/**",
-  "crates/coordinator/src/domain/mainnet_signup.rs",
   "crates/coordinator/src/api/routes/pages/feedback.rs",
   "crates/coordinator/src/api/routes/pages/mainnet_signup.rs",
 ]
-nextest_filter = "test(domain::leaderboard::) or test(domain::feedback::) or test(domain::mainnet_signup::) or test(api::routes::pages::feedback::) or test(api::routes::pages::leaderboard_tests::) or test(api::routes::pages::mainnet_signup::) or test(startup_tests::feedback_) or test(startup_tests::mainnet_signup_)"
+nextest_filter = "test(domain::leaderboard::) or test(api::routes::pages::feedback::) or test(api::routes::pages::leaderboard_tests::) or test(api::routes::pages::mainnet_signup::) or test(startup_tests::feedback_) or test(startup_tests::mainnet_signup_)"
 crap_scope = "changed-files"
 
 [stages.fmt]
@@ -102,6 +100,9 @@ paths = [
   "crates/coordinator-infra/**",
   "crates/coordinator-payout-witness/**",
   "crates/coordinator-recover/**",
+  "crates/coordinator-social/src/users/**",
+  "crates/coordinator-social/src/lib.rs",
+  "crates/coordinator-social/Cargo.toml",
   "crates/coordinator/src/domain/competitions/**",
   "crates/coordinator/src/startup.rs",
   "crates/coordinator/src/config.rs",
@@ -157,6 +158,9 @@ paths = [
   "crates/coordinator-infra/**",
   "crates/coordinator-payout-witness/**",
   "crates/coordinator-recover/**",
+  "crates/coordinator-social/src/users/**",
+  "crates/coordinator-social/src/lib.rs",
+  "crates/coordinator-social/Cargo.toml",
   "crates/coordinator/src/domain/competitions/**",
   "crates/coordinator/src/startup.rs",
   "crates/coordinator/src/config.rs",
@@ -198,6 +202,9 @@ paths = [
   "crates/coordinator-infra/**",
   "crates/coordinator-payout-witness/**",
   "crates/coordinator-recover/**",
+  "crates/coordinator-social/src/users/**",
+  "crates/coordinator-social/src/lib.rs",
+  "crates/coordinator-social/Cargo.toml",
 ]
 always_on = ["Cargo.toml", "Cargo.lock", "flake.nix", "flake.lock"]
 

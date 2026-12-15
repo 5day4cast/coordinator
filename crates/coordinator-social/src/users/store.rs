@@ -3,14 +3,12 @@ use sqlx::{sqlite::SqliteRow, FromRow, Row};
 use time::OffsetDateTime;
 
 use coordinator_core::RegisterPayload;
+use coordinator_infra::db::{parse_required_datetime, DBConnection};
 
-use crate::{
-    domain::Error,
-    infra::db::{parse_required_datetime, DBConnection},
-};
+use crate::SocialError as Error;
 
 /// Maximum number of passkey backup copies allowed per account.
-pub const MAX_PASSKEY_COPIES_PER_USER: i64 = 16;
+const MAX_PASSKEY_COPIES_PER_USER: i64 = 16;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StoredPasskeyCopy {
@@ -87,12 +85,12 @@ impl UserStore {
         Self { db_connection }
     }
 
-    pub async fn ping(&self) -> Result<(), sqlx::Error> {
+    pub(crate) async fn ping(&self) -> Result<(), sqlx::Error> {
         self.db_connection.ping().await
     }
 
     #[sole_writer::write(db = self.db_connection, conn, now)]
-    pub async fn register_user(
+    pub(crate) async fn register_user(
         &self,
         nostr_pubkey: String,
         user: RegisterPayload,
@@ -119,7 +117,7 @@ impl UserStore {
         Ok(user)
     }
 
-    pub async fn login(&self, pubkey: String) -> Result<User, Error> {
+    pub(crate) async fn login(&self, pubkey: String) -> Result<User, Error> {
         let user = sqlx::query_as::<_, User>(
             "SELECT
                 nostr_pubkey,
@@ -141,88 +139,8 @@ impl UserStore {
         user.ok_or_else(|| Error::NotFound(format!("User not found with pubkey: {}", pubkey)))
     }
 
-    pub async fn update_user(
-        &self,
-        nostr_pubkey: &str,
-        user: RegisterPayload,
-    ) -> Result<User, Error> {
-        self.update_user_owned(nostr_pubkey.to_string(), user).await
-    }
-
-    #[sole_writer::write(db = self.db_connection, conn, now)]
-    async fn update_user_owned(
-        &self,
-        nostr_pubkey: String,
-        user: RegisterPayload,
-    ) -> Result<User, Error> {
-        let updated = sqlx::query_as::<_, User>(
-            "UPDATE user
-             SET encrypted_bitcoin_private_key = ?,
-                 network = ?,
-                 updated_at = ?
-             WHERE nostr_pubkey = ?
-             RETURNING nostr_pubkey, encrypted_bitcoin_private_key, network, username, password_hash, encrypted_nsec, lightning_address, created_at, updated_at",
-        )
-        .bind(user.encrypted_bitcoin_private_key)
-        .bind(user.network)
-        .bind(now)
-        .bind(&nostr_pubkey)
-        .fetch_optional(&mut *conn)
-        .await?;
-        updated
-            .ok_or_else(|| Error::NotFound(format!("User not found with pubkey: {}", nostr_pubkey)))
-    }
-
-    pub async fn delete_user(&self, nostr_pubkey: &str) -> Result<(), Error> {
-        self.delete_user_owned(nostr_pubkey.to_string()).await
-    }
-
-    #[sole_writer::write(db = self.db_connection, conn)]
-    async fn delete_user_owned(&self, nostr_pubkey: String) -> Result<(), Error> {
-        let result = sqlx::query("DELETE FROM user WHERE nostr_pubkey = ?")
-            .bind(&nostr_pubkey)
-            .execute(&mut *conn)
-            .await?;
-        if result.rows_affected() == 0 {
-            return Err(Error::NotFound(format!(
-                "User not found with pubkey: {}",
-                nostr_pubkey
-            )));
-        }
-        Ok(())
-    }
-
-    pub async fn get_all_users(&self) -> Result<Vec<User>, Error> {
-        let users = sqlx::query_as::<_, User>(
-            r#"SELECT
-                nostr_pubkey,
-                encrypted_bitcoin_private_key,
-                network,
-                username,
-                password_hash,
-                encrypted_nsec,
-                lightning_address,
-                created_at,
-                updated_at
-            FROM user
-            ORDER BY created_at DESC"#,
-        )
-        .fetch_all(self.db_connection.read())
-        .await?;
-
-        Ok(users)
-    }
-
-    pub async fn get_user_count(&self) -> Result<i64, Error> {
-        let result: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM user")
-            .fetch_one(self.db_connection.read())
-            .await?;
-
-        Ok(result)
-    }
-
     /// Accounts created at or after `since`. The sign-up proof of work grows harder with it.
-    pub async fn count_signups_since(&self, since: OffsetDateTime) -> Result<u64, Error> {
+    pub(crate) async fn count_signups_since(&self, since: OffsetDateTime) -> Result<u64, Error> {
         // julianday reads both the RFC 3339 timestamps rows are written with and SQLite's own.
         let count: i64 = sqlx::query_scalar(
             "SELECT COUNT(*) FROM user WHERE julianday(created_at) >= julianday(?)",
@@ -233,7 +151,7 @@ impl UserStore {
         Ok(u64::try_from(count).unwrap_or_default())
     }
 
-    pub async fn get_username_by_pubkey(
+    pub(crate) async fn get_username_by_pubkey(
         &self,
         nostr_pubkey: &str,
     ) -> Result<Option<String>, Error> {
@@ -248,7 +166,7 @@ impl UserStore {
     }
 
     /// The name the player shows on leaderboards, if they chose one.
-    pub async fn get_display_name_by_pubkey(
+    pub(crate) async fn get_display_name_by_pubkey(
         &self,
         nostr_pubkey: &str,
     ) -> Result<Option<String>, Error> {
@@ -271,7 +189,7 @@ impl UserStore {
     /// appear as them, and would then hold that name against its owner, since the leaderboard
     /// name index is unique. The comparison is case-insensitive in both columns, so `Alice`
     /// cannot stand in for `alice`.
-    pub async fn display_name_taken(
+    pub(crate) async fn display_name_taken(
         &self,
         display_name: &str,
         nostr_pubkey: &str,
@@ -290,7 +208,7 @@ impl UserStore {
     }
 
     /// Sets or, with `None`, clears the name the player shows on leaderboards.
-    pub async fn update_display_name(
+    pub(crate) async fn update_display_name(
         &self,
         nostr_pubkey: &str,
         display_name: Option<String>,
@@ -341,7 +259,10 @@ impl UserStore {
     }
 
     /// The avatar shown after the player's name, if they picked one.
-    pub async fn get_avatar_by_pubkey(&self, nostr_pubkey: &str) -> Result<Option<String>, Error> {
+    pub(crate) async fn get_avatar_by_pubkey(
+        &self,
+        nostr_pubkey: &str,
+    ) -> Result<Option<String>, Error> {
         let avatar: Option<String> =
             sqlx::query_scalar("SELECT avatar FROM user WHERE nostr_pubkey = ?")
                 .bind(nostr_pubkey)
@@ -352,7 +273,7 @@ impl UserStore {
     }
 
     /// Sets or, with `None`, clears the avatar shown after the player's name.
-    pub async fn update_avatar(
+    pub(crate) async fn update_avatar(
         &self,
         nostr_pubkey: &str,
         avatar: Option<String>,
@@ -385,7 +306,7 @@ impl UserStore {
         Ok(())
     }
 
-    pub async fn get_recovery_kit_downloaded_at(
+    pub(crate) async fn get_recovery_kit_downloaded_at(
         &self,
         nostr_pubkey: &str,
     ) -> Result<Option<i64>, Error> {
@@ -398,7 +319,7 @@ impl UserStore {
         Ok(downloaded_at.flatten())
     }
 
-    pub async fn record_recovery_kit_downloaded(
+    pub(crate) async fn record_recovery_kit_downloaded(
         &self,
         nostr_pubkey: &str,
         downloaded_at: i64,
@@ -427,7 +348,7 @@ impl UserStore {
         Ok(())
     }
 
-    pub async fn add_passkey_copy(
+    pub(crate) async fn add_passkey_copy(
         &self,
         nostr_pubkey: &str,
         copy: &StoredPasskeyCopy,
@@ -498,7 +419,7 @@ impl UserStore {
             .collect()
     }
 
-    pub async fn get_passkey_copies(
+    pub(crate) async fn get_passkey_copies(
         &self,
         nostr_pubkey: &str,
     ) -> Result<Vec<StoredPasskeyCopy>, Error> {
@@ -515,7 +436,7 @@ impl UserStore {
             .collect()
     }
 
-    pub async fn has_passkey(&self, nostr_pubkey: &str) -> Result<bool, Error> {
+    pub(crate) async fn has_passkey(&self, nostr_pubkey: &str) -> Result<bool, Error> {
         let exists: i64 =
             sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM user_passkeys WHERE nostr_pubkey = ?)")
                 .bind(nostr_pubkey)
@@ -524,7 +445,7 @@ impl UserStore {
         Ok(exists == 1)
     }
 
-    pub async fn get_recovery_key_saved_at(
+    pub(crate) async fn get_recovery_key_saved_at(
         &self,
         nostr_pubkey: &str,
     ) -> Result<Option<i64>, Error> {
@@ -536,7 +457,7 @@ impl UserStore {
         Ok(saved_at.flatten())
     }
 
-    pub async fn mark_recovery_key_saved(
+    pub(crate) async fn mark_recovery_key_saved(
         &self,
         nostr_pubkey: &str,
         saved_at: i64,
@@ -569,64 +490,11 @@ impl UserStore {
         Ok(())
     }
 
-    pub async fn user_exists(&self, nostr_pubkey: &str) -> Result<bool, Error> {
-        let result: i64 =
-            sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM user WHERE nostr_pubkey = ?)")
-                .bind(nostr_pubkey)
-                .fetch_one(self.db_connection.read())
-                .await?;
-
-        Ok(result == 1)
-    }
-
-    pub async fn get_users_by_network(&self, network: &str) -> Result<Vec<User>, Error> {
-        let users = sqlx::query_as::<_, User>(
-            r#"SELECT
-                nostr_pubkey,
-                encrypted_bitcoin_private_key,
-                network,
-                username,
-                password_hash,
-                encrypted_nsec,
-                lightning_address,
-                created_at,
-                updated_at
-            FROM user
-            WHERE network = ?1
-            ORDER BY created_at DESC"#,
-        )
-        .bind(network)
-        .fetch_all(self.db_connection.read())
-        .await?;
-
-        Ok(users)
-    }
-
-    pub async fn get_recent_users(&self, limit: i64) -> Result<Vec<User>, Error> {
-        let users = sqlx::query_as::<_, User>(
-            r#"SELECT
-                nostr_pubkey,
-                encrypted_bitcoin_private_key,
-                network,
-                username,
-                password_hash,
-                encrypted_nsec,
-                lightning_address,
-                created_at,
-                updated_at
-            FROM user
-            ORDER BY created_at DESC
-            LIMIT ?1"#,
-        )
-        .bind(limit)
-        .fetch_all(self.db_connection.read())
-        .await?;
-
-        Ok(users)
-    }
-
     #[sole_writer::write(db = self.db_connection, conn, now)]
-    pub async fn register_username_user(&self, user: NewUsernameUser) -> Result<User, Error> {
+    pub(crate) async fn register_username_user(
+        &self,
+        user: NewUsernameUser,
+    ) -> Result<User, Error> {
         let NewUsernameUser {
             nostr_pubkey,
             username,
@@ -680,7 +548,7 @@ impl UserStore {
         Ok(user)
     }
 
-    pub async fn get_user_by_username(&self, username: &str) -> Result<User, Error> {
+    pub(crate) async fn get_user_by_username(&self, username: &str) -> Result<User, Error> {
         let user = sqlx::query_as::<_, User>(
             "SELECT
                 nostr_pubkey,
@@ -702,17 +570,6 @@ impl UserStore {
         user.ok_or_else(|| Error::NotFound(format!("User not found with username: {}", username)))
     }
 
-    pub async fn username_exists(&self, username: &str) -> Result<bool, Error> {
-        let result: i64 = sqlx::query_scalar(
-            "SELECT EXISTS(SELECT 1 FROM user WHERE username = ? COLLATE NOCASE)",
-        )
-        .bind(username)
-        .fetch_one(self.db_connection.read())
-        .await?;
-
-        Ok(result == 1)
-    }
-
     /// The name this account is known by, its leaderboard name else its username, and the
     /// avatar shown after it. Each is `None` when the account has none, and both for an npub
     /// with no account.
@@ -722,7 +579,7 @@ impl UserStore {
     /// trips for the same answer. The SQL stays a literal, so there is no dynamic statement to
     /// audit; a caller resolving many keys calls this once per key, bounded by
     /// `MAX_NAME_LOOKUPS`.
-    pub async fn name_and_avatar_by_pubkey(
+    pub(crate) async fn name_and_avatar_by_pubkey(
         &self,
         nostr_pubkey: &str,
     ) -> Result<(Option<String>, Option<String>), Error> {
@@ -741,7 +598,7 @@ impl UserStore {
     /// Whether another account already shows as `username` through its leaderboard name. The
     /// mirror of [`Self::display_name_taken`]: one name, one uniqueness domain, so a sign-up
     /// cannot take a name another player is already known by.
-    pub async fn display_name_held(
+    pub(crate) async fn display_name_held(
         &self,
         username: &str,
         nostr_pubkey: &str,
@@ -760,7 +617,7 @@ impl UserStore {
         Ok(held == 1)
     }
 
-    pub async fn update_password(
+    pub(crate) async fn update_password(
         &self,
         nostr_pubkey: &str,
         new_password_hash: String,
@@ -806,7 +663,7 @@ impl UserStore {
         Ok(())
     }
 
-    pub async fn update_lightning_address(
+    pub(crate) async fn update_lightning_address(
         &self,
         nostr_pubkey: &str,
         lightning_address: String,
@@ -839,7 +696,7 @@ impl UserStore {
         Ok(())
     }
 
-    pub async fn get_pubkey_by_username(&self, username: &str) -> Result<String, Error> {
+    pub(crate) async fn get_pubkey_by_username(&self, username: &str) -> Result<String, Error> {
         let pubkey: Option<String> =
             sqlx::query_scalar("SELECT nostr_pubkey FROM user WHERE username = ? COLLATE NOCASE")
                 .bind(username)
@@ -848,52 +705,140 @@ impl UserStore {
 
         pubkey.ok_or_else(|| Error::NotFound(format!("User not found with username: {}", username)))
     }
+}
 
-    pub async fn update_username(&self, nostr_pubkey: &str, username: String) -> Result<(), Error> {
-        self.update_username_owned(nostr_pubkey.to_string(), username)
-            .await
+#[cfg(test)]
+impl UserStore {
+    async fn update_user(&self, nostr_pubkey: &str, user: RegisterPayload) -> Result<User, Error> {
+        self.update_user_owned(nostr_pubkey.to_string(), user).await
     }
 
     #[sole_writer::write(db = self.db_connection, conn, now)]
-    async fn update_username_owned(
+    async fn update_user_owned(
         &self,
         nostr_pubkey: String,
-        username: String,
-    ) -> Result<(), Error> {
-        let taken: i64 = sqlx::query_scalar(
-            "SELECT EXISTS(SELECT 1 FROM user
-             WHERE (username = ? COLLATE NOCASE OR display_name = ? COLLATE NOCASE)
-               AND nostr_pubkey != ?)",
-        )
-        .bind(&username)
-        .bind(&username)
-        .bind(&nostr_pubkey)
-        .fetch_one(&mut *conn)
-        .await?;
-        if taken == 1 {
-            return Err(Error::BadRequest("Username is already taken".to_string()));
-        }
-        let rows_affected = sqlx::query(
+        user: RegisterPayload,
+    ) -> Result<User, Error> {
+        let updated = sqlx::query_as::<_, User>(
             "UPDATE user
-             SET username = ?,
+             SET encrypted_bitcoin_private_key = ?,
+                 network = ?,
                  updated_at = ?
-             WHERE nostr_pubkey = ?",
+             WHERE nostr_pubkey = ?
+             RETURNING nostr_pubkey, encrypted_bitcoin_private_key, network, username, password_hash, encrypted_nsec, lightning_address, created_at, updated_at",
         )
-        .bind(username)
+        .bind(user.encrypted_bitcoin_private_key)
+        .bind(user.network)
         .bind(now)
         .bind(&nostr_pubkey)
-        .execute(&mut *conn)
-        .await?
-        .rows_affected();
+        .fetch_optional(&mut *conn)
+        .await?;
+        updated
+            .ok_or_else(|| Error::NotFound(format!("User not found with pubkey: {}", nostr_pubkey)))
+    }
 
-        if rows_affected == 0 {
+    async fn delete_user(&self, nostr_pubkey: &str) -> Result<(), Error> {
+        self.delete_user_owned(nostr_pubkey.to_string()).await
+    }
+
+    #[sole_writer::write(db = self.db_connection, conn)]
+    async fn delete_user_owned(&self, nostr_pubkey: String) -> Result<(), Error> {
+        let result = sqlx::query("DELETE FROM user WHERE nostr_pubkey = ?")
+            .bind(&nostr_pubkey)
+            .execute(&mut *conn)
+            .await?;
+        if result.rows_affected() == 0 {
             return Err(Error::NotFound(format!(
                 "User not found with pubkey: {}",
                 nostr_pubkey
             )));
         }
-
         Ok(())
+    }
+
+    async fn get_all_users(&self) -> Result<Vec<User>, Error> {
+        let users = sqlx::query_as::<_, User>(
+            r#"SELECT
+                nostr_pubkey,
+                encrypted_bitcoin_private_key,
+                network,
+                username,
+                password_hash,
+                encrypted_nsec,
+                lightning_address,
+                created_at,
+                updated_at
+            FROM user
+            ORDER BY created_at DESC"#,
+        )
+        .fetch_all(self.db_connection.read())
+        .await?;
+
+        Ok(users)
+    }
+
+    async fn get_user_count(&self) -> Result<i64, Error> {
+        let result: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM user")
+            .fetch_one(self.db_connection.read())
+            .await?;
+
+        Ok(result)
+    }
+
+    async fn user_exists(&self, nostr_pubkey: &str) -> Result<bool, Error> {
+        let result: i64 =
+            sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM user WHERE nostr_pubkey = ?)")
+                .bind(nostr_pubkey)
+                .fetch_one(self.db_connection.read())
+                .await?;
+
+        Ok(result == 1)
+    }
+
+    async fn get_users_by_network(&self, network: &str) -> Result<Vec<User>, Error> {
+        let users = sqlx::query_as::<_, User>(
+            r#"SELECT
+                nostr_pubkey,
+                encrypted_bitcoin_private_key,
+                network,
+                username,
+                password_hash,
+                encrypted_nsec,
+                lightning_address,
+                created_at,
+                updated_at
+            FROM user
+            WHERE network = ?1
+            ORDER BY created_at DESC"#,
+        )
+        .bind(network)
+        .fetch_all(self.db_connection.read())
+        .await?;
+
+        Ok(users)
+    }
+
+    async fn get_recent_users(&self, limit: i64) -> Result<Vec<User>, Error> {
+        let users = sqlx::query_as::<_, User>(
+            r#"SELECT
+                nostr_pubkey,
+                encrypted_bitcoin_private_key,
+                network,
+                username,
+                password_hash,
+                encrypted_nsec,
+                lightning_address,
+                created_at,
+                updated_at
+            FROM user
+            ORDER BY created_at DESC
+            LIMIT ?1"#,
+        )
+        .bind(limit)
+        .fetch_all(self.db_connection.read())
+        .await?;
+
+        Ok(users)
     }
 }
 
@@ -902,7 +847,7 @@ mod tests {
     use tempfile::TempDir;
 
     use super::*;
-    use crate::infra::db::{DatabasePoolConfig, DatabaseType};
+    use coordinator_infra::db::{DatabasePoolConfig, DatabaseType};
 
     async fn create_store() -> (TempDir, UserStore) {
         let dir = tempfile::tempdir().unwrap();

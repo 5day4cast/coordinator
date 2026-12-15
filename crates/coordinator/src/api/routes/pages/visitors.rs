@@ -16,7 +16,7 @@ use serde::Deserialize;
 use super::admin::render_admin_fragment;
 use crate::{
     api::admin_auth::AdminCsrf,
-    domain::{admin_ux::UxWindow, Error},
+    domain::{admin_ux::UxWindow, SocialError},
     infra::visitor_logs::{Search, Window},
     startup::AppState,
     templates::admin::{
@@ -181,7 +181,7 @@ async fn user_search(state: &AppState, user: &str) -> Result<Search, String> {
             .ok()
             .and_then(|key| Search::user_hex(&key.to_hex()))
             .ok_or_else(|| "That account's key could not be read.".to_owned()),
-        Err(Error::NotFound(_)) => Err("No account has that username.".to_owned()),
+        Err(SocialError::NotFound(_)) => Err("No account has that username.".to_owned()),
         Err(error) => {
             log::error!("Username lookup for the Visitors page failed: {error}");
             Err("Accounts could not be read just now.".to_owned())

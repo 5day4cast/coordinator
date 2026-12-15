@@ -10,35 +10,35 @@ use std::{
 
 /// At most `max` messages in any `window_secs`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct LimitRule {
-    pub max: usize,
-    pub window_secs: u64,
+struct LimitRule {
+    max: usize,
+    window_secs: u64,
 }
 
 /// Per browser session: a person writing more than this is better served by email.
-pub const PER_SESSION: LimitRule = LimitRule {
+const PER_SESSION: LimitRule = LimitRule {
     max: 3,
     window_secs: 3600,
 };
 /// Per client address. A conference or office can put many people behind one address.
-pub const PER_ADDRESS: LimitRule = LimitRule {
+const PER_ADDRESS: LimitRule = LimitRule {
     max: 20,
     window_secs: 600,
 };
 /// For the whole site, so a flood cannot bury the operator.
-pub const SITE_WIDE: LimitRule = LimitRule {
+const SITE_WIDE: LimitRule = LimitRule {
     max: 60,
     window_secs: 3600,
 };
 /// Messages sent without a proof of work, from browsers without JavaScript. They share this
 /// smaller allowance, inside the site-wide one.
-pub const WITHOUT_WORK: LimitRule = LimitRule {
+const WITHOUT_WORK: LimitRule = LimitRule {
     max: 10,
     window_secs: 3600,
 };
 /// Per client address allowance for messages sent without a proof of work, so one address
 /// cannot exhaust the site-wide no-JS budget for other visitors.
-pub const WITHOUT_WORK_PER_ADDRESS: LimitRule = LimitRule {
+const WITHOUT_WORK_PER_ADDRESS: LimitRule = LimitRule {
     max: 2,
     window_secs: 3600,
 };
@@ -117,7 +117,7 @@ impl Default for FeedbackLimits {
 }
 
 impl FeedbackLimits {
-    pub fn new(
+    fn new(
         session: LimitRule,
         address: LimitRule,
         site: LimitRule,

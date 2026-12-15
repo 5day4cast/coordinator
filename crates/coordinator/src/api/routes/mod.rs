@@ -15,7 +15,7 @@ use std::borrow::Borrow;
 
 use crate::{
     api::extractors::AuthError,
-    domain::{Error, PowRejection},
+    domain::{Error, PowRejection, SocialError},
     infra::db::{is_sqlite_busy, DatabaseWriteError},
 };
 
@@ -47,6 +47,12 @@ pub enum ApiError {
     RecoveryKeyNotSaved,
     #[error("{0}")]
     Status(StatusCode),
+}
+
+impl From<SocialError> for ApiError {
+    fn from(error: SocialError) -> Self {
+        Self::Domain(Error::from(error))
+    }
 }
 
 impl IntoResponse for ApiError {

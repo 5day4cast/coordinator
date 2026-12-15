@@ -1,7 +1,9 @@
 //! Architectural boundary guards enforcing:
-//! - zero reverse imports from `domain` or `coordinator-infra` back into `api` or `templates`
-//! - zero reverse imports or dependencies from `coordinator-infra` into `coordinator`,
-//!   `coordinator-templates`, `coordinator-ui-assets`, or `maud` (both production and test code)
+//! - zero reverse imports from `domain`, `coordinator-infra`, or `coordinator-social` back into
+//!   `api` or `templates`
+//! - zero reverse imports or dependencies from `coordinator-infra` or `coordinator-social` into
+//!   `coordinator`, `coordinator-templates`, `coordinator-ui-assets`, or `maud` (both production
+//!   and test code)
 //! - zero manual SQLite `begin()` / `begin_with()` transactions outside `sole-writer`.
 
 use std::path::{Path, PathBuf};
@@ -17,10 +19,26 @@ const INFRA_FORBIDDEN_ROOTS: &[&str] = &[
     "startup",
     "satellite_sync",
 ];
-const INFRA_FORBIDDEN_CRATES: &[&str] = &[
+const SOCIAL_FORBIDDEN_ROOTS: &[&str] = &[
+    "api",
+    "templates",
+    "domain",
+    "infra",
+    "config",
+    "metrics",
+    "startup",
+    "satellite_sync",
+];
+const EXTRACTED_CRATE_FORBIDDEN_CRATES: &[&str] = &[
     "coordinator",
     "coordinator_templates",
     "coordinator_ui_assets",
+    "maud",
+];
+const EXTRACTED_CRATE_FORBIDDEN_DEPS: &[&str] = &[
+    "coordinator",
+    "coordinator-templates",
+    "coordinator-ui-assets",
     "maud",
 ];
 
@@ -431,9 +449,10 @@ fn domain_and_infra_have_no_reverse_imports_into_api_or_templates() {
     let mut files = Vec::new();
     collect_rs_files(&manifest_dir.join("src/domain"), &mut files);
     collect_rs_files(&crates_dir.join("coordinator-infra/src"), &mut files);
+    collect_rs_files(&crates_dir.join("coordinator-social/src"), &mut files);
     assert!(
         files.len() >= 20,
-        "expected to audit domain and coordinator-infra Rust sources, found only {} files",
+        "expected to audit domain, coordinator-infra, and coordinator-social Rust sources, found only {} files",
         files.len()
     );
 
@@ -454,12 +473,13 @@ fn domain_and_infra_have_no_reverse_imports_into_api_or_templates() {
 
     assert!(
         violations.is_empty(),
-        "domain/ and coordinator-infra/ must not import from crate::api, crate::templates, or coordinator_templates:\n{}",
+        "domain/, coordinator-infra/, and coordinator-social/ must not import from crate::api, crate::templates, or coordinator_templates:\n{}",
         violations.join("\n")
     );
 }
 
 fn assert_no_forbidden_manifest_deps(
+    crate_name: &str,
     section_label: &str,
     table: &toml::map::Map<String, toml::Value>,
     forbidden: &[&str],
@@ -467,38 +487,37 @@ fn assert_no_forbidden_manifest_deps(
     for (dep_key, entry) in table {
         assert!(
             !forbidden.contains(&dep_key.as_str()),
-            "coordinator-infra [{section_label}] must not depend on `{dep_key}`"
+            "{crate_name} [{section_label}] must not depend on `{dep_key}`"
         );
         if let Some(pkg) = entry.get("package").and_then(toml::Value::as_str) {
             assert!(
                 !forbidden.contains(&pkg),
-                "coordinator-infra [{section_label}] must not depend on renamed package `{pkg}` (as `{dep_key}`)"
+                "{crate_name} [{section_label}] must not depend on renamed package `{pkg}` (as `{dep_key}`)"
             );
         }
     }
 }
 
-#[test]
-fn infra_crate_has_no_reverse_imports_into_coordinator_templates_or_maud() {
+fn assert_extracted_crate_boundary(crate_name: &str, min_files: usize, forbidden_roots: &[&str]) {
     let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
     let crates_dir = manifest_dir
         .parent()
         .expect("coordinator manifest lives under crates/");
-    let infra_dir = crates_dir.join("coordinator-infra");
+    let crate_dir = crates_dir.join(crate_name);
 
-    let infra_manifest = std::fs::read_to_string(infra_dir.join("Cargo.toml"))
-        .expect("read crates/coordinator-infra/Cargo.toml");
-    let parsed: toml::Value =
-        toml::from_str(&infra_manifest).expect("parse crates/coordinator-infra/Cargo.toml");
-    let forbidden_deps = [
-        "coordinator",
-        "coordinator-templates",
-        "coordinator-ui-assets",
-        "maud",
-    ];
+    let manifest_path = crate_dir.join("Cargo.toml");
+    let manifest = std::fs::read_to_string(&manifest_path)
+        .unwrap_or_else(|err| panic!("read {}: {err}", manifest_path.display()));
+    let parsed: toml::Value = toml::from_str(&manifest)
+        .unwrap_or_else(|err| panic!("parse {}: {err}", manifest_path.display()));
     for section in ["dependencies", "dev-dependencies", "build-dependencies"] {
         if let Some(table) = parsed.get(section).and_then(toml::Value::as_table) {
-            assert_no_forbidden_manifest_deps(section, table, &forbidden_deps);
+            assert_no_forbidden_manifest_deps(
+                crate_name,
+                section,
+                table,
+                EXTRACTED_CRATE_FORBIDDEN_DEPS,
+            );
         }
     }
     if let Some(targets) = parsed.get("target").and_then(toml::Value::as_table) {
@@ -506,9 +525,10 @@ fn infra_crate_has_no_reverse_imports_into_coordinator_templates_or_maud() {
             for section in ["dependencies", "dev-dependencies", "build-dependencies"] {
                 if let Some(table) = target_val.get(section).and_then(toml::Value::as_table) {
                     assert_no_forbidden_manifest_deps(
+                        crate_name,
                         &format!("target.{cfg}.{section}"),
                         table,
-                        &forbidden_deps,
+                        EXTRACTED_CRATE_FORBIDDEN_DEPS,
                     );
                 }
             }
@@ -516,10 +536,10 @@ fn infra_crate_has_no_reverse_imports_into_coordinator_templates_or_maud() {
     }
 
     let mut files = Vec::new();
-    collect_rs_files(&infra_dir.join("src"), &mut files);
+    collect_rs_files(&crate_dir.join("src"), &mut files);
     assert!(
-        files.len() >= 15,
-        "expected to audit coordinator-infra Rust sources, found only {} files",
+        files.len() >= min_files,
+        "expected to audit {crate_name} Rust sources, found only {} files",
         files.len()
     );
 
@@ -528,11 +548,11 @@ fn infra_crate_has_no_reverse_imports_into_coordinator_templates_or_maud() {
         let source = std::fs::read_to_string(&file)
             .unwrap_or_else(|err| panic!("failed to read {}: {err}", file.display()));
         for (line, root) in
-            find_forbidden_back_imports(&source, INFRA_FORBIDDEN_ROOTS, INFRA_FORBIDDEN_CRATES)
+            find_forbidden_back_imports(&source, forbidden_roots, EXTRACTED_CRATE_FORBIDDEN_CRATES)
         {
             let rel = file.strip_prefix(crates_dir).unwrap_or(&file);
             violations.push(format!(
-                "{}:{line}: forbidden import of `{root}` in coordinator-infra/",
+                "{}:{line}: forbidden import of `{root}` in {crate_name}/",
                 rel.display()
             ));
         }
@@ -540,49 +560,44 @@ fn infra_crate_has_no_reverse_imports_into_coordinator_templates_or_maud() {
 
     assert!(
         violations.is_empty(),
-        "coordinator-infra/ must not import from coordinator, coordinator_templates, coordinator_ui_assets, maud, or coordinator-local modules:\n{}",
+        "{crate_name}/ must not import from coordinator, coordinator_templates, coordinator_ui_assets, maud, or coordinator-local modules:\n{}",
         violations.join("\n")
     );
 }
 
+#[test]
+fn infra_crate_has_no_reverse_imports_into_coordinator_templates_or_maud() {
+    assert_extracted_crate_boundary("coordinator-infra", 15, INFRA_FORBIDDEN_ROOTS);
+}
+
+#[test]
+fn social_crate_has_no_reverse_imports_into_coordinator_templates_or_maud() {
+    assert_extracted_crate_boundary("coordinator-social", 8, SOCIAL_FORBIDDEN_ROOTS);
+}
+
 /// Every write transaction is opened with `BEGIN IMMEDIATE` inside `sole-writer`,
 /// so production stores in `coordinator` must never open manual `BEGIN` / `begin_with`
-/// transactions. (`coordinator-infra` carries its own sibling guard over its own `src/`.)
+/// transactions. (`coordinator-infra` and `coordinator-social` carry their own sibling
+/// guards over their own `src/`.)
 #[test]
 fn write_transactions_take_the_write_lock_when_they_begin() {
     let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let mut found = Vec::new();
-    collect_rs_files(&manifest_dir.join("src"), &mut found);
-    assert!(
-        found.len() >= 20,
-        "expected to audit coordinator sources, found only {}",
-        found.len()
+    coordinator_infra::db::sole_writer_audit::assert_sole_writer_owns_transactions(
+        &manifest_dir.join("src"),
+        "coordinator",
+        20,
     );
-    let manual_tx: Vec<String> = found
-        .iter()
-        .filter(|path| {
-            let name = path.file_name().unwrap().to_str().unwrap();
-            name != "tests.rs" && !name.ends_with("_tests.rs")
-        })
-        .flat_map(|path| {
-            std::fs::read_to_string(path)
-                .unwrap()
-                .lines()
-                .enumerate()
-                .take_while(|(_, line)| line.trim() != "#[cfg(test)]")
-                .filter(|(_, line)| {
-                    line.contains("conn.begin()")
-                        || line.contains("pool.begin()")
-                        || line.contains("db.begin()")
-                        || line.contains(".begin_with(")
-                })
-                .map(|(number, _)| format!("{}:{}", path.display(), number + 1))
-                .collect::<Vec<_>>()
-        })
-        .collect();
-    assert!(
-        manual_tx.is_empty(),
-        "sole-writer owns BEGIN IMMEDIATE transactions; remove manual begin calls: {manual_tx:?}"
+}
+
+#[test]
+fn write_lock_audit_catches_begin_after_inline_cfg_test_helper() {
+    let source = "\
+        #[cfg(test)]\n\
+        fn helper() { let _ = conn.begin(); }\n\
+        pub fn prod() { let _ = conn.begin(); }\n";
+    assert_eq!(
+        coordinator_infra::db::sole_writer_audit::find_manual_write_transactions(source),
+        vec![3]
     );
 }
 
@@ -590,8 +605,9 @@ fn write_transactions_take_the_write_lock_when_they_begin() {
 fn back_import_scanner_catches_direct_grouped_inline_and_super_imports_only() {
     let scan_presentation =
         |src: &str| find_forbidden_back_imports(src, PRESENTATION_ROOTS, PRESENTATION_CRATES);
-    let scan_infra =
-        |src: &str| find_forbidden_back_imports(src, INFRA_FORBIDDEN_ROOTS, INFRA_FORBIDDEN_CRATES);
+    let scan_infra = |src: &str| {
+        find_forbidden_back_imports(src, INFRA_FORBIDDEN_ROOTS, EXTRACTED_CRATE_FORBIDDEN_CRATES)
+    };
 
     assert_eq!(
         scan_presentation("use crate::api::request_context::ParentRequestId;"),

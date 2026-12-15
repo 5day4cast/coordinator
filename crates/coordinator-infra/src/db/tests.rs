@@ -222,49 +222,42 @@ async fn readers_reject_persistent_and_temporary_writes() {
 /// so production stores must never open manual `BEGIN` / `begin_with` transactions.
 #[test]
 fn write_transactions_take_the_write_lock_when_they_begin() {
-    fn sources(directory: &std::path::Path, found: &mut Vec<std::path::PathBuf>) {
-        for entry in std::fs::read_dir(directory).unwrap() {
-            let path = entry.unwrap().path();
-            if path.is_dir() {
-                sources(&path, found);
-            } else if path.extension().is_some_and(|extension| extension == "rs") {
-                found.push(path);
+    let manifest_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    sole_writer_audit::assert_sole_writer_owns_transactions(
+        &manifest_dir.join("src"),
+        "coordinator-infra",
+        20,
+    );
+}
+
+#[test]
+fn sole_writer_audit_scans_past_inline_cfg_test_items() {
+    let source = r#"
+        impl Store {
+            #[cfg(test)]
+            #[allow(dead_code)]
+            async fn test_helper(&self, conn: &mut Conn) {
+                let brace = "}"; // }
+                let _ = conn.begin().await;
+            }
+
+            #[cfg(test)]
+            const TEST_ARR: [u8; 2] = [1, 2];
+
+            pub async fn production_write(&self, conn: &mut Conn) {
+                let _ = conn.begin().await;
             }
         }
-    }
-    let manifest_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
-    let mut found = Vec::new();
-    sources(&manifest_dir.join("src"), &mut found);
-    assert!(
-        found.len() >= 20,
-        "expected to audit coordinator-infra sources, found only {}",
-        found.len()
-    );
-    let manual_tx: Vec<String> = found
-        .iter()
-        .filter(|path| {
-            let name = path.file_name().unwrap().to_str().unwrap();
-            name != "tests.rs" && !name.ends_with("_tests.rs")
-        })
-        .flat_map(|path| {
-            std::fs::read_to_string(path)
-                .unwrap()
-                .lines()
-                .enumerate()
-                .take_while(|(_, line)| line.trim() != "#[cfg(test)]")
-                .filter(|(_, line)| {
-                    line.contains("conn.begin()")
-                        || line.contains("pool.begin()")
-                        || line.contains("db.begin()")
-                        || line.contains(".begin_with(")
-                })
-                .map(|(number, _)| format!("{}:{}", path.display(), number + 1))
-                .collect::<Vec<_>>()
-        })
-        .collect();
-    assert!(
-        manual_tx.is_empty(),
-        "sole-writer owns BEGIN IMMEDIATE transactions; remove manual begin calls: {manual_tx:?}"
+        // conn.begin() in a comment is ignored.
+        const DOC: &str = "pool.begin()";
+        #[cfg(test)]
+        mod tests {
+            fn ok() { let _ = db.begin(); }
+        }
+    "#;
+    assert_eq!(
+        sole_writer_audit::find_manual_write_transactions(source),
+        vec![14]
     );
 }
 

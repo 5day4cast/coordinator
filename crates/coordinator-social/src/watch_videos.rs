@@ -12,15 +12,14 @@ use sqlx::Row;
 use time::{format_description::well_known::Rfc3339, OffsetDateTime, UtcOffset};
 
 use coordinator_core::satellite::{live_loop_options, loop_hours, LiveLoopOption};
+use coordinator_core::watch_videos::format_utc_hhmm;
 pub use coordinator_core::watch_videos::{
-    format_utc_hhmm, parse_highlight_option, percent_decode_utf8, ChannelSelection, ChannelState,
-    HighlightOption, WatchLoopItem, WatchVideoChannel, HIGHLIGHT_CREDIT,
+    parse_highlight_option, ChannelSelection, ChannelState, HighlightOption, WatchLoopItem,
+    WatchVideoChannel,
 };
+use coordinator_infra::{db::DBConnection, satellite_manifest::SatelliteManifest};
 
-use crate::{
-    domain::Error,
-    infra::{db::DBConnection, satellite_manifest::SatelliteManifest},
-};
+use crate::SocialError as Error;
 
 /// Resolve one live NOAA GOES option to its current playback URL (R2 CDN when synced, local
 /// `/satellite/{sector}/{view}` fallback otherwise) and caption.
@@ -191,7 +190,7 @@ mod tests {
     use time::macros::datetime;
 
     use super::*;
-    use crate::infra::db::{DatabasePoolConfig, DatabaseType};
+    use coordinator_infra::db::{DatabasePoolConfig, DatabaseType};
 
     async fn store() -> (TempDir, WatchVideoStore) {
         let dir = tempfile::tempdir().unwrap();

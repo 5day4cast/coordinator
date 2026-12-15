@@ -1,13 +1,10 @@
 mod competitions;
-pub mod feedback;
 mod invoices;
 pub mod leaderboard;
-pub mod mainnet_signup;
 pub mod recovery;
-pub mod users;
-pub mod watch_videos;
 
 pub use competitions::*;
+pub use coordinator_social::{feedback, mainnet_signup, users, watch_videos, SocialError};
 pub use invoices::*;
 use thiserror::Error;
 use time::OffsetDateTime;
@@ -91,6 +88,18 @@ impl Error {
         match self {
             Error::Bitcoin(error) => format!("{error:#}"),
             other => other.to_string(),
+        }
+    }
+}
+
+impl From<SocialError> for Error {
+    fn from(error: SocialError) -> Self {
+        match error {
+            SocialError::NotFound(message) => Self::NotFound(message),
+            SocialError::BadRequest(message) => Self::BadRequest(message),
+            SocialError::DbError(err) => Self::DbError(err),
+            SocialError::DatabaseWrite(err) => Self::DatabaseWrite(err),
+            SocialError::InvalidJson(err) => Self::InvalidJson(err),
         }
     }
 }
