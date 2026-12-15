@@ -91,6 +91,8 @@ pub struct Swap {
     pub state: SwapState,
     /// The escrow VTXO this swap paid.
     pub escrow_vtxo: Option<String>,
+    /// While paying, the transaction reserved before SubmitTx. Only the state
+    /// and matching escrow output establish whether payment completed.
     pub ark_txid: Option<String>,
     pub error: Option<String>,
     pub created_at: i64,
@@ -101,10 +103,19 @@ pub struct Swap {
     pub vtxo_lookups: u32,
     pub vtxo_lookup_after: Option<i64>,
     pub vtxo_lookup_gave_up_at: Option<i64>,
-    /// When the last escrow payment was sent (UNIX seconds), recorded before sending it, and
-    /// how many were sent.
+    /// Submission reservation time (UNIX seconds). Older rows may lack its txid.
+    /// Attempts also count preparation failures that never reached SubmitTx.
     pub pay_attempted_at: Option<i64>,
     pub pay_attempts: u32,
+}
+
+/// Minimal metadata for an explicitly authorized recovery. Never load preimages.
+#[derive(Debug, sqlx::FromRow)]
+pub(crate) struct RecoveryCandidate {
+    pub id: String,
+    pub escrow_address: String,
+    pub payment_hash: String,
+    pub ark_txid: Option<String>,
 }
 
 /// Pure SQL queries for swaps, refunds, leases, and indexer budget/backoff.
@@ -329,7 +340,9 @@ impl SwapSql {
                  pay_attempted_at = COALESCE(?, pay_attempted_at),
                  pay_attempts = MAX(pay_attempts, ?)
              WHERE id = ?
-               AND (state NOT IN ('settled', 'failed') OR ? = 1)",
+               AND (state NOT IN ('settled', 'failed') OR ? = 1)
+               AND (ark_txid IS NULL OR ark_txid = ?)
+               AND NOT (state = 'escrow_paid' AND ? = 'paying_escrow')",
         )
         .bind(swap.state.as_str())
         .bind(&swap.escrow_vtxo)
@@ -343,12 +356,14 @@ impl SwapSql {
         .bind(swap.pay_attempts)
         .bind(swap.id.to_string())
         .bind(target_is_final)
+        .bind(&swap.ark_txid)
+        .bind(swap.state.as_str())
         .execute(&mut *conn)
         .await?
         .rows_affected();
         if changed == 0 {
             anyhow::bail!(
-                "swap {} is already in a terminal state; refusing stale update to {:?}",
+                "swap {} changed; refusing stale update to {:?}",
                 swap.id,
                 swap.state
             );
@@ -852,15 +867,85 @@ impl Store {
             .await
     }
 
-    /// Read only public payment metadata. Recovery never needs invoice preimages.
-    pub(crate) async fn failed_payments(
+    /// Commit the exact transaction under the current lease. A second caller,
+    /// even one with a stale pre-send snapshot, cannot reserve another payment.
+    pub async fn reserve_submission(
+        &self,
+        swap: &mut Swap,
+        txid: bitcoin::Txid,
+        holder: &str,
+    ) -> anyhow::Result<()> {
+        anyhow::ensure!(
+            swap.pay_attempts < crate::swap::PAY_ATTEMPTS,
+            "preparation attempts exhausted"
+        );
+        let txid = txid.to_string();
+        let at = self
+            .reserve_submission_owned(swap.id, swap.pay_attempts, txid.clone(), holder.to_owned())
+            .await?;
+        swap.ark_txid = Some(txid);
+        swap.pay_attempted_at = Some(at);
+        swap.pay_attempts += 1;
+        swap.updated_at = at;
+        swap.error = None;
+        Ok(())
+    }
+
+    #[sole_writer::write(conn, now)]
+    async fn reserve_submission_owned(
+        &self,
+        id: Uuid,
+        attempts: u32,
+        txid: String,
+        holder: String,
+    ) -> anyhow::Result<i64> {
+        let at = now.unix_timestamp();
+        let result = sqlx::query(
+            "UPDATE swaps SET ark_txid = ?, pay_attempted_at = ?, updated_at = ?,
+                    pay_attempts = pay_attempts + 1, error = NULL
+             WHERE id = ? AND state = 'paying_escrow' AND escrow_vtxo IS NULL
+               AND ark_txid IS NULL AND pay_attempted_at IS NULL AND pay_attempts = ?
+               AND EXISTS (SELECT 1 FROM worker_lease WHERE holder = ? AND expires_at > ?)",
+        )
+        .bind(txid)
+        .bind(at)
+        .bind(at)
+        .bind(id.to_string())
+        .bind(attempts)
+        .bind(holder)
+        .bind((now.unix_timestamp_nanos() / 1_000_000) as i64)
+        .execute(&mut *conn)
+        .await?;
+        anyhow::ensure!(
+            result.rows_affected() == 1,
+            "escrow submission refused: swap changed or worker lease lost"
+        );
+        Ok(at)
+    }
+
+    /// Independent of Arkade, its request budget and the progress of the payment worker.
+    pub async fn unresolved_submissions(&self, cutoff: i64) -> anyhow::Result<i64> {
+        Ok(sqlx::query_scalar(
+            "SELECT COUNT(*) FROM swaps WHERE state = 'paying_escrow'
+             AND (pay_attempted_at IS NOT NULL OR ark_txid IS NOT NULL)
+             AND COALESCE(pay_attempted_at, updated_at) <= ?",
+        )
+        .bind(cutoff)
+        .fetch_one(self.db.readers())
+        .await?)
+    }
+
+    /// Pre-upgrade failed attempts or an unresolved reservation. The caller
+    /// must still prove cancellation in LND and match the approved transaction.
+    pub(crate) async fn recovery_candidates(
         &self,
         amount_sat: u64,
-    ) -> anyhow::Result<Vec<(String, String, String)>> {
+    ) -> anyhow::Result<Vec<RecoveryCandidate>> {
         Ok(sqlx::query_as(
-            "SELECT id, escrow_address, payment_hash FROM swaps
-             WHERE state = 'failed' AND amount_sat = ? AND pay_attempts > 0
-             AND ark_txid IS NULL AND escrow_vtxo IS NULL",
+            "SELECT id, escrow_address, payment_hash, ark_txid FROM swaps
+             WHERE amount_sat = ? AND pay_attempts > 0 AND escrow_vtxo IS NULL
+             AND ((state = 'failed' AND ark_txid IS NULL)
+               OR (state = 'paying_escrow' AND pay_attempted_at IS NOT NULL))",
         )
         .bind(i64::try_from(amount_sat)?)
         .fetch_all(self.db.readers())
@@ -1544,15 +1629,13 @@ mod tests {
         for swap in [&failed, &paid, &active, &no_send] {
             store.insert(swap).await.unwrap();
         }
-        assert!(store.failed_payments(1).await.unwrap().is_empty());
-        assert_eq!(
-            store.failed_payments(failed.amount_sat).await.unwrap(),
-            vec![(
-                failed.id.to_string(),
-                failed.escrow_address,
-                failed.payment_hash
-            )]
-        );
+        assert!(store.recovery_candidates(1).await.unwrap().is_empty());
+        let candidates = store.recovery_candidates(failed.amount_sat).await.unwrap();
+        assert_eq!(candidates.len(), 1);
+        assert_eq!(candidates[0].id, failed.id.to_string());
+        assert_eq!(candidates[0].escrow_address, failed.escrow_address);
+        assert_eq!(candidates[0].payment_hash, failed.payment_hash);
+        assert!(candidates[0].ark_txid.is_none());
     }
 
     #[tokio::test]
@@ -1604,7 +1687,64 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn an_escrow_payment_is_recorded_before_it_is_sent() {
+    async fn only_one_current_lease_holder_can_reserve_a_payment() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = open(&dir.path().join("swaps.sqlite")).await;
+        let mut swap = swap_for(7, 1_790_000_000);
+        swap.state = SwapState::PayingEscrow;
+        store.insert(&swap).await.unwrap();
+        assert!(store
+            .take_lease("blue", Duration::from_secs(60))
+            .await
+            .unwrap());
+        let txid = "ab".repeat(32).parse().unwrap();
+        let other = "cd".repeat(32).parse().unwrap();
+        assert!(store
+            .reserve_submission(&mut swap, txid, "green")
+            .await
+            .is_err());
+        let mut first = swap.clone();
+        let mut second = swap.clone();
+        let (a, b) = tokio::join!(
+            store.reserve_submission(&mut first, txid, "blue"),
+            store.reserve_submission(&mut second, other, "blue")
+        );
+        assert_ne!(a.is_ok(), b.is_ok());
+        let winner = if a.is_ok() { first } else { second };
+        let at = winner.pay_attempted_at.unwrap();
+        assert_eq!(store.unresolved_submissions(at - 1).await.unwrap(), 0);
+        assert_eq!(store.unresolved_submissions(at).await.unwrap(), 1);
+        assert_eq!(
+            store.recovery_candidates(swap.amount_sat).await.unwrap()[0].ark_txid,
+            winner.ark_txid
+        );
+        store.release_lease("blue").await.unwrap();
+        assert!(store
+            .take_lease("green", Duration::from_secs(60))
+            .await
+            .unwrap());
+        assert!(store
+            .reserve_submission(&mut swap, other, "green")
+            .await
+            .is_err());
+        swap.state = SwapState::Failed;
+        assert!(store.update(&swap).await.is_err());
+        let mut saved = store.get(swap.id).await.unwrap().unwrap();
+        assert_eq!(saved.ark_txid, winner.ark_txid);
+        assert_eq!(saved.pay_attempts, 1);
+        saved.state = SwapState::EscrowPaid;
+        store.update(&saved).await.unwrap();
+        assert!(store.update(&winner).await.is_err());
+        assert_eq!(store.unresolved_submissions(i64::MAX).await.unwrap(), 0);
+        assert!(store
+            .recovery_candidates(swap.amount_sat)
+            .await
+            .unwrap()
+            .is_empty());
+    }
+
+    #[tokio::test]
+    async fn legacy_timestamp_alone_blocks_submission_and_remains_visible() {
         let directory = tempfile::tempdir().unwrap();
         let store = open(&directory.path().join("swaps.sqlite")).await;
         let mut swap = swap_for(0xef, 1_790_000_000);
@@ -1614,6 +1754,18 @@ mod tests {
         swap.pay_attempts = 1;
         store.update(&swap).await.unwrap();
         let stored = store.get(swap.id).await.unwrap().unwrap();
+        assert_eq!(
+            store.unresolved_submissions(1_790_000_065).await.unwrap(),
+            1
+        );
+        assert!(store
+            .take_lease("blue", Duration::from_secs(60))
+            .await
+            .unwrap());
+        assert!(store
+            .reserve_submission(&mut swap, "aa".repeat(32).parse().unwrap(), "blue")
+            .await
+            .is_err());
         assert_eq!(
             (stored.pay_attempted_at, stored.pay_attempts),
             (Some(1_790_000_005), 1),

@@ -83,11 +83,11 @@ impl Plan {
         let wallet = &swapper.wallet;
         let info = wallet.server.info();
         self.validate(info.network, unix_now())?;
-        let failed = swapper
+        let candidates = swapper
             .store
-            .failed_payments(self.escrow_sat)
+            .recovery_candidates(self.escrow_sat)
             .await
-            .context("failed swap lookup")?;
+            .context("recovery swap lookup")?;
         let (change, vtxo) = wallet
             .client
             .get_offchain_address()
@@ -111,14 +111,22 @@ impl Plan {
         let mut inputs = HashSet::new();
         let mut verified = Vec::new();
         for entry in &self.payments {
-            let (_, address, hash) = exactly_one(
-                failed
+            let candidate = exactly_one(
+                candidates
                     .iter()
-                    .filter(|(id, _, _)| digest(id) == entry.swap_sha256),
+                    .filter(|row| digest(&row.id) == entry.swap_sha256),
             )
-            .context("missing or ambiguous failed swap")?;
+            .context("missing or ambiguous recovery swap")?;
+            ensure!(
+                candidate
+                    .ark_txid
+                    .as_deref()
+                    .is_none_or(|txid| digest(txid) == entry.txid_sha256),
+                "payment differs from the reserved transaction"
+            );
             let mut payment_hash = [0; 32];
-            hex::decode_to_slice(hash, &mut payment_hash).context("invalid payment hash")?;
+            hex::decode_to_slice(&candidate.payment_hash, &mut payment_hash)
+                .context("invalid payment hash")?;
             ensure!(
                 swapper
                     .lnd
@@ -129,7 +137,7 @@ impl Plan {
                 "invoice is not cancelled"
             );
             let escrow = wallet
-                .escrow_address(address)
+                .escrow_address(&candidate.escrow_address)
                 .context("invalid escrow address")?;
             let index = exactly_one(pending.iter().enumerate().filter_map(|(i, tx)| {
                 (digest(&tx.ark_txid.to_string()) == entry.txid_sha256).then_some(i)

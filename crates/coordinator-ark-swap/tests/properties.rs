@@ -13,8 +13,7 @@ use coordinator_ark_swap::lnd::InvoiceState;
 use coordinator_ark_swap::preimages::{self, PreimageKey, Row};
 use coordinator_ark_swap::store::{Swap, SwapState};
 use coordinator_ark_swap::swap::{
-    check_funded, payment_step, PaymentStep, FEE_MARGIN_SAT, PAYMENT_LISTING_GRACE_SECS,
-    PAY_ATTEMPTS,
+    check_funded, payment_step, PaymentStep, FEE_MARGIN_SAT, PAY_ATTEMPTS, PREPARATION_RETRY_SECS,
 };
 use proptest::prelude::*;
 use sha2::{Digest, Sha256};
@@ -258,26 +257,24 @@ proptest! {
         delta in -300i64..=300i64,
         attempts in 0u32..=10u32,
     ) {
-        let now = attempted.unwrap_or(1_750_000_000) + delta;
-        let swap = dummy_swap(attempted, attempts);
+        let mut swap = dummy_swap(attempted, attempts);
+        let now = swap.updated_at + delta;
         let step = payment_step(&swap, listed, now);
-
-        if listed {
-            prop_assert_eq!(step, PaymentStep::Record);
+        let expected = if listed {
+            PaymentStep::Record
+        } else if attempted.is_some() {
+            PaymentStep::Wait
+        } else if attempts >= PAY_ATTEMPTS {
+            PaymentStep::GiveUp
+        } else if attempts > 0 && delta < PREPARATION_RETRY_SECS {
+            PaymentStep::Wait
         } else {
-            match attempted {
-                None => prop_assert_eq!(step, PaymentStep::Pay),
-                Some(t) if now < t + PAYMENT_LISTING_GRACE_SECS => {
-                    prop_assert_eq!(step, PaymentStep::Wait);
-                }
-                Some(_) if attempts >= PAY_ATTEMPTS => {
-                    prop_assert_eq!(step, PaymentStep::GiveUp);
-                }
-                Some(_) => {
-                    prop_assert_eq!(step, PaymentStep::Pay);
-                }
-            }
-        }
+            PaymentStep::Pay
+        };
+        prop_assert_eq!(step, expected);
+        swap.ark_txid = Some("ab".repeat(32));
+        prop_assert_eq!(payment_step(&swap, false, now), PaymentStep::Wait);
+        prop_assert_eq!(payment_step(&swap, true, now), PaymentStep::Record);
     }
 
     #[test]

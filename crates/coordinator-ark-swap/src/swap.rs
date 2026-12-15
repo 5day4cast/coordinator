@@ -7,10 +7,9 @@
 //! If the escrow cannot be paid, the invoice is cancelled and the payment fails back to the payer.
 //! The HTLC is held for seconds, and the service fronts one escrow's value per swap in flight.
 //!
-//! Each escrow payment is recorded before it is sent. Before paying or cancelling, the service
-//! asks Arkade whether the escrow was already paid, and after a payment whose outcome is unknown
-//! it waits until Arkade would list it before concluding it never landed. A crash, or a send
-//! that failed after arkd accepted it, therefore never pays twice or refunds a funded escrow.
+//! Reserve the transaction ID in SQLite before SubmitTx. Once reserved, only
+//! positive evidence of payment advances the swap. A missing indexer result
+//! cannot distinguish an unsent payment from one pending finalization.
 
 use std::collections::HashSet;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -32,12 +31,10 @@ use crate::wallet::ArkWallet;
 /// How long an open invoice outlives its expiry before the service cancels it.
 const EXPIRY_GRACE_SECS: i64 = 60;
 
-/// How long after sending an escrow payment Arkade's indexer is given to list it. Until then
-/// a payment whose outcome is unknown is only looked for, never sent again.
-pub const PAYMENT_LISTING_GRACE_SECS: i64 = 60;
+/// Minimum delay between attempts that failed before submission.
+pub const PREPARATION_RETRY_SECS: i64 = 60;
 
-/// Escrow payments that Arkade showed never landed, before the swap fails and the payer's
-/// invoice is cancelled.
+/// Limit retries of local preparation failures. Submitted payments never retry here.
 pub const PAY_ATTEMPTS: u32 = 3;
 
 /// The first wait before looking a settled swap's escrow VTXO up again. Each miss doubles it,
@@ -451,10 +448,8 @@ impl Swapper {
 
     /// Pay the escrow while the payer's HTLC is held, then settle.
     ///
-    /// Each payment is recorded before it is sent, so a payment whose outcome was lost (to a
-    /// crash, or to a send that reported an error after arkd took it) is looked for on Arkade
-    /// until the indexer would list it. Only then is it sent again, and only after
-    /// `PAY_ATTEMPTS` such payments does the swap fail and cancel the payer's invoice.
+    /// Only preparation can be retried. Once a transaction is reserved,
+    /// look for its output on the persisted indexer backoff, even after restart.
     async fn pay_escrow(&self, swap: &mut Swap) -> anyhow::Result<()> {
         let now = unix_now();
         if !self
@@ -474,7 +469,7 @@ impl Swapper {
             }
             PaymentStep::Wait => {
                 log::debug!(
-                    "swap {}: waiting for Arkade to list the escrow payment sent at {:?}",
+                    "swap {}: waiting to reconcile escrow payment, reserved at {:?}",
                     swap.id,
                     swap.pay_attempted_at
                 );
@@ -483,7 +478,7 @@ impl Swapper {
             PaymentStep::GiveUp => {
                 self.lnd.cancel(&bytes32(&swap.payment_hash)?).await?;
                 let error = format!(
-                    "{} escrow payments never reached Arkade; the last: {}",
+                    "escrow preparation failed {} times, last error: {}",
                     swap.pay_attempts,
                     swap.error.as_deref().unwrap_or("no error was reported")
                 );
@@ -524,39 +519,12 @@ impl Swapper {
                         swap.id
                     );
                 }
-                if let Some(attempted) = swap.pay_attempted_at {
-                    log::warn!(
-                        "swap {}: the escrow payment sent at {attempted} never reached Arkade; \
-                         paying again",
-                        swap.id
-                    );
-                }
-                // Recorded before sending: whatever happens next, a later pass looks for this
-                // payment before it sends another.
-                swap.pay_attempted_at = Some(now);
-                swap.pay_attempts += 1;
-                swap.updated_at = now;
-                self.store.update(swap).await?;
                 let address = self.wallet.escrow_address(&swap.escrow_address)?;
-                let swap_id = swap.id;
-                match self
-                    .wallet
-                    .pay_if(address, Amount::from_sat(swap.amount_sat), || async {
-                        // Re-verify lease, swap row, and HTLC CLTV margin AFTER acquiring
-                        // the wallet payment lock and listing coins (eliminates lock-wait TOCTOU).
-                        if !self.holding.load(Ordering::SeqCst)
-                            || !self.store.holds_lease(&self.holder).await?
-                        {
-                            anyhow::bail!("worker lease lost while waiting for wallet payment lock");
-                        }
-                        if let Some(current) = self.store.get(swap_id).await? {
-                            if current.state.is_final() || current.ark_txid.is_some() {
-                                anyhow::bail!(
-                                    "swap {swap_id} already progressed to {:?}; aborting duplicate send",
-                                    current.state
-                                );
-                            }
-                        }
+                let amount = Amount::from_sat(swap.amount_sat);
+                let sending = &mut *swap;
+                match self.wallet.pay_if(address, amount, |txid| async move {
+                        // The payment lock and coin selection can take time. Recheck
+                        // the held HTLC before the atomic lease and swap reservation.
                         let recheck = self.lnd.invoice_status(&payment_hash).await?;
                         let recheck_tip = self.wallet.block_height().await?;
                         if !recheck.has_safe_cltv_margin(recheck_tip, MIN_HTLC_CLTV_MARGIN_BLOCKS) {
@@ -566,14 +534,12 @@ impl Swapper {
                                 recheck.min_htlc_expiry_height
                             );
                         }
-                        Ok(())
+                        anyhow::ensure!(self.holding.load(Ordering::SeqCst), "worker lease lost before escrow submission");
+                        self.store.reserve_submission(sending, txid, &self.holder).await
                     })
                     .await
                 {
                     Ok(txid) => {
-                        // Persist `ark_txid` and `EscrowPaid` before calling the indexer so a crash
-                        // during `already_paid` can never lose the transaction id.
-                        swap.ark_txid = Some(txid.to_string());
                         self.transition(swap, SwapState::EscrowPaid, None).await?;
                         // The indexer may not list the new VTXO yet. If it does, record it now;
                         // otherwise `lookup_tick` finds the VTXO later.
@@ -597,15 +563,17 @@ impl Swapper {
                         self.settle(swap).await
                     }
                     Err(error) => {
-                        // arkd may have taken the payment anyway, so the invoice stays held:
-                        // the next passes look for it on Arkade before anything else.
+                        let context = if swap.ark_txid.is_some() {
+                            log::error!(target: "ark_escrow_submission", "unresolved: submission or finalization failed");
+                            "escrow submission outcome unknown, awaiting reconciliation"
+                        } else {
+                            swap.pay_attempts += 1;
+                            "escrow preparation failed before submission"
+                        };
                         swap.error = Some(format!("{error:#}"));
                         swap.updated_at = unix_now();
                         self.store.update(swap).await?;
-                        Err(error.context(
-                            "the escrow payment reported an error; Arkade is checked for it \
-                             before any retry",
-                        ))
+                        Err(error.context(context))
                     }
                 }
             }
@@ -678,15 +646,14 @@ impl Swapper {
 pub enum PaymentStep {
     /// Arkade lists the payment: record it and settle.
     Record,
-    /// Send a payment: none was sent, or the last never landed.
+    /// No transaction has been reserved.
     Pay,
-    /// A payment was sent too recently to tell whether it landed.
+    /// Reconcile a possible submission or wait for preparation backoff.
     Wait,
-    /// No payment landed after `PAY_ATTEMPTS`: fail, and give the payer's money back.
+    /// Only local preparation failed. The invoice can safely be cancelled.
     GiveUp,
 }
 
-/// What a swap paying its escrow does next at `now`, given whether Arkade lists its payment.
 /// Whether an escrow may be paid while the payer's invoice is in `state`: only while LND holds
 /// the payer's HTLC, so the swap can settle for what it pays.
 fn may_pay_against(state: InvoiceState) -> bool {
@@ -697,12 +664,18 @@ pub fn payment_step(swap: &Swap, listed: bool, now: i64) -> PaymentStep {
     if listed {
         return PaymentStep::Record;
     }
-    match swap.pay_attempted_at {
-        None => PaymentStep::Pay,
-        Some(attempted) if now < attempted + PAYMENT_LISTING_GRACE_SECS => PaymentStep::Wait,
-        Some(_) if swap.pay_attempts >= PAY_ATTEMPTS => PaymentStep::GiveUp,
-        Some(_) => PaymentStep::Pay,
+    // A pre-upgrade worker stored only the timestamp. Treat it as an
+    // ambiguous submission too, regardless of age or the retry counter.
+    if swap.ark_txid.is_some() || swap.pay_attempted_at.is_some() {
+        return PaymentStep::Wait;
     }
+    if swap.pay_attempts >= PAY_ATTEMPTS {
+        return PaymentStep::GiveUp;
+    }
+    if swap.pay_attempts > 0 && now < swap.updated_at.saturating_add(PREPARATION_RETRY_SECS) {
+        return PaymentStep::Wait;
+    }
+    PaymentStep::Pay
 }
 
 /// Whether a wallet that can pay escrows with `spendable_sat` funds a swap of `amount_sat` on
@@ -794,52 +767,34 @@ mod tests {
     }
 
     #[test]
-    fn an_escrow_is_paid_again_only_once_arkade_shows_the_last_payment_never_landed() {
+    fn missing_outputs_never_authorize_a_second_submission_or_cancellation() {
         let sent = 1_790_000_010;
+        for attempts in [1, PAY_ATTEMPTS] {
+            let mut swap = paying(Some(sent), attempts);
+            for txid in [None, Some("ab".repeat(32))] {
+                swap.ark_txid = txid;
+                for now in [sent + 1, sent + 60, sent + 86_400, i64::MAX] {
+                    assert_eq!(payment_step(&swap, false, now), PaymentStep::Wait);
+                    assert_eq!(payment_step(&swap, true, now), PaymentStep::Record);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn only_preparation_failures_can_retry_and_give_up() {
+        let mut swap = paying(None, 0);
         assert_eq!(
-            payment_step(&paying(None, 0), false, sent),
+            payment_step(&swap, false, swap.updated_at),
             PaymentStep::Pay
         );
-        // Sent, then a crash or an error: however the send ended, it is looked for first.
-        assert_eq!(
-            payment_step(&paying(Some(sent), 1), false, sent + 1),
-            PaymentStep::Wait
-        );
-        assert_eq!(
-            payment_step(
-                &paying(Some(sent), 1),
-                false,
-                sent + PAYMENT_LISTING_GRACE_SECS - 1
-            ),
-            PaymentStep::Wait
-        );
-        assert_eq!(
-            payment_step(&paying(Some(sent), 1), true, sent + 1),
-            PaymentStep::Record,
-            "a payment that landed is recorded, never sent again"
-        );
-        assert_eq!(
-            payment_step(
-                &paying(Some(sent), 1),
-                false,
-                sent + PAYMENT_LISTING_GRACE_SECS
-            ),
-            PaymentStep::Pay,
-            "Arkade would list it by now, so it never landed"
-        );
-        assert_eq!(
-            payment_step(
-                &paying(Some(sent), PAY_ATTEMPTS),
-                false,
-                sent + PAYMENT_LISTING_GRACE_SECS
-            ),
-            PaymentStep::GiveUp,
-            "the payer's invoice is cancelled only once no payment landed"
-        );
-        assert_eq!(
-            payment_step(&paying(Some(sent), PAY_ATTEMPTS), true, sent + 10_000),
-            PaymentStep::Record
-        );
+        swap.pay_attempts = 1;
+        let retry = swap.updated_at + PREPARATION_RETRY_SECS;
+        assert_eq!(payment_step(&swap, false, retry - 1), PaymentStep::Wait);
+        assert_eq!(payment_step(&swap, false, retry), PaymentStep::Pay);
+        swap.pay_attempts = PAY_ATTEMPTS;
+        assert_eq!(payment_step(&swap, false, retry), PaymentStep::GiveUp);
+        assert_eq!(payment_step(&swap, true, retry), PaymentStep::Record);
     }
 
     #[test]

@@ -343,9 +343,18 @@ async fn abrupt_writer_abort_preserves_committed_pay_attempt_and_fails_ping() {
     let running = RunningStore::open(&db_path, test_key(15)).await.unwrap();
 
     let mut swap = sample_swap(16, SwapState::PayingEscrow);
-    swap.pay_attempted_at = Some(1_790_000_050);
-    swap.pay_attempts = 1;
     running.store.insert(&swap).await.unwrap();
+    assert!(running
+        .store
+        .take_lease("blue", Duration::from_secs(60))
+        .await
+        .unwrap());
+    let txid = "ac".repeat(32).parse().unwrap();
+    running
+        .store
+        .reserve_submission(&mut swap, txid, "blue")
+        .await
+        .unwrap();
     assert!(running.store.ping().await.is_ok());
 
     // Keep a handle to the store while abruptly aborting the writer task.
@@ -369,7 +378,11 @@ async fn abrupt_writer_abort_preserves_committed_pay_attempt_and_fails_ping() {
     // the restarted service will inspect Arkade before ever sending a second payment.
     let recovered = RunningStore::open(&db_path, test_key(15)).await.unwrap();
     let loaded = recovered.store.get(swap.id).await.unwrap().unwrap();
-    assert_eq!(loaded.pay_attempted_at, Some(1_790_000_050));
+    assert_eq!(loaded.pay_attempted_at, swap.pay_attempted_at);
+    assert_eq!(loaded.ark_txid, Some(txid.to_string()));
+    use coordinator_ark_swap::swap::{payment_step, PaymentStep};
+    assert_eq!(payment_step(&loaded, false, i64::MAX), PaymentStep::Wait);
+    assert_eq!(payment_step(&loaded, true, i64::MAX), PaymentStep::Record);
     assert_eq!(loaded.pay_attempts, 1);
     assert_eq!(loaded.preimage, swap.preimage);
     recovered.close().await.unwrap();
