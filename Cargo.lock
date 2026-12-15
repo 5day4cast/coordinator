@@ -1771,6 +1771,28 @@ dependencies = [
 ]
 
 [[package]]
+name = "coordinator-cli"
+version = "2.34.0"
+dependencies = [
+ "anyhow",
+ "axum",
+ "bitcoin",
+ "clap",
+ "coordinator",
+ "coordinator-escrow",
+ "log",
+ "reqwest 0.12.28",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "time",
+ "tokio",
+ "toml",
+ "uuid",
+ "zeroize",
+]
+
+[[package]]
 name = "coordinator-core"
 version = "2.34.0"
 dependencies = [

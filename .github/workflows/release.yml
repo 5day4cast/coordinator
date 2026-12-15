@@ -254,7 +254,7 @@ jobs:
       - name: Build locked native binaries and UI
         env:
           TARGET: ${{ matrix.target }}
-        run: cargo build --release --locked --target "$TARGET" -p coordinator -p coordinator-recover
+        run: cargo build --release --locked --target "$TARGET" -p coordinator-cli -p coordinator-recover
       # Players run it on their own machines, so it ships for every target.
       - name: Package coordinator-recover, the player's recovery CLI
         env:

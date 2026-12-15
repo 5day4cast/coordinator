@@ -339,6 +339,40 @@ class LocalGateScopingTest(unittest.TestCase):
         self.assertIn("fuzz: skipping (no matching changed files)", stdout)
         self.assertIn("proptest: skipping (no matching changed files)", stdout)
 
+    def test_cli_crate_scopes_to_coordinator_cli_and_skips_irrelevant_phases(self):
+        stdout, _, cmds = self.run_gate(
+            env_overrides={
+                "ORDER_UP_TIER": "scoped",
+                "ORDER_UP_PACKAGES": "coordinator-cli",
+                "ORDER_UP_CARGO_P_ARGS": "-p coordinator-cli",
+                "ORDER_UP_CHANGED_FILES": "crates/coordinator-cli/src/admin_cli.rs",
+            }
+        )
+        self.assertEqual(
+            cmds,
+            [
+                ["cargo", "fmt", "--all", "--check"],
+                [
+                    "cargo",
+                    "clippy",
+                    "--locked",
+                    "-p",
+                    "coordinator-cli",
+                    "--all-targets",
+                    "--",
+                    "-D",
+                    "warnings",
+                    "-A",
+                    "clippy::double_must_use",
+                ],
+                ["cargo", "nextest", "run", "--locked", "-p", "coordinator-cli", "--no-tests=fail"],
+                ["cargo", "test", "--locked", "-p", "coordinator-cli", "--doc"],
+            ],
+        )
+        self.assertIn("fuzz: skipping (no matching changed files)", stdout)
+        self.assertIn("proptest: skipping (no matching changed files)", stdout)
+        self.assertIn("ui-unit: skipping (no matching changed files)", stdout)
+
     def test_custody_path_runs_full_coordinator_proptest_and_fuzz(self):
         _, _, cmds = self.run_gate(
             env_overrides={

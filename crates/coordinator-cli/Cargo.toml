@@ -1,0 +1,41 @@
+[package]
+name = "coordinator-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[features]
+default = []
+# Enable mock Bitcoin/Lightning clients for E2E testing
+e2e-testing = ["coordinator/e2e-testing"]
+
+[dependencies]
+coordinator.workspace = true
+coordinator-escrow.workspace = true
+
+anyhow.workspace = true
+bitcoin.workspace = true
+clap.workspace = true
+log.workspace = true
+reqwest.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+time.workspace = true
+tokio.workspace = true
+uuid.workspace = true
+zeroize.workspace = true
+
+[dev-dependencies]
+axum.workspace = true
+coordinator = { workspace = true, features = ["e2e-testing"] }
+tempfile = "3"
+toml.workspace = true
+
+[[bin]]
+name = "coordinator"
+path = "src/bin/coordinator.rs"
+
+[[bin]]
+name = "wallet-cli"
+path = "src/bin/wallet_cli.rs"

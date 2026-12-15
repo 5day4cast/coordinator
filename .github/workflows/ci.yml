@@ -94,6 +94,7 @@ jobs:
               - '!**/*.md'
             e2e:
               - 'crates/coordinator/**'
+              - 'crates/coordinator-cli/**'
               - 'crates/coordinator-ui-assets/**'
               - 'crates/coordinator-core/**'
               - 'crates/coordinator-ark/**'
@@ -419,7 +420,7 @@ jobs:
       # Only the server E2E runs, with optimized dependencies; the release
       # workflow builds every crate in release.
       - name: Build the E2E server
-        run: cargo build -p coordinator --features e2e-testing --locked --profile ci
+        run: cargo build -p coordinator-cli --bin coordinator --features e2e-testing --locked --profile ci
 
       - name: Upload coordinator binary
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4

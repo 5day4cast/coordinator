@@ -297,6 +297,11 @@ class ReleaseTests(unittest.TestCase):
         self.assertIn("artifacts/5day4cast-recovery.html", workflow)
         self.assertIn("artifacts/5day4cast-recovery.html.sha256", workflow)
 
+    def test_release_workflow_builds_coordinator_cli_binaries(self):
+        workflow = (Path(__file__).resolve().parent.parent / ".github/workflows/release.yml").read_text()
+        self.assertIn("-p coordinator-cli -p coordinator-recover", workflow)
+        self.assertIn('cp "target/$TARGET/release/coordinator" "target/$TARGET/release/wallet-cli" native-bin/', workflow)
+
 
 if __name__ == "__main__":
     unittest.main()

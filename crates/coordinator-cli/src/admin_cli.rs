@@ -15,7 +15,7 @@ use time::{format_description::well_known::Rfc3339, OffsetDateTime};
 use uuid::Uuid;
 use zeroize::Zeroizing;
 
-use crate::{
+use coordinator::{
     api::routes::{
         OperatorCompetition, RepublishRecoveryRequest, SettleOwedWinnerRequest, WriteOffRequest,
     },
@@ -221,7 +221,7 @@ pub struct CreateArgs {
     #[arg(long, default_value_t = 1)]
     pub places_win: usize,
     /// How many entries one player may make.
-    #[arg(long, default_value_t = crate::domain::ONE_ENTRY_PER_PLAYER)]
+    #[arg(long, default_value_t = coordinator::domain::ONE_ENTRY_PER_PLAYER)]
     pub max_entries_per_player: u32,
     /// Blocks between the outcome and delta transactions; the coordinator's default if unset.
     #[arg(long)]
@@ -252,7 +252,7 @@ pub struct CreateArgs {
     #[arg(long)]
     pub single: bool,
     /// A queued competition's smallest pool.
-    #[arg(long, default_value_t = crate::domain::DEFAULT_MIN_PLAYERS)]
+    #[arg(long, default_value_t = coordinator::domain::DEFAULT_MIN_PLAYERS)]
     pub min_players: usize,
     /// A queued competition's largest pool.
     #[arg(long, default_value_t = coordinator_escrow::pools::MAX_POOL_PLAYERS)]
@@ -367,12 +367,12 @@ impl CreateArgs {
                     end,
                     signing,
                     1usize,
-                    Some(crate::infra::oracle::StreakConfig {
+                    Some(coordinator::infra::oracle::StreakConfig {
                         total_rounds: self.streak_rounds,
                         round_interval_secs,
                         observation_window_secs: 86_400,
                         strikes_allowed: self.streak_strikes,
-                        pick_mode: crate::infra::oracle::StreakPickMode::AvoidTail,
+                        pick_mode: coordinator::infra::oracle::StreakPickMode::AvoidTail,
                     }),
                 )
             } else {
@@ -1161,7 +1161,7 @@ pub fn show_text(c: &OperatorCompetition) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::config::{Cli, Command};
+    use crate::{Cli, Command};
     use clap::Parser;
 
     fn parse(args: &[&str]) -> AdminArgs {
@@ -1313,8 +1313,8 @@ mod tests {
         else {
             panic!("expected create");
         };
-        let competition = crate::domain::Competition::new(&create.to_event().unwrap());
-        let write_off = crate::domain::RefundWriteOff {
+        let competition = coordinator::domain::Competition::new(&create.to_event().unwrap());
+        let write_off = coordinator::domain::RefundWriteOff {
             ticket_id: Uuid::nil(),
             competition_id: competition.id,
             vtxo_outpoint: Some(format!("{}:0", "ab".repeat(32))),
@@ -1323,7 +1323,7 @@ mod tests {
             refund_state: None,
             written_off_at: now,
         };
-        let progress = crate::domain::RefundProgress {
+        let progress = coordinator::domain::RefundProgress {
             escrowed: 2,
             refunded: 2,
             written_off: 1,
@@ -1352,7 +1352,7 @@ mod tests {
 
         let report = WriteOffReport {
             written_off: vec![write_off],
-            refused: vec![crate::domain::RefusedWriteOff {
+            refused: vec![coordinator::domain::RefusedWriteOff {
                 ticket_id: competition.id,
                 why: "its refund is in progress (paid); --force writes it off anyway".into(),
             }],
@@ -1547,7 +1547,7 @@ mod tests {
 
     #[test]
     fn recovery_commands_parse_and_report() {
-        use crate::domain::{recovery::RelayStatus, RecoveryKindCount};
+        use coordinator::domain::{recovery::RelayStatus, RecoveryKindCount};
         match parse(&[
             "recovery",
             "republish",

@@ -1,6 +1,5 @@
 use anyhow::anyhow;
 use bitcoin::Network;
-use clap::Parser;
 use fern::colors::{Color, ColoredLevelConfig};
 use log::LevelFilter;
 use serde::{Deserialize, Serialize};
@@ -13,30 +12,6 @@ use std::{
     path::PathBuf,
 };
 use time::{format_description::well_known::Iso8601, OffsetDateTime};
-
-#[derive(Parser)]
-#[command(author, version, about, long_about = None)]
-pub struct Cli {
-    /// Path to Settings.toml file holding configuration options
-    #[arg(short, long)]
-    pub config: Option<String>,
-
-    /// Log level to run with the service (default: info)
-    #[arg(short, long)]
-    pub level: Option<String>,
-
-    /// Without a command, run the coordinator.
-    #[command(subcommand)]
-    pub command: Option<Command>,
-}
-
-#[derive(Debug, clap::Subcommand)]
-pub enum Command {
-    /// Drive a running coordinator through its operator listener.
-    Admin(crate::admin_cli::AdminArgs),
-    /// Mirror NOAA GOES satellite loops into an S3-compatible bucket and publish manifest.json.
-    SyncSatellite(crate::satellite_sync::SyncSatelliteArgs),
-}
 
 #[derive(Clone, Debug, Serialize, Deserialize, Default)]
 pub struct Settings {
@@ -2085,10 +2060,6 @@ impl Default for RateLimitSettings {
     }
 }
 
-pub fn get_settings() -> Result<Settings, anyhow::Error> {
-    get_server_settings_with_cli(Cli::parse().into())
-}
-
 /// Load server settings after command dispatch, including runtime environment overrides.
 /// Keep this distinct from the generic loader used by the wallet CLI.
 pub fn get_server_settings_with_cli(cli: CliSettings) -> Result<Settings, anyhow::Error> {
@@ -2125,14 +2096,6 @@ pub struct CliSettings {
     pub level: Option<String>,
 }
 
-impl From<Cli> for CliSettings {
-    fn from(cli: Cli) -> Self {
-        Self {
-            config: cli.config,
-            level: cli.level,
-        }
-    }
-}
 pub trait ConfigurableSettings: Serialize + for<'de> Deserialize<'de> + Default {
     /// Apply CLI settings after loading from file
     fn apply_cli_overrides(&mut self, cli_settings: &CliSettings);

@@ -314,7 +314,7 @@
           cargoArtifacts = workspaceDeps;
           buildInputs = commonBuildInputs;
           nativeBuildInputs = commonNativeBuildInputs;
-          cargoExtraArgs = "--bin coordinator";
+          cargoExtraArgs = "-p coordinator-cli --bin coordinator";
 
           postInstall = ''
             mkdir -p $out/share/coordinator
@@ -330,7 +330,7 @@
           cargoArtifacts = workspaceDeps;
           buildInputs = commonBuildInputs;
           nativeBuildInputs = commonNativeBuildInputs;
-          cargoExtraArgs = "--bin wallet-cli";
+          cargoExtraArgs = "-p coordinator-cli --bin wallet-cli";
         } // commonEnvs);
 
         # Synth binary (synthetic testing service)
