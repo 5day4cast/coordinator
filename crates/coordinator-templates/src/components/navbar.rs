@@ -46,7 +46,7 @@ pub fn navbar(network: &str, satchel: Option<&str>, songs: &[String], chat: bool
                     (nav_link("/entries", "allEntriesNavClick", "My entries", ticket_icon()))
                     (nav_link("/payouts", "payoutsNavClick", "Wallet", wallet_icon()))
                     @if chat {
-                        (nav_link("/watch", "watchPartyNavClick", "Watch party", chat_icon()))
+                        (nav_link("/watch", "watchPartyNavClick", "Watch party", tv_icon()))
                     }
                     (nav_link("/help", "helpNavClick", "How to play", help_icon()))
                 }
@@ -125,10 +125,14 @@ fn lobby_icon() -> Markup {
     })
 }
 
-/// A speech bubble, for the watch party's chat.
-fn chat_icon() -> Markup {
+/// An old TV set, like the one on the watch party's Tune buttons.
+fn tv_icon() -> Markup {
     icon(html! {
-        path d="M20.5 12.5a7.5 7.5 0 0 1-7.5 7.5 8.2 8.2 0 0 1-3.2-.6L4.5 21l1.3-4.1A7.4 7.4 0 0 1 5 12.5 7.5 7.5 0 0 1 12.5 5a7.5 7.5 0 0 1 8 7.5z" {}
+        path d="M8.5 3l3.5 4 3.5-4" {}
+        rect x="2.5" y="7" width="19" height="13.5" rx="2" {}
+        path d="M15.5 7v13.5" {}
+        circle cx="18.5" cy="11.2" r="0.5" {}
+        circle cx="18.5" cy="15.2" r="0.5" {}
     })
 }
 

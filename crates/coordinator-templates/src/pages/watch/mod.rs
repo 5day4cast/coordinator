@@ -389,6 +389,8 @@ fn monitor(channel: usize, cities: &[TuningGroup], entries: &[TrackedEntry]) -> 
                         }
                     }
                 }
+                // watch.js lists the channels, beside the screens each one shows.
+                label { "Showing" select name="channel" {} }
                 // The Pick tracker channel follows an entry instead of a city.
                 @if !entries.is_empty() {
                     label class="tuner-entry" hidden {
@@ -424,6 +426,7 @@ fn monitor(channel: usize, cities: &[TuningGroup], entries: &[TrackedEntry]) -> 
                 label class="tuner-cam" hidden {
                     "City"
                     select name="cam" {
+                        option value="" disabled selected hidden { "Pick a city" }
                         @for cam in CITY_CAMS {
                             option value=(cam.city) data-city=(cam.city) data-lat=(cam.lat)
                                    data-lon=(cam.lon) data-url=(cam.url) data-place=(cam.place)
@@ -431,8 +434,6 @@ fn monitor(channel: usize, cities: &[TuningGroup], entries: &[TrackedEntry]) -> 
                         }
                     }
                 }
-                // watch.js lists the channels, beside the screens each one shows.
-                label { "Showing" select name="channel" {} }
                 button type="submit" { "Tune in" }
             }
         }

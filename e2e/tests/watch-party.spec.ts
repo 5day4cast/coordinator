@@ -191,7 +191,7 @@ test("the tuner searches every city, and the room swaps monitors and goes theate
   await expect(page.locator("#watchRoom [data-theater]").filter({ visible: true })).toHaveCount(0);
 });
 
-test("Street Level offers the tuned city's camera and lists every city that has one", async ({
+test("Street Level opens a list of the cities with cameras, and plays the one picked", async ({
   page,
 }) => {
   await page.goto("/");
@@ -199,19 +199,31 @@ test("Street Level offers the tuned city's camera and lists every city that has 
   const first = page.locator("#watchRoom .monitor").first();
   await expect(first).toBeVisible({ timeout: 10000 });
 
-  // The Showing list names the camera of the city the tuner shows, else how many cities have one.
+  // The Showing list says there are cameras to browse, whichever city the tuner shows.
   await first.locator(".tune").click();
-  const live = first.locator("select[name=channel] option[value=cam]");
-  await first.locator("select[name=city]").selectOption("Kansas City, MO");
-  await expect(live).toHaveText(/^Street Level · \d+ cities$/);
-  await first.locator("select[name=city]").selectOption("Seattle, WA");
-  await expect(live).toHaveText("Street Level: Seattle, WA");
+  const showing = first.locator("select[name=channel]");
+  const city = first.locator("select[name=city]");
+  const camera = first.locator("select[name=cam]");
+  await city.selectOption("San Francisco, CA");
+  await expect(showing.locator("option[value=cam]")).toHaveText(/^Street Level · \d+ cams$/);
 
-  // Picking it swaps the city search for a list of the cities with cameras, at this one's.
-  await first.locator("select[name=channel]").selectOption("cam");
+  // Picking it swaps the city search for the list of cities, which waits for a pick.
+  await showing.selectOption("cam");
   await expect(first.locator(".tuner-city")).toBeHidden();
   await expect(first.locator(".tuner-cam")).toBeVisible();
-  await expect(first.locator("select[name=cam]")).toHaveValue("Seattle, WA");
+  await expect(camera.locator("option:checked")).toHaveText("Pick a city");
+  await first.getByRole("button", { name: "Tune in" }).click();
+  await expect(first.locator(".tuner")).toBeVisible();
+
+  // Picking a city there leaves no trace of the first one in the tuner.
+  await camera.selectOption("Savannah, GA");
+  await expect(showing.locator("option:checked")).toHaveText(/^Street Level · \d+ cams$/);
+  await showing.selectOption("current");
+  await expect(city).toHaveValue("Savannah, GA");
+
+  await showing.selectOption("cam");
+  await expect(camera).toHaveValue("");
+  await camera.selectOption("Seattle, WA");
   await first.getByRole("button", { name: "Tune in" }).click();
 
   await expect(first.locator(".plate-city")).toHaveText("Seattle, WA");
@@ -264,4 +276,31 @@ test("a page opened from far down another starts at its top", async ({ page }) =
   await page.locator("#watchPartyNavClick").dispatchEvent("click");
   await expect(page.locator("#watchRoom")).toBeVisible({ timeout: 10000 });
   await expect.poll(() => page.evaluate(() => window.scrollY)).toBe(0);
+});
+
+test("a tuner keeps a long choice inside its edges", async ({ page }) => {
+  await page.setViewportSize({ width: 412, height: 800 });
+  await page.goto("/watch");
+  const first = page.locator("#watchRoom .monitor").first();
+  await first.locator(".tune").click();
+  // Every channel's name fits, arrow and padding included.
+  const cut = await first.locator("select[name=channel]").evaluate((select: HTMLSelectElement) => {
+    const natural = select.cloneNode(true) as HTMLSelectElement;
+    natural.style.cssText = "position: absolute; width: auto";
+    select.after(natural);
+    const over = natural.offsetWidth - select.offsetWidth;
+    natural.remove();
+    return over;
+  });
+  expect(cut).toBeLessThanOrEqual(0);
+  await first.locator("select[name=city] option").first().evaluate((option) => {
+    option.textContent = "A contest city with a name too long for any tuner, TX";
+  });
+  const past = await first.locator(".tuner").evaluate((tuner) => {
+    const edge = tuner.getBoundingClientRect().right;
+    return [...tuner.querySelectorAll("input, select, button")]
+      .filter((field) => field.getBoundingClientRect().right > edge)
+      .map((field) => field.textContent);
+  });
+  expect(past).toEqual([]);
 });
