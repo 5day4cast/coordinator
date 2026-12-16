@@ -62,6 +62,7 @@ pub struct PickSquare {
 /// How a pick stands, as one square in its row.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PickMark {
+    Void,
     Right,
     /// Right if the window ended now.
     LeaningRight,
@@ -84,6 +85,7 @@ impl PickMark {
             PickState::AwaitingResult => PickMark::LeaningWrong,
             PickState::Final if points > 0 => PickMark::Right,
             PickState::Final => PickMark::Wrong,
+            PickState::Void => PickMark::Void,
             PickState::Pending => PickMark::Open,
         }
     }
@@ -94,7 +96,7 @@ impl PickMark {
             PickMark::LeaningRight => "is-leaning-right",
             PickMark::LeaningWrong => "is-leaning-wrong",
             PickMark::Wrong => "is-wrong",
-            PickMark::Open => "is-open",
+            PickMark::Open | PickMark::Void => "is-open",
         }
     }
 
@@ -104,6 +106,7 @@ impl PickMark {
             PickMark::LeaningRight => "Right so far",
             PickMark::LeaningWrong => "Wrong so far",
             PickMark::Wrong => "Out",
+            PickMark::Void => "Void",
             PickMark::Open => "No reading yet",
         }
     }
@@ -483,7 +486,7 @@ pub fn leaderboard_scores(
                         div class="podium-place" {
                             span class="podium-rank" {
                                 (ordinal(place + 1)) " · "
-                                (competition.scoring_rules.format_points(row.score.max(0) as u64)) " pts"
+                                (competition.scoring_rules.format_score(row.score.max(0) as u64))
                             }
                             span class="podium-amount" { (sats(amount)) }
                             span class="podium-player" { (row.player) }
@@ -994,14 +997,14 @@ fn leaderboard_row(
             }
             td data-label="Points" class="has-text-right points-cell" {
                 @if scored {
-                    (scoring_rules.format_points(row.score.max(0) as u64)) " pts"
+                    (scoring_rules.format_score(row.score.max(0) as u64))
                 } @else {
                     "not scored"
                 }
             }
             @if let Some(max) = row.max {
                 td data-label="Max" class="has-text-right max-column" {
-                    (scoring_rules.format_points(max.max(0) as u64))
+                    (scoring_rules.format_points(max.max(0) as u64)) @if scoring_rules == ScoringRules::ShowdownAdjusted { " pts" }
                 }
             }
             td class="has-text-right" {
@@ -1021,7 +1024,11 @@ fn pick_summary(picks: &[PickSquare]) -> String {
     };
     let right = count(&[PickMark::Right]);
     let wrong = count(&[PickMark::Wrong]);
-    let open = picks.len() - right - wrong;
+    let void = count(&[PickMark::Void]);
+    let open = picks.len() - right - wrong - void;
+    if void > 0 {
+        return format!("{right} locked in, {wrong} out, {void} void, {open} still open");
+    }
     format!("{right} locked in, {wrong} out, {open} still open")
 }
 

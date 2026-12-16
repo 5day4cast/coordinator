@@ -729,7 +729,10 @@ pub mod stats {
         pub fn matches(self, rules: ScoringRules) -> bool {
             match self {
                 Self::All => true,
-                Self::Showdown => matches!(rules, ScoringRules::Showdown),
+                Self::Showdown => matches!(
+                    rules,
+                    ScoringRules::Showdown | ScoringRules::ShowdownAdjusted
+                ),
                 Self::Lines => matches!(rules, ScoringRules::Lines),
                 Self::Fixed => matches!(rules, ScoringRules::Fixed),
             }

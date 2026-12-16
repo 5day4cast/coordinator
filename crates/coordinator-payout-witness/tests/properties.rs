@@ -42,7 +42,12 @@ proptest! {
             .unwrap();
 
         rt.block_on(async move {
-            let tmp = tempfile::tempdir().unwrap();
+            // Each generated case needs an independent SQLite file. Use memory-backed
+            // scratch space when available so concurrent builds do not consume the
+            // ledger’s two-second connection budget during fixture setup.
+            let tmp = tempfile::tempdir_in("/dev/shm")
+                .or_else(|_| tempfile::tempdir())
+                .unwrap();
             let db_path = tmp.path().join("witness.sqlite");
             let ledger_id = initialize_empty(&db_path, true).await.unwrap();
             let ledger = Ledger::open(&db_path).await.unwrap();

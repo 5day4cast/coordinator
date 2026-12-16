@@ -57,7 +57,7 @@ pub enum PickKind {
 impl PickKind {
     pub fn of(rules: ScoringRules, round: Option<StreakRound>) -> Self {
         match rules {
-            ScoringRules::Showdown => Self::Showdown,
+            ScoringRules::Showdown | ScoringRules::ShowdownAdjusted => Self::Showdown,
             ScoringRules::Streak => Self::Streak(round),
             ScoringRules::Lines | ScoringRules::Fixed => Self::Sides,
         }
@@ -409,6 +409,7 @@ fn pay_label(picks: usize, total: u64) -> String {
 fn scoring_line(competition: &CompetitionView) -> String {
     use coordinator_core::leaderboard::progress::{LINE_POINTS, OVER_OR_UNDER_POINTS, PAR_POINTS};
     match competition.scoring_rules {
+        ScoringRules::ShowdownAdjusted => "Make nine picks and star one double-weight Captain. Your rank is the percentage of available points you earn. If one station loses data, only its unverified picks are void. Four stations must have complete readings.".into(),
         ScoringRules::Showdown => {
             "Pick Under, In range or Over, and star one 2× Captain. Right picks score 10.0–15.0 points by margin or bullseye closeness (20.0–30.0 for your Captain); wrong picks score none."
                 .to_string()

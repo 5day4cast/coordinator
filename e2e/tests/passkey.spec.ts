@@ -40,7 +40,7 @@ async function chooseRequiredPicks(page: Page): Promise<void> {
     await categories.nth(i).locator(".pick-option").first().click();
   }
   await expect(form.locator("input[type=radio]:checked")).toHaveCount(required);
-  if ((await form.getAttribute("data-scoring-rules")) === "showdown") {
+  if (["showdown", "showdown_adjusted"].includes((await form.getAttribute("data-scoring-rules")) ?? "")) {
     const captain = form.locator(".captain-toggle").first();
     await captain.click();
     await expect(captain).toHaveAttribute("aria-pressed", "true");

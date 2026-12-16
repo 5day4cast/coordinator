@@ -126,6 +126,7 @@ pub enum ScoringRules {
     Lines,
     Showdown,
     Streak,
+    ShowdownAdjusted,
 }
 
 impl ScoringRules {
@@ -134,12 +135,16 @@ impl ScoringRules {
             Self::Fixed => "fixed",
             Self::Lines => "lines",
             Self::Showdown => "showdown",
+            Self::ShowdownAdjusted => "showdown_adjusted",
             Self::Streak => "streak",
         }
     }
 
     pub fn uses_lines(self) -> bool {
-        matches!(self, Self::Lines | Self::Showdown | Self::Streak)
+        matches!(
+            self,
+            Self::Lines | Self::Showdown | Self::ShowdownAdjusted | Self::Streak
+        )
     }
 
     pub fn is_streak(self) -> bool {

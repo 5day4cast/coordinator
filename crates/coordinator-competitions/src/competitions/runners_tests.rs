@@ -296,6 +296,7 @@ async fn a_crashed_coordinators_competitions_move_when_its_lease_expires() {
     *steps.active.lock().unwrap() = vec![competition];
     let store = CompetitionStore::new(open(&directory).await);
     // A coordinator took the lease, then died without renewing or releasing it.
+    let started = tokio::time::Instant::now();
     let crashed = store
         .acquire_lease(
             &Lease::competition_resource(competition),
@@ -306,7 +307,6 @@ async fn a_crashed_coordinators_competitions_move_when_its_lease_expires() {
         .unwrap()
         .unwrap();
 
-    let started = tokio::time::Instant::now();
     let green = Process::start(&directory, "green", steps.clone()).await;
     eventually("green takes over", || !steps.steps(competition).is_empty()).await;
     assert!(
@@ -353,7 +353,10 @@ async fn shutdown_lets_a_step_finish_and_releases_the_lease() {
     let store = process.store.clone();
 
     process.wakes.wake(competition);
-    tokio::time::sleep(Duration::from_millis(100)).await;
+    eventually("the step is in progress before shutdown", || {
+        steps.in_step.lock().unwrap().contains(&competition)
+    })
+    .await;
     process.stop().await;
     assert_eq!(steps.steps(competition).len(), 1, "the step finished");
     assert!(store

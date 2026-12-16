@@ -129,6 +129,31 @@ fn queued_creation_checks_pool_rules_the_cap_and_registration_length() {
 }
 
 #[test]
+fn adjusted_showdown_pool_inherits_its_reference_rule() {
+    use coordinator_infra::oracle::ScoringRules;
+    let mut request = request(OffsetDateTime::now_utc() + Duration::hours(6));
+    request.locations = ["KORD", "KSAW", "KJXN", "KARB", "KMTO"]
+        .map(String::from)
+        .to_vec();
+    request.number_of_values_per_entry = 9;
+    let event = request.reference_event().unwrap();
+    assert_eq!(event.scoring_rules, Some(ScoringRules::ShowdownAdjusted));
+    let pool = queued::pool_event(&event, Uuid::now_v7(), 7, 5000, 1).unwrap();
+    assert_eq!(pool.scoring_rules, event.scoring_rules);
+    let mut invalid = event.clone();
+    invalid.locations.pop();
+    assert!(invalid.validate_oracle_settings().is_err());
+    let mut legacy = event;
+    legacy.scoring_rules = Some(ScoringRules::Showdown);
+    assert_eq!(
+        queued::pool_event(&legacy, Uuid::now_v7(), 7, 5000, 1)
+            .unwrap()
+            .scoring_rules,
+        legacy.scoring_rules
+    );
+}
+
+#[test]
 fn the_reference_event_has_one_winner_lines_and_room_for_the_largest_pool() {
     let request = request(OffsetDateTime::now_utc() + Duration::hours(6));
     let event = request.reference_event().unwrap();

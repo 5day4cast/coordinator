@@ -150,7 +150,10 @@ pub fn check_ticket_policy(
     Ok(Consent {
         entry_id: ticket_id,
         queued: true,
-        is_showdown: Some(entry.terms.observation.scoring_rules == ScoringRules::Showdown),
+        is_showdown: Some(matches!(
+            entry.terms.observation.scoring_rules,
+            ScoringRules::Showdown | ScoringRules::ShowdownAdjusted
+        )),
         is_streak: Some(entry.terms.observation.scoring_rules == ScoringRules::Streak),
     })
 }
