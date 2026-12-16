@@ -590,6 +590,8 @@ const ROOM_LOOPS_RETRY_MS = 30_000;
 const ROOM_LOOP_CREDIT = "CSU/CIRA & NOAA";
 // How long a camera whose stream failed waits before it starts over, in milliseconds.
 const ROOM_CAM_RETRY_MS = 15_000;
+// How long a contest's camera has to start before its screen moves on, in milliseconds.
+const ROOM_CAM_START_MS = 10_000;
 // The cameras of cities whose weather station goes by another name.
 const ROOM_CAM_NAMES = {
   "Colorado Spring, CO": "Colorado Springs, CO",
@@ -722,24 +724,51 @@ function roomPlace(monitor, places) {
 }
 
 // Tunes the monitors at wall positions `from` up to the screens shown to the picked contest: its
-// Contest Desk, its Standings, its first city's Nowcast, then Street Level in the first of its
-// cities with a camera. The player's picks come first in the list. With no camera in any of them,
-// the last is another Nowcast.
+// Contest Desk, its Standings, its first city's Nowcast, then Street Level.
 function roomTuneContest(state, from) {
   const { id, cities = [] } = state.contest ?? {};
   if (cities.length === 0) return;
-  const filmed = cities.find(({ city }) => roomCamOf(city));
   const screens = [
     { ...cities[0], channel: "desk", contest: id },
     { ...cities[0], channel: "standings", contest: id },
     { ...cities[0], channel: "city" },
-    filmed
-      ? { ...filmed, channel: "cam", cam: roomCamOf(filmed.city) }
-      : { ...cities[1 % cities.length], channel: "city" },
+    roomContestCam(cities),
   ];
   for (let position = from; position < state.screens; position++) {
     state.monitors[state.order[position]] = screens[position];
   }
+}
+
+// Street Level in the first of a contest's `cities` with its own camera, leaving out the `dead`
+// ones, or another Nowcast when there is none. The player's picks come first in the list.
+function roomContestCam(cities, dead = new Set()) {
+  for (const place of cities) {
+    const cam = roomCamOf(place.city);
+    if (cam && !dead.has(cam)) return { ...place, channel: "cam", cam };
+  }
+  return { ...cities[1 % cities.length], channel: "city" };
+}
+
+// Moves the contest's camera on the fourth screen to the next one when it has not started in time.
+// It leaves alone a screen the player tuned since, and waits while they have its tuner open.
+function roomSkipDeadCam(room, state, cities, dead = new Set()) {
+  const index = state.order[3];
+  const tuned = state.monitors[index];
+  if (tuned.channel !== "cam") return;
+  setTimeout(() => {
+    const monitor = room.querySelectorAll(".monitor")[index];
+    if (!room.isConnected || monitor.hidden || state.monitors[index] !== tuned) return;
+    const video = monitor.querySelector(".cam video");
+    if (video.readyState >= HTMLMediaElement.HAVE_CURRENT_DATA) return;
+    if (monitor.querySelector(".tuner").hidden) {
+      dead.add(tuned.cam);
+      state.monitors[index] = roomContestCam(cities, dead);
+      roomSave(state);
+      // Only this screen, so a tuner open on another keeps what the player is picking.
+      roomRenderPosition(room, state, state.order.indexOf(index));
+    }
+    roomSkipDeadCam(room, state, cities, dead);
+  }, ROOM_CAM_START_MS);
 }
 
 // The camera of the city named `name`, if it has its own. A station's name may add to its city's,
@@ -1097,24 +1126,22 @@ function roomRender(room, state) {
   // One screen's own plate carries these buttons instead.
   room.querySelector("#roomTheater").hidden = state.screens === 1;
   room.querySelector("#roomFullscreen").hidden = state.screens === 1;
-  const monitors = room.querySelectorAll(".monitor");
-  const tiles = room.querySelectorAll(".master-tile");
-  state.order.forEach((index, position) => {
-    roomRenderMonitor(
-      monitors[index],
-      state.monitors[index],
-      position,
-      position < state.screens,
-      state.scanLines,
-    );
-    const tuned = state.monitors[index];
-    const [city, channel] = roomPlateText(tuned);
-    tiles[position].querySelector(".master-city").textContent = city;
-    tiles[position].querySelector(".master-channel").textContent = channel;
-    tiles[position]
-      .querySelector(".master-tune")
-      .setAttribute("aria-controls", monitors[index].querySelector(".tuner").id);
-  });
+  state.order.forEach((_, position) => roomRenderPosition(room, state, position));
+}
+
+// The monitor at wall `position`, and its tile in the master tuner.
+function roomRenderPosition(room, state, position) {
+  const index = state.order[position];
+  const tuned = state.monitors[index];
+  const monitor = room.querySelectorAll(".monitor")[index];
+  const tile = room.querySelectorAll(".master-tile")[position];
+  roomRenderMonitor(monitor, tuned, position, position < state.screens, state.scanLines);
+  const [city, channel] = roomPlateText(tuned);
+  tile.querySelector(".master-city").textContent = city;
+  tile.querySelector(".master-channel").textContent = channel;
+  tile
+    .querySelector(".master-tune")
+    .setAttribute("aria-controls", monitor.querySelector(".tuner").id);
 }
 
 // Each Tune button names its tuner in aria-controls: the monitor's own, and in theater with one or
@@ -1451,6 +1478,13 @@ function setupWatchRoom(room) {
     roomRender(room, state);
   };
 
+  const tuneContest = (from) => {
+    roomTuneContest(state, from);
+    update();
+    const cities = state.contest?.cities ?? [];
+    if (from < 4 && state.screens === 4 && cities.length > 0) roomSkipDeadCam(room, state, cities);
+  };
+
   room.querySelectorAll(".monitor").forEach((monitor, index) => {
     roomWireMonitor(room, monitor, index, state, update);
   });
@@ -1468,14 +1502,14 @@ function setupWatchRoom(room) {
     button.addEventListener("click", () => {
       const shown = state.screens;
       state.screens = Number(button.dataset.setScreens);
-      roomTuneContest(state, shown);
-      update();
+      tuneContest(shown);
     });
   }
   contest?.addEventListener("change", () => {
     const option = contest.selectedOptions[0];
     if (!option?.value) {
       state.contest = null;
+      update();
     } else {
       const cities = JSON.parse(option.dataset.cities).map(({ name, lat, lon }) => ({
         city: name,
@@ -1488,9 +1522,8 @@ function setupWatchRoom(room) {
         id: option.value,
         cities: [...roomShuffle(cities.slice(0, picked)), ...roomShuffle(cities.slice(picked))],
       };
-      roomTuneContest(state, 0);
+      tuneContest(0);
     }
-    update();
   });
   room.querySelector("#roomScanLines").addEventListener("change", (event) => {
     state.scanLines = event.target.checked;

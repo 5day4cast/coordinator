@@ -304,3 +304,63 @@ test("a tuner keeps a long choice inside its edges", async ({ page }) => {
   });
   expect(past).toEqual([]);
 });
+
+test("a contest's fourth screen skips cameras that do not start, and leaves the player's own alone", async ({
+  page,
+}) => {
+  await page.clock.install();
+  await page.route(/\.m3u8/, (route) => route.abort());
+  // The seeded contest is not live, so the page gets the list it has once one is.
+  await page.route("**/watch", async (route) => {
+    const response = await route.fetch();
+    const html = await response.text();
+    const id = html.match(/data-contest="([^"]+)"/)![1];
+    const cities = ["Boise, ID", "Seattle-Tacoma, WA", "Savannah, GA"].map((name) => ({ name, lat: 40, lon: -90 }));
+    const list = `<select id="roomContest"><option value="">Pick a contest</option><option value="${id}"
+      data-picked="1" data-cities='${JSON.stringify(cities)}'>Lake Effect</option></select>`;
+    await route.fulfill({ response, body: html.replace('<label class="switch">', `${list}$&`) });
+  });
+  await page.goto("/watch");
+  const room = page.locator("#watchRoom");
+  const fourth = room.locator(".monitor").nth(3);
+  const plate = async () => [
+    await fourth.locator(".plate-city").textContent(),
+    await fourth.locator(".plate-channel").textContent(),
+  ];
+  await room.locator('[data-set-screens="4"]').click();
+  await room.locator("#roomContest").selectOption("Lake Effect");
+  const [first, firstChannel] = await plate();
+  expect(["Seattle, WA", "Savannah, GA"]).toContain(first);
+  expect(firstChannel).toBe("Street Level");
+
+  // Another screen's tuner, open meanwhile, keeps what the player picked in it.
+  const third = room.locator(".monitor").nth(2);
+  await third.locator(".tune").click();
+  await third.locator("select[name=channel]").selectOption("regional");
+  await page.clock.runFor(10_500);
+  const [second, secondChannel] = await plate();
+  expect([first, second].sort()).toEqual(["Savannah, GA", "Seattle, WA"]);
+  expect(secondChannel).toBe("Street Level");
+  await expect(third.locator("select[name=channel]")).toHaveValue("regional");
+  await page.clock.runFor(10_500);
+  expect((await plate())[1]).toBe("Nowcast");
+
+  // A camera the player tunes to stays, started or not.
+  await fourth.locator(".tune").click();
+  await fourth.locator("select[name=channel]").selectOption("cam");
+  await fourth.locator("select[name=cam]").selectOption("Denver, CO");
+  await fourth.getByRole("button", { name: "Tune in" }).click();
+  await page.clock.runFor(31_000);
+  expect(await plate()).toEqual(["Denver, CO", "Street Level"]);
+
+  // A contest's camera that started stays too.
+  await page.evaluate(() =>
+    Object.defineProperty(HTMLMediaElement.prototype, "readyState", { get: () => 4 }),
+  );
+  await room.locator("#roomContest").selectOption("");
+  await room.locator("#roomContest").selectOption("Lake Effect");
+  const started = await plate();
+  expect(started[1]).toBe("Street Level");
+  await page.clock.runFor(31_000);
+  expect(await plate()).toEqual(started);
+});
