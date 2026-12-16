@@ -62,7 +62,7 @@ use crate::infra::{
     bitcoin_mock::MockBitcoinClient, lightning_mock::MockLnClient, lnurl_mock::MockLnurlPay,
     oracle_mock::MockOracle,
 };
-use crate::templates::pages::watch::CITY_CAMS;
+use crate::templates::pages::watch::{CITY_CAMS, CITY_CAM_MEDIA};
 use anyhow::anyhow;
 #[cfg(test)]
 use axum::{body::Body, extract::Request};
@@ -1557,7 +1557,7 @@ pub fn app(app_state: Arc<AppState>, api: &APISettings) -> Result<Router, anyhow
     let satchel = app_state.satchel_url.as_deref().unwrap_or_default();
     // The watch party opens the chat relay's WebSocket from the page, and a
     // Nostr-extension sign-up reads its own profile from the profile relays. Its Street Level
-    // channel fetches and plays each camera's stream from the camera's own site.
+    // channel fetches and plays each camera's stream from the camera's own sites.
     let chat_relay = app_state.chat_relay_url.as_deref().unwrap_or_default();
     let drive_api = app_state
         .google_drive_connect_origin
@@ -1574,6 +1574,7 @@ pub fn app(app_state: Arc<AppState>, api: &APISettings) -> Result<Router, anyhow
     .into_iter()
     .chain(app_state.profile_relays.iter().map(String::as_str))
     .chain(CITY_CAMS.iter().map(|cam| cam.url))
+    .chain(CITY_CAM_MEDIA.iter().copied())
     .collect();
     let media: Vec<&str> = [
         app_state
@@ -1594,6 +1595,7 @@ pub fn app(app_state: Arc<AppState>, api: &APISettings) -> Result<Router, anyhow
     ]
     .into_iter()
     .chain(CITY_CAMS.iter().map(|cam| cam.url))
+    .chain(CITY_CAM_MEDIA.iter().copied())
     .collect();
     let public_headers = Arc::new(PublicHeaders::new(&connect, &[satchel], &media));
 
@@ -2306,6 +2308,14 @@ mod startup_tests {
                     policy.contains("https://keymeld.example.net"),
                     "the wallet needs its configured attestation gateway"
                 );
+                // Street Level plays each camera's stream from the camera's own sites.
+                for media in [CITY_CAMS[0].url, CITY_CAM_MEDIA[0]] {
+                    let origin = reqwest::Url::parse(media)
+                        .unwrap()
+                        .origin()
+                        .ascii_serialization();
+                    assert!(policy.contains(&format!(" {origin} ")), "{path}: {origin}");
+                }
                 assert_eq!(response_headers["x-content-type-options"], "nosniff");
                 assert!(
                     response_headers["cache-control"]
