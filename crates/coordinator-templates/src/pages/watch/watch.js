@@ -590,6 +590,12 @@ const ROOM_LOOPS_RETRY_MS = 30_000;
 const ROOM_LOOP_CREDIT = "CSU/CIRA & NOAA";
 // How long a camera whose stream failed waits before it starts over, in milliseconds.
 const ROOM_CAM_RETRY_MS = 15_000;
+// The cameras of cities whose weather station goes by another name.
+const ROOM_CAM_NAMES = {
+  "Colorado Spring, CO": "Colorado Springs, CO",
+  "Lake Tahoe, CA": "South Lake Tahoe, CA",
+  "Washington, VA": "Washington, DC",
+};
 
 // A double tap is two taps this close together, in milliseconds.
 const ROOM_DOUBLE_TAP_MS = 350;
@@ -716,18 +722,38 @@ function roomPlace(monitor, places) {
 }
 
 // Tunes the monitors at wall positions `from` up to the screens shown to the picked contest: its
-// Contest Desk, its Standings, then its cities on the Nowcast, repeating the cities when there
-// are more screens than cities.
+// Contest Desk, its Standings, its first city's Nowcast, then Street Level in the first of its
+// cities with a camera. The player's picks come first in the list. With no camera in any of them,
+// the last is another Nowcast.
 function roomTuneContest(state, from) {
-  const cities = state.contest?.cities ?? [];
+  const { id, cities = [] } = state.contest ?? {};
   if (cities.length === 0) return;
-  const followed = ["desk", "standings"];
+  const filmed = cities.find(({ city }) => roomCamOf(city));
+  const screens = [
+    { ...cities[0], channel: "desk", contest: id },
+    { ...cities[0], channel: "standings", contest: id },
+    { ...cities[0], channel: "city" },
+    filmed
+      ? { ...filmed, channel: "cam", cam: roomCamOf(filmed.city) }
+      : { ...cities[1 % cities.length], channel: "city" },
+  ];
   for (let position = from; position < state.screens; position++) {
-    const channel = followed[position];
-    state.monitors[state.order[position]] = channel
-      ? { ...cities[0], channel, contest: state.contest.id }
-      : { ...cities[(position - followed.length) % cities.length], channel: "city" };
+    state.monitors[state.order[position]] = screens[position];
   }
+}
+
+// The camera of the city named `name`, if it has its own. A station's name may add to its city's,
+// as Buffalo-Niagara's does, and writes St. without the dot.
+function roomCamOf(name) {
+  const parts = (city) => city.replaceAll(".", "").split(", ");
+  const [station, state] = parts(ROOM_CAM_NAMES[name] ?? name);
+  return [...roomFollowed.cam.keys()].find((cam) => {
+    const [city, camState] = parts(cam);
+    return (
+      state === camState &&
+      (station === city || station.startsWith(`${city}-`) || station.startsWith(`${city} `))
+    );
+  });
 }
 
 function roomShuffle(list) {

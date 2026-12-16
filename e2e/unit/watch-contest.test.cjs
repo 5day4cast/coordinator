@@ -2,7 +2,7 @@ const assert = require("node:assert/strict");
 const test = require("node:test");
 const { loadBundle } = require("./bundle.cjs");
 
-test("a contest tunes the screens in wall order to its Contest Desk, its Standings, then the Nowcast, repeating its cities", () => {
+test("a contest tunes the screens in wall order to its Contest Desk, its Standings, then two Nowcasts when none of its cities has a camera", () => {
   const { roomTuneContest } = loadBundle(["pages/watch/watch.js"], {}, ["roomTuneContest"]);
   const room = (screens, cities) => ({
     screens,
@@ -31,6 +31,43 @@ test("a contest tunes the screens in wall order to its Contest Desk, its Standin
     "Tuned by hand desk",
     "Syracuse city",
   ]);
+});
+
+test("a contest's fourth screen is Street Level in its first city with its own camera", () => {
+  const { roomTuneContest, roomCamOf, roomFollowed } = loadBundle(["pages/watch/watch.js"], {}, [
+    "roomTuneContest",
+    "roomCamOf",
+    "roomFollowed",
+  ]);
+  for (const cam of ["Albany, NY", "Buffalo, NY", "St. Louis, MO", "Washington, DC"]) {
+    roomFollowed.cam.set(cam, {});
+  }
+  const state = {
+    screens: 4,
+    order: [0, 1, 2, 3],
+    // The player's picks come first. Schenectady is next to Albany but has no camera of its own.
+    contest: {
+      id: "a",
+      cities: ["Schenectady, NY", "Buffalo-Niagara, NY", "Albany, NY"].map((city) => ({ city })),
+    },
+    monitors: [],
+  };
+  roomTuneContest(state, 0);
+  assert.deepEqual(
+    state.monitors.map(({ city, channel, cam }) => [city, channel, cam]),
+    [
+      ["Schenectady, NY", "desk", undefined],
+      ["Schenectady, NY", "standings", undefined],
+      ["Schenectady, NY", "city", undefined],
+      ["Buffalo-Niagara, NY", "cam", "Buffalo, NY"],
+    ],
+  );
+
+  assert.equal(roomCamOf("St Louis, MO"), "St. Louis, MO");
+  assert.equal(roomCamOf("Washington, VA"), "Washington, DC");
+  // The same name in another state, and a name that only starts with the same letters.
+  assert.equal(roomCamOf("Albany, GA"), undefined);
+  assert.equal(roomCamOf("Buffalora, NY"), undefined);
 });
 
 test("the Nowcast asks WeatherStar for only the first pages of four of its screens", () => {
