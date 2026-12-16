@@ -363,6 +363,12 @@ run_phase() {
             fi
             ;;
         tests)
+            # Integration tests start their own async runtimes, SQLite writers, and
+            # loopback servers. Bound simultaneous fixtures on shared builders.
+            case ${NEXTEST_TEST_THREADS:-} in
+                1|2|3|4) ;;
+                *) export NEXTEST_TEST_THREADS=4 ;;
+            esac
             if resolve_scoped_packages; then
                 local nextest_cmd=(cargo nextest run --locked "${cargo_p_args[@]}")
                 local filter=""

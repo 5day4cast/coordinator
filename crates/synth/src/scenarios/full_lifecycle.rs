@@ -383,7 +383,10 @@ pub(super) async fn register_entry(
                     .event_submission
                     .get("scoring_rules")
                     .and_then(serde_json::Value::as_str);
-                (rules == Some("showdown"), rules == Some("streak"))
+                (
+                    matches!(rules, Some("showdown" | "showdown_adjusted")),
+                    rules == Some("streak"),
+                )
             }
         }
     };

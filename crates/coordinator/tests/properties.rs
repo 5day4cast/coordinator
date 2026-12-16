@@ -212,7 +212,7 @@ proptest! {
         let rules = [ScoringRules::Fixed, ScoringRules::Lines, ScoringRules::Showdown][rules_idx];
         let rule = match rules {
             ScoringRules::Fixed => Some(Rule::Fixed),
-            ScoringRules::Lines | ScoringRules::Showdown | ScoringRules::Streak => {
+            ScoringRules::Lines | ScoringRules::Showdown | ScoringRules::ShowdownAdjusted | ScoringRules::Streak => {
                 Some(Rule::Line { lower, upper })
             }
         };

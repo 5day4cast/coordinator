@@ -276,6 +276,7 @@ impl CreateQueuedCompetition {
         };
         // Pools copy the reference event, so every pool scores the metrics its window holds.
         event.fix_window_metrics()?;
+        event.select_new_showdown_rules();
         Ok(event)
     }
 

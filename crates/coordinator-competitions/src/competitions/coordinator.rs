@@ -3862,6 +3862,7 @@ impl Coordinator {
         create_event
             .fix_window_metrics()
             .map_err(|reason| Error::BadRequest(reason.into()))?;
+        create_event.select_new_showdown_rules();
         create_event
             .validate_oracle_settings()
             .map_err(|reason| Error::BadRequest(reason.into()))?;
@@ -6229,7 +6230,8 @@ async fn validate_entry(entry: AddEventEntry, competition: Competition) -> Resul
         )));
     }
     match competition.event_submission.scoring_rules() {
-        coordinator_infra::oracle::ScoringRules::Showdown => {
+        coordinator_infra::oracle::ScoringRules::Showdown
+        | coordinator_infra::oracle::ScoringRules::ShowdownAdjusted => {
             let Some(captain) = &entry.captain else {
                 return Err(Error::BadRequest(
                     "Star one of your picks as your 2× Captain".into(),

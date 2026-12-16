@@ -68,6 +68,7 @@ pub enum ScoringRules {
     Lines,
     Showdown,
     Streak,
+    ShowdownAdjusted,
 }
 
 impl ScoringRules {
@@ -76,19 +77,29 @@ impl ScoringRules {
             Self::Fixed => "fixed",
             Self::Lines => "lines",
             Self::Showdown => "showdown",
+            Self::ShowdownAdjusted => "showdown_adjusted",
             Self::Streak => "streak",
         }
     }
 
     pub fn parse(text: &str) -> Option<Self> {
-        [Self::Fixed, Self::Lines, Self::Showdown, Self::Streak]
-            .into_iter()
-            .find(|rules| rules.as_str() == text.trim())
+        [
+            Self::Fixed,
+            Self::Lines,
+            Self::Showdown,
+            Self::Streak,
+            Self::ShowdownAdjusted,
+        ]
+        .into_iter()
+        .find(|rules| rules.as_str() == text.trim())
     }
 
     /// Whether this scoring rule freezes and scores against per-station Par lines.
     pub fn uses_lines(self) -> bool {
-        matches!(self, Self::Lines | Self::Showdown | Self::Streak)
+        matches!(
+            self,
+            Self::Lines | Self::Showdown | Self::ShowdownAdjusted | Self::Streak
+        )
     }
 
     /// Whether this scoring rule runs multi-round weekly Streak / Survivor picks.
@@ -96,11 +107,20 @@ impl ScoringRules {
         matches!(self, Self::Streak)
     }
 
+    /// Formats the entry-level rank, which uses 378000 units for a perfect adjusted Showdown.
+    pub fn format_score(self, score: u64) -> String {
+        if self == Self::ShowdownAdjusted {
+            format!("{:.2}%", score as f64 / 3780.0)
+        } else {
+            format!("{} pts", self.format_points(score))
+        }
+    }
+
     /// Format a `base_score` for display (`63.4` for Showdown, `4w (+12.5)` for Streak,
     /// `50` otherwise).
     pub fn format_points(self, points: u64) -> String {
         match self {
-            Self::Showdown => format!("{}.{}", points / 10, points % 10),
+            Self::Showdown | Self::ShowdownAdjusted => format!("{}.{}", points / 10, points % 10),
             Self::Streak => {
                 const ALIVE_BONUS: u64 = 10_000_000;
                 const MARGIN_SCALE: u64 = 10_000;

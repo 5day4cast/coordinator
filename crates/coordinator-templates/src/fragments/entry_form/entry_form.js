@@ -516,7 +516,7 @@ function collectCaptain(form) {
 }
 
 function isShowdownForm(form) {
-  return form?.dataset?.scoringRules === "showdown";
+  return ["showdown", "showdown_adjusted"].includes(form?.dataset?.scoringRules);
 }
 
 function isStreakForm(form) {

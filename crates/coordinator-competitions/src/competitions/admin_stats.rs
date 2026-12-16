@@ -63,7 +63,7 @@ fn actual_side(
 
 fn rules_label(rules: ScoringRules) -> &'static str {
     match rules {
-        ScoringRules::Showdown => "Showdown",
+        ScoringRules::Showdown | ScoringRules::ShowdownAdjusted => "Showdown",
         ScoringRules::Streak => "Streak",
         ScoringRules::Lines => "Lines",
         ScoringRules::Fixed => "Fixed",
@@ -78,7 +78,10 @@ fn rule_for(
 ) -> Option<Rule> {
     match rules {
         ScoringRules::Fixed => Some(Rule::Fixed),
-        ScoringRules::Lines | ScoringRules::Showdown | ScoringRules::Streak => snap
+        ScoringRules::Lines
+        | ScoringRules::Showdown
+        | ScoringRules::ShowdownAdjusted
+        | ScoringRules::Streak => snap
             .lines
             .iter()
             .find(|l| l.target == station && l.metric == metric.id())
@@ -177,7 +180,9 @@ pub fn build_stats_report(
             if let Some(actual) = actual_side(rule, metric, reading.baseline, reading.observed) {
                 record_actual_outcome(&mut overall, &actual);
                 match rules {
-                    ScoringRules::Showdown => record_actual_outcome(&mut showdown_counts, &actual),
+                    ScoringRules::Showdown | ScoringRules::ShowdownAdjusted => {
+                        record_actual_outcome(&mut showdown_counts, &actual)
+                    }
                     ScoringRules::Lines | ScoringRules::Streak => {
                         record_actual_outcome(&mut lines_counts, &actual)
                     }
@@ -246,7 +251,7 @@ pub fn build_stats_report(
                 });
                 record_side_pick(&mut overall, pick, actual.as_ref());
                 match rules {
-                    ScoringRules::Showdown => {
+                    ScoringRules::Showdown | ScoringRules::ShowdownAdjusted => {
                         record_side_pick(&mut showdown_counts, pick, actual.as_ref())
                     }
                     ScoringRules::Lines | ScoringRules::Streak => {

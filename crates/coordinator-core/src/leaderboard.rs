@@ -221,7 +221,9 @@ pub mod progress {
         captain: bool,
     ) -> u64 {
         match rules {
-            ScoringRules::Showdown => showdown_points(pick, rule, forecast, observed, captain),
+            ScoringRules::Showdown | ScoringRules::ShowdownAdjusted => {
+                showdown_points(pick, rule, forecast, observed, captain)
+            }
             ScoringRules::Fixed | ScoringRules::Lines | ScoringRules::Streak => {
                 points(pick, metric, rule, forecast, observed)
             }
@@ -236,7 +238,7 @@ pub mod progress {
         captain: bool,
     ) -> u64 {
         match rules {
-            ScoringRules::Showdown => {
+            ScoringRules::Showdown | ScoringRules::ShowdownAdjusted => {
                 let max = SHOWDOWN_BASE_TENTHS + SHOWDOWN_MAX_BONUS_TENTHS;
                 if captain {
                     max * SHOWDOWN_CAPTAIN_MULTIPLIER
@@ -265,6 +267,8 @@ pub mod progress {
     pub enum PickState {
         /// Nothing to compare yet: no forecast, or nothing observed in the window so far.
         Pending,
+        /// The signed result excludes this pick from the entry’s available points.
+        Void,
         /// Right, and the rest of the window cannot change that.
         LockedIn,
         /// Right if the window ended now, but it can still change.
@@ -757,8 +761,15 @@ impl PickProgress {
     pub fn max_points(&self) -> u64 {
         match self.state {
             PickState::Final => self.points,
-            PickState::LockedIn if self.rules != ScoringRules::Showdown => self.points,
-            PickState::Out => 0,
+            PickState::LockedIn
+                if !matches!(
+                    self.rules,
+                    ScoringRules::Showdown | ScoringRules::ShowdownAdjusted
+                ) =>
+            {
+                self.points
+            }
+            PickState::Out | PickState::Void => 0,
             _ => progress::best_points_for(self.rules, &self.pick, self.rule, self.captain),
         }
     }

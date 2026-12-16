@@ -2680,6 +2680,9 @@ mod startup_tests {
             settings.recovery_settings.relays = vec!["wss://relay.operator.example".into()];
         })
         .await;
+        // This route test owns its relay responses. Stop the background publisher
+        // before registering destinations so it cannot replace the simulated result.
+        test.state.background_threads["recovery_records"].abort();
         let mut custom_state = (*test.state).clone();
         custom_state.player_relay_tester = Arc::new(FakeRelayTester);
         test.state = Arc::new(custom_state);

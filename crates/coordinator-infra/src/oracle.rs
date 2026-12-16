@@ -516,6 +516,7 @@ impl OracleEventTerms {
             ScoringRules::Fixed => statement::ScoringRules::Fixed,
             ScoringRules::Lines => statement::ScoringRules::Lines,
             ScoringRules::Showdown => statement::ScoringRules::Showdown,
+            ScoringRules::ShowdownAdjusted => statement::ScoringRules::ShowdownAdjusted,
             ScoringRules::Streak => statement::ScoringRules::Streak,
         };
         let mut lines = if scoring_rules.is_streak() {

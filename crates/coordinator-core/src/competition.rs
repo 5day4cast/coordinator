@@ -856,9 +856,30 @@ impl CreateEvent {
         Ok(shape)
     }
 
+    fn supports_adjusted_showdown(&self) -> bool {
+        self.locations.len() == 5
+            && self.metrics().len() == 3
+            && self.number_of_values_per_entry == 9
+    }
+
+    /// Select the announced outage policy during creation of eligible competitions.
+    pub fn select_new_showdown_rules(&mut self) {
+        use crate::oracle::ScoringRules;
+        if self.scoring_rules == Some(ScoringRules::Showdown) && self.supports_adjusted_showdown() {
+            self.scoring_rules = Some(ScoringRules::ShowdownAdjusted);
+        }
+    }
+
     /// Mirror NOAA Oracle 2.0's event bounds before allocating tickets, signer
     /// subsets, or funds. The coordinator uses NOAA's three default weather metrics.
     pub fn validate_oracle_settings(&self) -> Result<(), &'static str> {
+        if self.scoring_rules == Some(crate::oracle::ScoringRules::ShowdownAdjusted)
+            && !self.supports_adjusted_showdown()
+        {
+            return Err(
+                "adjusted Showdown requires five stations, three metrics, and nine picks per entry",
+            );
+        }
         if self.id.get_version_num() != 7 {
             return Err("event id must be a UUIDv7");
         }

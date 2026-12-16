@@ -47,6 +47,9 @@ fn unsettled(phase: Phase) -> bool {
 
 /// How a pick stands; open until it has both a forecast and a reading.
 pub fn mark(pick: &PickProgress) -> PickMark {
+    if pick.state == PickState::Void {
+        return PickMark::Void;
+    }
     if pick.forecast.is_some() && pick.observed.is_some() {
         PickMark::of(pick.state, pick.points)
     } else {
@@ -64,7 +67,7 @@ pub(crate) fn mark_text(mark: PickMark, phase: Phase) -> Markup {
             PickMark::Right | PickMark::Wrong if open => { (lock()) }
             PickMark::Right | PickMark::LeaningRight => { span class="pick-sign" aria-hidden="true" { "✓" } }
             PickMark::Wrong | PickMark::LeaningWrong => { span class="pick-sign" aria-hidden="true" { "✕" } }
-            PickMark::Open => {}
+            PickMark::Open | PickMark::Void => {}
         }
         (word)
     }
@@ -83,6 +86,7 @@ pub fn mark_word(mark: PickMark, phase: Phase) -> &'static str {
 fn state_tip(state: PickState) -> Option<&'static str> {
     match state {
         PickState::Pending => None,
+        PickState::Void => Some("Excluded from the available points for this entry"),
         PickState::LockedIn => Some("Right, and the rest of the window can't change that"),
         PickState::OnTrack => Some("Right if the window ended now, but it can still change"),
         PickState::OffTrack => Some("Wrong if the window ended now, but it can still come right"),
@@ -320,7 +324,7 @@ fn pick_tile(pick: &PickProgress, phase: Phase) -> Markup {
                     (pick.metric.label())
                     @if pick.captain { " " span class="captain-badge" title="2× Captain pick" { "★ 2×" } }
                 }
-                @if mark != PickMark::Open {
+                @if !matches!(mark, PickMark::Open | PickMark::Void) {
                     span class="pick-points" {
                         @if pick.hit { "+" (pick.rules.format_points(pick.points)) } @else { "0" }
                     }

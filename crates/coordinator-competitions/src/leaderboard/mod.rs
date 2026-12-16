@@ -182,7 +182,7 @@ impl CompetitionWeather {
     pub fn rule(&self, rules: ScoringRules, station: &str, metric: Metric) -> Option<Rule> {
         match rules {
             ScoringRules::Fixed => Some(Rule::Fixed),
-            ScoringRules::Lines | ScoringRules::Showdown => self
+            ScoringRules::Lines | ScoringRules::Showdown | ScoringRules::ShowdownAdjusted => self
                 .event
                 .line(station, metric.id())
                 .map(|line| Rule::Line {
@@ -819,9 +819,46 @@ pub fn build(
                     .unwrap_or(0)
             })
             .collect(),
+        None if rules == ScoringRules::ShowdownAdjusted
+            && !weather_value.is_some_and(|weather| {
+                let metrics = competition.event_submission.metrics();
+                competition
+                    .event_submission
+                    .locations
+                    .iter()
+                    .filter(|station| {
+                        metrics.iter().all(|&metric| {
+                            weather
+                                .forecast(station, metric)
+                                .is_some_and(f64::is_finite)
+                                && weather
+                                    .observed(station, metric)
+                                    .is_some_and(f64::is_finite)
+                        })
+                    })
+                    .count()
+                    >= 4
+            }) =>
+        {
+            vec![0; entries.len()]
+        }
         None => picks
             .iter()
-            .map(|picks| picks.iter().map(|pick| pick.points).sum())
+            .map(|picks| {
+                let earned: u64 = picks.iter().map(|pick| pick.points).sum();
+                if rules != ScoringRules::ShowdownAdjusted {
+                    return earned;
+                }
+                let available = picks.iter().filter(|p| {
+                    p.observed.is_some_and(f64::is_finite) && p.forecast.is_some_and(f64::is_finite)
+                });
+                let count = available.clone().count();
+                if !(6..=9).contains(&count) {
+                    return 0;
+                }
+                let weight = count as u64 + u64::from(available.clone().any(|p| p.captain));
+                earned * (2520 / weight)
+            })
             .collect(),
     };
     let standings = progress::standings(&scores);
@@ -942,12 +979,19 @@ fn pick_progress(
     let observed = weather.and_then(|weather| weather.observed(station, metric));
     let rule = match rules {
         ScoringRules::Fixed => Some(Rule::Fixed),
-        ScoringRules::Lines | ScoringRules::Showdown | ScoringRules::Streak => {
-            weather.and_then(|weather| weather.rule(rules, station, metric))
-        }
+        ScoringRules::Lines
+        | ScoringRules::Showdown
+        | ScoringRules::ShowdownAdjusted
+        | ScoringRules::Streak => weather.and_then(|weather| weather.rule(rules, station, metric)),
     };
     let points = progress::scored_points(rules, pick, metric, rule, forecast, observed, captain);
     let state = match window {
+        Window::Scored
+            if rules == ScoringRules::ShowdownAdjusted
+                && (forecast.is_none() || observed.is_none()) =>
+        {
+            PickState::Void
+        }
         Window::Scored => PickState::Final,
         Window::Closed => PickState::AwaitingResult,
         Window::Open => progress::pick_state(pick, metric, rule, forecast, observed),

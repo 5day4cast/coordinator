@@ -44,16 +44,32 @@ async fn past_results_are_the_oracle_s_for_a_competition_s_own_stations() {
 }
 
 async fn open(coordinator: &Coordinator, competition: Uuid, station: &str) -> (StatusCode, String) {
-    let path = format!("/competitions/{competition}/stations/{station}/history");
-    let response = coordinator
-        .router
-        .clone()
-        .oneshot(Request::get(path).body(Body::empty()).unwrap())
-        .await
-        .unwrap();
-    let status = response.status();
-    let body = to_bytes(response.into_body(), 1 << 20).await.unwrap();
-    (status, String::from_utf8(body.to_vec()).unwrap())
+    let mut path = format!("/competitions/{competition}/stations/{station}/history");
+    for _ in 0..=coordinator_templates::fragments::loading::MAX_ASKS {
+        let response = coordinator
+            .router
+            .clone()
+            .oneshot(Request::get(&path).body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        let status = response.status();
+        let body = to_bytes(response.into_body(), 1 << 20).await.unwrap();
+        let body = String::from_utf8(body.to_vec()).unwrap();
+        if !body.contains("hx-trigger=\"load delay:") {
+            return (status, body);
+        }
+        let next = body
+            .split_once("hx-get=\"")
+            .and_then(|(_, rest)| rest.split_once('"'))
+            .expect("loading fragment has a retry URL")
+            .0;
+        assert!(next.starts_with(&format!(
+            "/competitions/{competition}/stations/{station}/history?again="
+        )));
+        path = next.to_owned();
+        tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+    }
+    panic!("history fragment never finished loading")
 }
 
 /// An oracle with one past day at KORD, which fails for any other station.
