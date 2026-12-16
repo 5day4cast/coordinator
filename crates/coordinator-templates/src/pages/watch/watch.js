@@ -590,9 +590,6 @@ const ROOM_LOOPS_RETRY_MS = 30_000;
 const ROOM_LOOP_CREDIT = "CSU/CIRA & NOAA";
 // How long a camera whose stream failed waits before it starts over, in milliseconds.
 const ROOM_CAM_RETRY_MS = 15_000;
-// A camera this many miles from a city counts as the city's own, since a city's weather station
-// often sits at its airport, well out of downtown.
-const ROOM_CAM_MILES = 30;
 
 // A double tap is two taps this close together, in milliseconds.
 const ROOM_DOUBLE_TAP_MS = 350;
@@ -827,7 +824,10 @@ function roomShowTunerFields(tuner, channel) {
   tuner.querySelector(".tuner-city").hidden = hideCity;
   for (const kind of Object.keys(roomFollowed)) {
     const field = tuner.querySelector(`.tuner-${kind}`);
-    if (field) field.hidden = kind !== follows;
+    if (!field) continue;
+    field.hidden = kind !== follows;
+    // The browser refuses to send a form with a required list it cannot show.
+    field.querySelector("select").required = !field.hidden;
   }
 }
 
@@ -886,25 +886,22 @@ function roomSyncChannels(room, state) {
       changed = true;
     }
   }
-  for (const monitor of room.querySelectorAll(".monitor")) {
+  room.querySelectorAll(".monitor").forEach((monitor, index) => {
     const select = monitor.querySelector("select[name=channel]");
-    if (!select) continue;
+    if (!select) return;
+    // An open tuner keeps what the player picked but has not tuned in to yet.
     const current = select.value;
-    select.replaceChildren(
-      ...Object.entries(ROOM_CHANNELS)
-        .filter(([id]) => roomOffered(id))
-        .map(([id, { label }]) => new Option(label, id)),
-    );
-    if (roomOffered(current)) select.value = current;
-  }
+    select.replaceChildren(...roomChannelOptions());
+    if (roomOffered(current)) {
+      select.value = current;
+    } else {
+      select.value = state.monitors[index].channel;
+      roomShowTunerFields(monitor.querySelector(".tuner"), select.value);
+    }
+  });
   if (changed) {
     roomSave(state);
     roomRender(room, state);
-  } else {
-    room.querySelectorAll(".monitor").forEach((monitor, index) => {
-      const select = monitor.querySelector("select[name=channel]");
-      if (select && state.monitors[index]) select.value = state.monitors[index].channel;
-    });
   }
 }
 
@@ -1037,40 +1034,15 @@ async function roomPlayCam(monitor, cam) {
   video.play().catch(() => {});
 }
 
-// The camera within ROOM_CAM_MILES of `place`, the nearest if there are several, by its city.
-function roomCamNear(place) {
-  let near;
-  let nearest = ROOM_CAM_MILES;
-  for (const [city, cam] of roomFollowed.cam) {
-    const miles =
-      69 *
-      Math.hypot(
-        Number(cam.lat) - place.lat,
-        (Number(cam.lon) - place.lon) * Math.cos((place.lat * Math.PI) / 180),
-      );
-    if (miles <= nearest) {
-      near = city;
-      nearest = miles;
-    }
-  }
-  return near;
-}
-
-// The city a tuner's City list shows, which its search blanks while the player types.
-function roomTunerPlace(tuner) {
-  const option = tuner.querySelector("select[name=city]").selectedOptions[0];
-  return option && { lat: Number(option.dataset.lat), lon: Number(option.dataset.lon) };
-}
-
-// Names, in a tuner's Showing list, the camera of the city it shows, or else how many cities have
-// one, so a player sees which cities they can watch without guessing.
-function roomLabelCam(tuner) {
-  const option = tuner.querySelector("select[name=channel] option[value=cam]");
-  if (!option) return;
-  const place = roomTunerPlace(tuner);
-  const near = place && roomCamNear(place);
-  const { label } = ROOM_CHANNELS.cam;
-  option.textContent = near ? `${label}: ${near}` : `${label} · ${roomFollowed.cam.size} cities`;
+// The Showing list's choices. Street Level says how many cameras it has, so a player knows there is
+// a list of them to browse.
+function roomChannelOptions() {
+  return Object.entries(ROOM_CHANNELS)
+    .filter(([id]) => roomOffered(id))
+    .map(([id, { label }]) => {
+      const cams = id === "cam" ? ` · ${roomFollowed.cam.size} cams` : "";
+      return new Option(label + cams, id);
+    });
 }
 
 function roomRender(room, state) {
@@ -1128,7 +1100,6 @@ function roomTuneButtons(tuner) {
 function roomShowTuner(monitor, open) {
   const tuner = monitor.querySelector(".tuner");
   tuner.hidden = !open;
-  if (open) roomLabelCam(tuner);
   for (const button of roomTuneButtons(tuner)) {
     button.setAttribute("aria-expanded", String(open));
   }
@@ -1339,22 +1310,24 @@ function roomToggleFullscreen(room) {
 
 function roomWireMonitor(room, monitor, index, state, update) {
   const channel = monitor.querySelector("select[name=channel]");
-  for (const [id, { label }] of Object.entries(ROOM_CHANNELS)) {
-    if (roomOffered(id)) channel.append(new Option(label, id));
-  }
+  channel.append(...roomChannelOptions());
   const city = monitor.querySelector("select[name=city]");
+  const cam = monitor.querySelector("select[name=cam]");
   const tuner = monitor.querySelector(".tuner");
   monitor
     .querySelector(".tune")
     .addEventListener("click", () => roomShowTuner(monitor, tuner.hidden));
   channel.addEventListener("change", () => {
     roomShowTunerFields(tuner, channel.value);
-    // The cameras' own City list starts at the camera of the city the tuner showed.
-    const place = roomTunerPlace(tuner) ?? state.monitors[index];
-    const near = channel.value === "cam" && roomCamNear(place);
-    if (near) tuner.querySelector("select[name=cam]").value = near;
+    // Street Level asks which city, unless one of its cameras is already on.
+    const tuned = state.monitors[index];
+    cam.value = tuned.channel === "cam" ? tuned.cam : "";
   });
-  city.addEventListener("change", () => roomLabelCam(tuner));
+  // The hidden City list follows the camera, for when the player goes on to another channel.
+  cam.addEventListener("change", () => {
+    const { city: name, lat, lon } = cam.selectedOptions[0].dataset;
+    roomSelectCity(city, { city: name, lat, lon });
+  });
   tuner.addEventListener("submit", (event) => {
     event.preventDefault();
     const { follows } = ROOM_CHANNELS[channel.value];
@@ -1439,10 +1412,9 @@ function setupWatchRoom(room) {
     Object.keys(roomFollowed).map((kind) => [
       kind,
       new Map(
-        [...(room.querySelector(`.monitor select[name=${kind}]`)?.options ?? [])].map((option) => [
-          option.value,
-          { label: option.textContent, ...option.dataset },
-        ]),
+        [...(room.querySelector(`.monitor select[name=${kind}]`)?.options ?? [])]
+          .filter((option) => option.value)
+          .map((option) => [option.value, { label: option.textContent, ...option.dataset }]),
       ),
     ]),
   );

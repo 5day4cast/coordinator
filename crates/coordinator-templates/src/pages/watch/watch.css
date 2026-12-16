@@ -666,6 +666,8 @@ html.site .watch-compose .watch-input {
   width: min(16rem, calc(100% - 1rem));
   z-index: 3;
   display: grid;
+  /* A list with a long choice in it would otherwise stretch past the tuner's edge. */
+  grid-template-columns: minmax(0, 1fr);
   gap: 0.6rem;
   padding: 0.9rem;
   background: rgba(16, 24, 64, 0.94);
@@ -679,6 +681,7 @@ html.site .watch-compose .watch-input {
 
 .tuner label {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 0.2rem;
   font-size: 0.8rem;
   letter-spacing: 0.05em;
@@ -690,10 +693,18 @@ html.site .watch-compose .watch-input {
   display: none;
 }
 
+/* The cities with cameras hang off the Street Level choice above them. */
+.tuner-cam {
+  margin-left: 0.5rem;
+  padding-left: 0.6rem;
+  border-left: 2px solid var(--stripe-a);
+}
+
 .tuner select,
 .tuner input {
   padding: 0.35rem;
   font-size: 0.95rem;
+  text-overflow: ellipsis;
 }
 
 .tuner-search {
