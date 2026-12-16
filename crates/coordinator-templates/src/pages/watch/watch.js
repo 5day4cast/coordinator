@@ -1018,8 +1018,14 @@ async function roomPlayCam(monitor, cam) {
     }
     // Tuned elsewhere while hls.js loaded.
     if (roomCamPlayers.get(monitor) !== player) return;
-    // hls.js would otherwise start a worker from a blob, which the page's policy refuses.
-    player.hls = new Hls({ enableWorker: false });
+    // hls.js would otherwise start a worker from a blob, and give a stream's timed metadata a
+    // track loaded from a data: URL, both of which the page's policy refuses.
+    player.hls = new Hls({
+      enableWorker: false,
+      enableID3MetadataCues: false,
+      enableDateRangeMetadataCues: false,
+      enableEmsgMetadataCues: false,
+    });
     player.hls.on(Hls.Events.ERROR, (_, data) => data.fatal && player.onError());
     // htmx swapped the room out, and the live playlist would otherwise keep reloading.
     player.hls.on(Hls.Events.LEVEL_LOADED, () => {

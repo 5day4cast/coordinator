@@ -8,7 +8,7 @@ use crate::{
 use coordinator_core::watch_videos::WatchLoopItem;
 
 mod cams;
-pub use cams::{CityCam, CITY_CAMS};
+pub use cams::{CityCam, CITY_CAMS, CITY_CAM_MEDIA};
 
 /// A city a monitor can be tuned to, where WeatherStar reads its weather.
 #[derive(Debug, Clone, PartialEq, Serialize)]

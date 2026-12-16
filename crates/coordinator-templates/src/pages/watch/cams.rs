@@ -1,7 +1,6 @@
-/// A live traffic camera the Street Level channel plays: an HLS stream a state or city
-/// transportation department publishes, which browsers may fetch from any site
-/// (`Access-Control-Allow-Origin: *`). Its origin joins the public pages' Content-Security-Policy
-/// (`api/public_headers.rs`).
+/// A live camera the Street Level channel plays: a public HLS stream, most from state and city
+/// transportation departments, which browsers may fetch from any site. Its origin joins the
+/// public pages' Content-Security-Policy (`api/public_headers.rs`).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct CityCam {
     /// The city it shows, named as the tuners name cities.
@@ -15,6 +14,10 @@ pub struct CityCam {
     pub lon: f64,
     pub url: &'static str,
 }
+
+/// Sites a camera's stream loads its video from besides the site in its `url`, which the page's
+/// policy must allow too: WPLG serves Miami's from a second CloudFront host.
+pub const CITY_CAM_MEDIA: &[&str] = &["https://d2lkf2hqez23g4.cloudfront.net"];
 
 /// One camera per city, by city.
 pub const CITY_CAMS: &[CityCam] = &[
@@ -505,6 +508,14 @@ pub const CITY_CAMS: &[CityCam] = &[
         lat: 37.305,
         lon: -120.5056,
         url: "https://wzmedia.dot.ca.gov/D10/MER_NB99_16thSt.stream/playlist.m3u8",
+    },
+    CityCam {
+        city: "Miami, FL",
+        place: "Biscayne Bay from Mount Sinai",
+        source: "WPLG Local 10",
+        lat: 25.813,
+        lon: -80.141,
+        url: "https://d3mvwaq2lasgr1.cloudfront.net/v1/master/77872db67918a151b697b5fbc23151e5765767dc/wplginc_PROD_wplg_e75862f5-f6f0-4c05-a418-d4eb4de5bcb5_LE/live/out/wplginc-mtsinai-hls-v7/live.m3u8",
     },
     CityCam {
         city: "Michigan City, IN",
