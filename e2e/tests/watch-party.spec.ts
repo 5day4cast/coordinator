@@ -664,7 +664,7 @@ test("each city's monitor has its live weather, until the player hides it", asyn
       windDirection: { value: speed === null ? null : 310 },
       windGust: { value: null },
       textDescription: "Cloudy",
-      rawMessage: "",
+      rawMessage: "KBML AO2 SLP352",
     },
   });
   let down = false;
@@ -699,10 +699,23 @@ test("each city's monitor has its live weather, until the player hides it", asyn
   for (const [monitor, shown] of [false, false, true, true].entries()) {
     await expect(monitors.nth(monitor).locator(".live")).toBeVisible({ visible: shown });
   }
-  // Theater hides the plates with four screens, so the tiles have the lines.
+  // Theater hides the plates with four screens, and keeps the lines under them. Whatever the
+  // window, none of these parts wraps out of sight.
   await page.locator("#roomTheater").click();
-  await expect(monitors.nth(2).locator(".live")).toBeHidden();
-  await expect(page.locator(".master-tile").nth(2).locator(".live")).toContainText("30°");
+  await expect(monitors.nth(2).locator(".plate")).toBeHidden();
+  for (const [width, height] of [
+    [1440, 900],
+    [1024, 700],
+  ]) {
+    await page.setViewportSize({ width, height });
+    for (const part of ["warning", "temp", "wind", "age", "next", "clock"]) {
+      const shown = monitors.nth(2).locator(`.live-${part}`);
+      await expect(shown).toBeVisible();
+      const [box, within] = [await shown.boundingBox(), await monitors.nth(2).boundingBox()];
+      expect(box!.y + box!.height, part).toBeLessThanOrEqual(within!.y + within!.height);
+    }
+  }
+  await page.setViewportSize({ width: 1280, height: 720 });
   await page.locator("#roomTheater").click();
 
   // Hiding it outlasts the visit, and gives its room back to the monitors.

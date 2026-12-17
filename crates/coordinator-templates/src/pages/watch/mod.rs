@@ -264,7 +264,6 @@ pub fn watch_page(
                             (grip())
                             span class="master-city" {}
                             span class="master-channel" {}
-                            (live_line())
                             button type="button" class="tune master-tune" aria-expanded="false"
                                    aria-controls="tuner" {
                                 "Tune" (tv_icon())
