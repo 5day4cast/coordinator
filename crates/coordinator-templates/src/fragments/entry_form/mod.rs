@@ -870,12 +870,28 @@ fn pick_row_with_captain(
                         }
                         None => { span class="pick-forecast is-missing" { "no forecast yet" } }
                     }
+                    @if showdown {
+                        button type="button" class="captain-toggle"
+                               data-captain-target=(station_id)
+                               data-captain-metric=(metric.id())
+                               aria-pressed="false"
+                               disabled[forecast_phase.is_none() || rule.is_none()]
+                               title="Star this pick as your 2× Captain" {
+                            "★ 2×"
+                        }
+                    }
                 }
                 div class="pick-line" data-metric=(metric.id()) {
                     div class="pick-options is-phase" role="radiogroup" aria-label=(format!("{} at {station_id}", metric.label())) {
                         @for (value, pick) in &options {
                             @let is_forecast = forecast_phase.as_ref() == Some(pick);
-                            @let pts_note = if is_forecast { "10 pts · forecast" } else { "20 pts · upset" };
+                            @let pts_note = if showdown {
+                                if is_forecast { "10 pts · forecast" } else { "15 pts · upset" }
+                            } else if is_forecast {
+                                "10 pts · forecast"
+                            } else {
+                                "20 pts · upset"
+                            };
                             label class=(format!("pick-option is-{value}{}", if is_forecast { " is-forecast" } else { "" }))
                                   title=(format!("{} ({pts_note})", format::pick_word(pick, rule))) {
                                 input type="radio" name=(name) value=(value) disabled[forecast_phase.is_none() || rule.is_none()]
@@ -909,11 +925,13 @@ fn pick_row_with_captain(
         },
     });
     // Zero-baseline safeguard: precipitation/snowfall cannot go negative, so disable `under`
-    // whenever `forecast - tolerance <= 0`.
-    let under_impossible = matches!(
-        (forecast, within_tol),
-        (Some(f), Some(tol)) if f - tol <= 0.0
-    );
+    // whenever the lower cut is at or below 0.0 (both under Fixed tolerance and calibrated lines).
+    let under_impossible = metric.is_precip_or_snow()
+        && match (forecast, rule, within_tol) {
+            (Some(f), Some(Rule::Line { lower, .. }), _) => f + lower <= 0.0,
+            (Some(f), Some(Rule::Fixed), Some(tol)) => f - tol <= 0.0,
+            _ => false,
+        };
     html! {
         div class="pick-row" data-pick-key=(name) {
             div class="pick-metric" {

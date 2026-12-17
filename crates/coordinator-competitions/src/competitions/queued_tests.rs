@@ -42,6 +42,7 @@ pub(super) fn request(start: OffsetDateTime) -> CreateQueuedCompetition {
         max_entries_per_player: 1,
         number_of_places_win: 1,
         scoring_rules: None,
+        scoring_fields: None,
         streak: None,
     }
 }

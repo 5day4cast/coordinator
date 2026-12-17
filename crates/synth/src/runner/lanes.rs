@@ -28,6 +28,11 @@ pub enum Align {
     Interval,
     /// At 00:00 and 12:00 UTC: a run starts `entry_window_secs` before each.
     UtcHalf,
+    /// At 00:00, 06:00, 12:00, and 18:00 UTC: a run starts `entry_window_secs` before each.
+    UtcSixHour,
+    /// Daily at 06:00 UTC (NOAA ClimateDay boundary for measured snowfall): a run starts
+    /// `entry_window_secs` before each.
+    ClimateDay,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -88,6 +93,14 @@ pub struct LaneConfig {
     /// The places its queued runs' pools of ten or more pay, instead of the scenario's own (one).
     #[serde(default)]
     pub places: Option<u32>,
+    /// Weather metrics scored by this lane's competitions (`None` uses the window shape's
+    /// default metrics).
+    #[serde(default)]
+    pub scoring_fields: Option<Vec<String>>,
+    /// Signing delay override after window end, in seconds (e.g., 7200 for MRMS precip,
+    /// 21600 for ClimateDay snowfall).
+    #[serde(default)]
+    pub signing_delay_secs: Option<u64>,
     /// Multi-round schedule and elimination settings for Streak scenarios (`queued_streak` /
     /// `streak_lifecycle`) run on this lane.
     #[serde(default)]
@@ -110,6 +123,7 @@ fn default_backfill_margin() -> u64 {
     1
 }
 
+const SIX_HOURS: u64 = 21_600;
 const HALF_DAY: u64 = 43_200;
 const DAY: u64 = 86_400;
 
@@ -181,11 +195,90 @@ impl LaneConfig {
             "lane {name}: only {stress} runs can list their competitions; set unlisted = false \
              on a lane of those alone"
         );
-        if self.align == Align::UtcHalf {
+        match self.align {
+            Align::Interval => {}
+            Align::UtcHalf => {
+                anyhow::ensure!(
+                    entry_window < HALF_DAY,
+                    "lane {name}: the entry window must be shorter than the 12 hours between runs"
+                );
+            }
+            Align::UtcSixHour => {
+                anyhow::ensure!(
+                    entry_window < SIX_HOURS,
+                    "lane {name}: the entry window must be shorter than the 6 hours between runs"
+                );
+            }
+            Align::ClimateDay => {
+                anyhow::ensure!(
+                    entry_window < DAY,
+                    "lane {name}: the entry window must be shorter than the 24 hours between ClimateDay runs"
+                );
+            }
+        }
+        if let Some(fields) = &self.scoring_fields {
             anyhow::ensure!(
-                entry_window < HALF_DAY,
-                "lane {name}: the entry window must be shorter than the 12 hours between runs"
+                !fields.is_empty(),
+                "lane {name}: scoring_fields must not be empty when set"
             );
+            let mut has_mrms = false;
+            let mut has_snow = false;
+            let mut has_phase = false;
+            for field in fields {
+                let metric =
+                    coordinator_core::leaderboard::Metric::from_id(field).ok_or_else(|| {
+                        anyhow::anyhow!("lane {name}: unknown scoring field {field:?}")
+                    })?;
+                match metric {
+                    coordinator_core::leaderboard::Metric::PrecipAmt
+                    | coordinator_core::leaderboard::Metric::RainAmt
+                    | coordinator_core::leaderboard::Metric::MixAmt => has_mrms = true,
+                    coordinator_core::leaderboard::Metric::SnowAmt => has_snow = true,
+                    coordinator_core::leaderboard::Metric::PrecipPhase => {
+                        has_mrms = true;
+                        has_phase = true;
+                    }
+                    _ => {}
+                }
+            }
+            let effective_signing_delay =
+                self.signing_delay_secs.unwrap_or(base.signing_delay_secs);
+            if has_phase
+                && self.scenarios.iter().any(|s| {
+                    s == QUEUED_STREAK || s == crate::scenarios::user_behavior::STREAK_LIFECYCLE
+                })
+            {
+                anyhow::bail!(
+                    "lane {name}: precip_phase is categorical and cannot be used with Streak scenarios"
+                );
+            }
+            if has_mrms {
+                anyhow::ensure!(
+                    matches!(
+                        self.align,
+                        Align::UtcHalf | Align::UtcSixHour | Align::ClimateDay
+                    ),
+                    "lane {name}: precipitation/phase metrics require 6h-aligned UTC boundaries (utc_half, utc_six_hour, or climate_day)"
+                );
+                anyhow::ensure!(
+                    effective_signing_delay >= 2 * 3600,
+                    "lane {name}: precipitation/phase metrics require signing_delay_secs >= 7200"
+                );
+            }
+            if has_snow {
+                anyhow::ensure!(
+                    self.align == Align::ClimateDay,
+                    "lane {name}: snow_amt requires align = \"climate_day\" (06:00 UTC)"
+                );
+                anyhow::ensure!(
+                    self.windows(base).iter().all(|w| *w >= DAY && w % DAY == 0),
+                    "lane {name}: snow_amt requires 24-hour multiple observation windows"
+                );
+                anyhow::ensure!(
+                    effective_signing_delay >= 6 * 3600,
+                    "lane {name}: snow_amt requires signing_delay_secs >= 21600 (6 hours)"
+                );
+            }
         }
         if let Some(streak) = &self.streak {
             streak
@@ -246,6 +339,20 @@ impl LaneConfig {
                 let close = next_half(after + entry_window);
                 (close - entry_window, Some(close))
             }
+            Align::UtcSixHour => {
+                let entry_window = Duration::seconds(
+                    self.entry_window_secs.unwrap_or(base.entry_window_secs) as i64,
+                );
+                let close = next_six_hour(after + entry_window);
+                (close - entry_window, Some(close))
+            }
+            Align::ClimateDay => {
+                let entry_window = Duration::seconds(
+                    self.entry_window_secs.unwrap_or(base.entry_window_secs) as i64,
+                );
+                let close = next_climate_day(after + entry_window);
+                (close - entry_window, Some(close))
+            }
         }
     }
 
@@ -292,6 +399,12 @@ impl LaneConfig {
         if self.places.is_some() {
             config.places = self.places;
         }
+        if self.scoring_fields.is_some() {
+            config.scoring_fields = self.scoring_fields.clone();
+        }
+        if let Some(signing_delay_secs) = self.signing_delay_secs {
+            config.signing_delay_secs = signing_delay_secs;
+        }
         if self.streak.is_some() {
             config.streak = self.streak;
         }
@@ -302,7 +415,7 @@ impl LaneConfig {
     /// at `close` if it is aligned.
     pub fn after_run(&self, at: OffsetDateTime, close: Option<OffsetDateTime>) -> OffsetDateTime {
         match close {
-            // The next half after this one.
+            // The next aligned boundary after this one.
             Some(close) => close + Duration::seconds(1) - (close - at),
             None => at + Duration::seconds(self.interval_secs as i64),
         }
@@ -319,7 +432,7 @@ impl LaneConfig {
         self.scenarios.iter().any(|ours| ours == scenario)
             && plan.entry_window_secs == self.entry_window_secs.unwrap_or(base.entry_window_secs)
             && self.windows(base).contains(&plan.observation_window_secs)
-            && plan.observation_start.is_some() == (self.align == Align::UtcHalf)
+            && plan.observation_start.is_some() == (self.align != Align::Interval)
             && plan.listed == (self.unlisted == Some(false))
             && plan.backfill == self.backfill()
             && self
@@ -429,6 +542,33 @@ pub fn next_half(at: OffsetDateTime) -> OffsetDateTime {
     .expect("the next midnight is later")
 }
 
+/// The first 00:00, 06:00, 12:00, or 18:00 UTC at or after `at`.
+pub fn next_six_hour(at: OffsetDateTime) -> OffsetDateTime {
+    let at = at.to_offset(time::UtcOffset::UTC);
+    let midnight = at.replace_time(Time::MIDNIGHT);
+    [
+        midnight,
+        midnight + Duration::hours(6),
+        midnight + Duration::hours(12),
+        midnight + Duration::hours(18),
+        midnight + Duration::DAY,
+    ]
+    .into_iter()
+    .find(|boundary| *boundary >= at)
+    .expect("the next midnight is later")
+}
+
+/// The first 06:00 UTC (NOAA ClimateDay boundary) at or after `at`.
+pub fn next_climate_day(at: OffsetDateTime) -> OffsetDateTime {
+    let at = at.to_offset(time::UtcOffset::UTC);
+    let today_six = at.replace_time(Time::MIDNIGHT) + Duration::hours(6);
+    if today_six >= at {
+        today_six
+    } else {
+        today_six + Duration::DAY
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -460,6 +600,8 @@ mod tests {
             picks_per_entry: None,
             max_entries: None,
             places: None,
+            scoring_fields: None,
+            signing_delay_secs: None,
             streak: None,
         }
     }
@@ -815,5 +957,67 @@ mod tests {
         let times = config.competition_times(now);
         assert_eq!((times.end - times.start).whole_seconds(), 12 * 7 * 86_400);
         assert!((times.signing - times.end).whole_seconds() >= 3 * 3600);
+    }
+
+    #[test]
+    fn climate_day_and_precip_lanes_validate_and_align_to_06_utc() {
+        assert_eq!(
+            next_climate_day(datetime!(2026-12-17 05:59:59 UTC)),
+            datetime!(2026-12-17 06:00 UTC)
+        );
+        assert_eq!(
+            next_climate_day(datetime!(2026-12-17 06:00 UTC)),
+            datetime!(2026-12-17 06:00 UTC)
+        );
+        assert_eq!(
+            next_climate_day(datetime!(2026-12-17 06:00:01 UTC)),
+            datetime!(2026-12-18 06:00 UTC)
+        );
+        assert_eq!(
+            next_six_hour(datetime!(2026-12-17 13:15 UTC)),
+            datetime!(2026-12-17 18:00 UTC)
+        );
+
+        let open_precip: LaneConfig = toml::from_str(
+            r#"
+            name = "open"
+            align = "climate_day"
+            scenarios = ["queued_one_pool"]
+            observation_windows_secs = [86400]
+            entry_window_secs = 43200
+            signing_delay_secs = 21600
+            stations_per_run = 5
+            picks_per_entry = 9
+            scoring_fields = ["temp_high", "temp_low", "wind_speed", "precip_amt", "snow_amt", "precip_phase"]
+            stations = ["KDEN", "KJFK", "KORD", "KMSP", "KBUF"]
+            "#,
+        )
+        .unwrap();
+        let base = ScenarioConfig::default();
+        open_precip.validate(&base).unwrap();
+        let (start, close) = open_precip.next_start(&base, datetime!(2026-12-17 10:00 UTC));
+        assert_eq!(start, datetime!(2026-12-17 18:00 UTC));
+        assert_eq!(close, Some(datetime!(2026-12-18 06:00 UTC)));
+        let (_, cfg) = open_precip.run_config(&base, 0, close);
+        assert_eq!(cfg.values_per_entry(), 9);
+        assert_eq!(cfg.signing_delay_secs, 21_600);
+        assert_eq!(cfg.scoring_fields.as_ref().map(Vec::len), Some(6));
+
+        // Streak rejects categorical precip_phase but accepts numeric precip_amt.
+        let mut streak_precip: LaneConfig = toml::from_str(
+            r#"
+            name = "weekly_streak"
+            align = "climate_day"
+            scenarios = ["queued_streak"]
+            observation_windows_secs = [86400]
+            entry_window_secs = 7200
+            signing_delay_secs = 7200
+            scoring_fields = ["temp_high", "temp_low", "wind_speed", "precip_amt"]
+            "#,
+        )
+        .unwrap();
+        streak_precip.validate(&base).unwrap();
+        streak_precip.scoring_fields = Some(vec!["temp_high".into(), "precip_phase".into()]);
+        assert!(streak_precip.validate(&base).is_err());
     }
 }

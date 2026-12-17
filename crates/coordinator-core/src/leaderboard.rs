@@ -302,6 +302,70 @@ pub mod progress {
         }
     }
 
+    /// Points for a categorical `precip_phase` pick under `lines` rules: `LINE_POINTS` (10)
+    /// for an exact phase match when both forecast and observed phases are valid.
+    pub fn categorical_line_points(
+        pick: &ValueOptions,
+        forecast: Option<f64>,
+        observed: Option<f64>,
+    ) -> u64 {
+        let (Some(forecast), Some(observed)) = (forecast, observed) else {
+            return 0;
+        };
+        if !forecast.is_finite() || !observed.is_finite() {
+            return 0;
+        }
+        let (Some(_base_phase), Some(obs_phase), Some(pick_phase)) = (
+            ValueOptions::from_phase_code(forecast),
+            ValueOptions::from_phase_code(observed),
+            pick.as_phase_code().and_then(ValueOptions::from_phase_code),
+        ) else {
+            return 0;
+        };
+        if pick_phase == obs_phase {
+            LINE_POINTS
+        } else {
+            0
+        }
+    }
+
+    /// Points (in integer tenths) for a categorical `precip_phase` pick under `showdown` rules:
+    /// `100` tenths (10.0 pts) when matching NOAA's forecast phase, `150` tenths (15.0 pts) on a
+    /// phase upset (`observed != forecast`), doubled when `captain` is true.
+    pub fn categorical_showdown_points(
+        pick: &ValueOptions,
+        forecast: Option<f64>,
+        observed: Option<f64>,
+        captain: bool,
+    ) -> u64 {
+        let (Some(forecast), Some(observed)) = (forecast, observed) else {
+            return 0;
+        };
+        if !forecast.is_finite() || !observed.is_finite() {
+            return 0;
+        }
+        let (Some(base_phase), Some(obs_phase), Some(pick_phase)) = (
+            ValueOptions::from_phase_code(forecast),
+            ValueOptions::from_phase_code(observed),
+            pick.as_phase_code().and_then(ValueOptions::from_phase_code),
+        ) else {
+            return 0;
+        };
+        if pick_phase != obs_phase {
+            return 0;
+        }
+        let tenths = if obs_phase == base_phase {
+            SHOWDOWN_BASE_TENTHS
+        } else {
+            SHOWDOWN_BASE_TENTHS + SHOWDOWN_MAX_BONUS_TENTHS
+        };
+        if captain {
+            tenths * SHOWDOWN_CAPTAIN_MULTIPLIER
+        } else {
+            tenths
+        }
+    }
+
     /// Points for a pick under `rules`, exactly as the oracle scores it.
     pub fn scored_points(
         rules: ScoringRules,
@@ -314,9 +378,20 @@ pub mod progress {
     ) -> u64 {
         match rules {
             ScoringRules::Showdown | ScoringRules::ShowdownAdjusted => {
-                showdown_points(pick, rule, forecast, observed, captain)
+                if metric.is_categorical() {
+                    categorical_showdown_points(pick, forecast, observed, captain)
+                } else {
+                    showdown_points(pick, rule, forecast, observed, captain)
+                }
             }
-            ScoringRules::Fixed | ScoringRules::Lines | ScoringRules::Streak => {
+            ScoringRules::Lines => {
+                if metric.is_categorical() {
+                    categorical_line_points(pick, forecast, observed)
+                } else {
+                    points(pick, metric, rule, forecast, observed)
+                }
+            }
+            ScoringRules::Fixed | ScoringRules::Streak => {
                 points(pick, metric, rule, forecast, observed)
             }
         }
@@ -361,9 +436,9 @@ pub mod progress {
         }
     }
 
-    /// Exact ceiling points for `pick` when the forecast baseline is known: under `Fixed` rules,
-    /// categorical `precip_phase` earns `10 pts` when matching NOAA's forecast and `20 pts` on a
-    /// phase upset.
+    /// Exact ceiling points for `pick` when the forecast baseline is known: for categorical
+    /// `precip_phase`, `Fixed` earns `10`/`20 pts`, `Lines` earns `10 pts`, and `Showdown` earns
+    /// `100`/`150` tenths (doubled for Captain).
     pub(super) fn best_points_for_forecast(
         rules: ScoringRules,
         pick: &ValueOptions,
@@ -372,19 +447,39 @@ pub mod progress {
         forecast: Option<f64>,
         captain: bool,
     ) -> u64 {
-        if matches!(rules, ScoringRules::Fixed)
-            && metric.is_categorical()
-            && matches!(rule, Some(Rule::Fixed))
-        {
-            if let (Some(expected), Some(picked)) = (
-                forecast.and_then(ValueOptions::from_phase_code),
-                pick.as_phase_code().and_then(ValueOptions::from_phase_code),
-            ) {
-                return if picked == expected {
-                    OVER_OR_UNDER_POINTS
-                } else {
-                    PAR_POINTS
-                };
+        if metric.is_categorical() {
+            match rules {
+                ScoringRules::Fixed if matches!(rule, Some(Rule::Fixed)) => {
+                    if let (Some(expected), Some(picked)) = (
+                        forecast.and_then(ValueOptions::from_phase_code),
+                        pick.as_phase_code().and_then(ValueOptions::from_phase_code),
+                    ) {
+                        return if picked == expected {
+                            OVER_OR_UNDER_POINTS
+                        } else {
+                            PAR_POINTS
+                        };
+                    }
+                }
+                ScoringRules::Lines => return LINE_POINTS,
+                ScoringRules::Showdown | ScoringRules::ShowdownAdjusted => {
+                    if let (Some(expected), Some(picked)) = (
+                        forecast.and_then(ValueOptions::from_phase_code),
+                        pick.as_phase_code().and_then(ValueOptions::from_phase_code),
+                    ) {
+                        let base = if picked == expected {
+                            SHOWDOWN_BASE_TENTHS
+                        } else {
+                            SHOWDOWN_BASE_TENTHS + SHOWDOWN_MAX_BONUS_TENTHS
+                        };
+                        return if captain {
+                            base * SHOWDOWN_CAPTAIN_MULTIPLIER
+                        } else {
+                            base
+                        };
+                    }
+                }
+                _ => {}
             }
         }
         best_points_for(rules, pick, rule, captain)
@@ -1132,6 +1227,110 @@ mod precip_phase_tests {
                 Some(3.6)
             ),
             OVER_OR_UNDER_POINTS
+        );
+    }
+
+    #[test]
+    fn precip_phase_scores_under_lines_and_showdown_with_captain() {
+        use super::progress::{
+            best_points_for_forecast, scored_points, Rule, LINE_POINTS, SHOWDOWN_BASE_TENTHS,
+            SHOWDOWN_CAPTAIN_MULTIPLIER, SHOWDOWN_MAX_BONUS_TENTHS,
+        };
+        let fixed = Some(Rule::Fixed);
+        // Forecast Rain (1.0), observed Rain (1.0).
+        assert_eq!(
+            scored_points(
+                ScoringRules::Lines,
+                &ValueOptions::Rain,
+                Metric::PrecipPhase,
+                fixed,
+                Some(1.0),
+                Some(1.0),
+                false
+            ),
+            LINE_POINTS
+        );
+        assert_eq!(
+            scored_points(
+                ScoringRules::Showdown,
+                &ValueOptions::Rain,
+                Metric::PrecipPhase,
+                fixed,
+                Some(1.0),
+                Some(1.0),
+                false
+            ),
+            SHOWDOWN_BASE_TENTHS
+        );
+        assert_eq!(
+            scored_points(
+                ScoringRules::Showdown,
+                &ValueOptions::Rain,
+                Metric::PrecipPhase,
+                fixed,
+                Some(1.0),
+                Some(1.0),
+                true
+            ),
+            SHOWDOWN_BASE_TENTHS * SHOWDOWN_CAPTAIN_MULTIPLIER
+        );
+        // Phase upset: Forecast Rain (1.0), observed Snow (3.0) -> 150 tenths (300 captain).
+        assert_eq!(
+            scored_points(
+                ScoringRules::Showdown,
+                &ValueOptions::Snow,
+                Metric::PrecipPhase,
+                fixed,
+                Some(1.0),
+                Some(3.0),
+                false
+            ),
+            SHOWDOWN_BASE_TENTHS + SHOWDOWN_MAX_BONUS_TENTHS
+        );
+        assert_eq!(
+            scored_points(
+                ScoringRules::Showdown,
+                &ValueOptions::Snow,
+                Metric::PrecipPhase,
+                fixed,
+                Some(1.0),
+                Some(3.0),
+                true
+            ),
+            (SHOWDOWN_BASE_TENTHS + SHOWDOWN_MAX_BONUS_TENTHS) * SHOWDOWN_CAPTAIN_MULTIPLIER
+        );
+        assert_eq!(
+            best_points_for_forecast(
+                ScoringRules::Showdown,
+                &ValueOptions::Rain,
+                Metric::PrecipPhase,
+                fixed,
+                Some(1.0),
+                true
+            ),
+            SHOWDOWN_BASE_TENTHS * SHOWDOWN_CAPTAIN_MULTIPLIER
+        );
+        assert_eq!(
+            best_points_for_forecast(
+                ScoringRules::Showdown,
+                &ValueOptions::Snow,
+                Metric::PrecipPhase,
+                fixed,
+                Some(1.0),
+                false
+            ),
+            SHOWDOWN_BASE_TENTHS + SHOWDOWN_MAX_BONUS_TENTHS
+        );
+        assert_eq!(
+            best_points_for_forecast(
+                ScoringRules::Lines,
+                &ValueOptions::Snow,
+                Metric::PrecipPhase,
+                fixed,
+                Some(1.0),
+                false
+            ),
+            LINE_POINTS
         );
     }
 }

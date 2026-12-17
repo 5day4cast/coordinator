@@ -135,6 +135,8 @@ pub struct CreateCompetition {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub scoring_rules: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub scoring_fields: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub streak: Option<StreakConfig>,
 }
 
@@ -166,6 +168,8 @@ pub struct CreateQueuedCompetition {
     pub number_of_places_win: usize,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub scoring_rules: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub scoring_fields: Option<Vec<String>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub streak: Option<StreakConfig>,
 }

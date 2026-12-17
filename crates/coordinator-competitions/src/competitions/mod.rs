@@ -763,10 +763,31 @@ mod oracle_event_validation_tests {
         assert_eq!(precip.fix_window_metrics(), Ok(WindowShape::FullDay));
         assert_eq!(precip.metrics(), [Metric::PrecipAmt, Metric::PrecipPhase]);
 
-        // Showdown/Lines rejects precipitation metrics in Phase 1.
+        // Showdown/Lines accept precipitation and categorical phase metrics.
         let mut showdown_precip = precip.clone();
         showdown_precip.scoring_rules = Some(coordinator_core::oracle::ScoringRules::Showdown);
-        assert!(showdown_precip.fix_window_metrics().is_err());
+        assert_eq!(
+            showdown_precip.fix_window_metrics(),
+            Ok(WindowShape::FullDay)
+        );
+
+        // Streak accepts numeric precip_amt (6h-aligned) and rejects categorical precip_phase.
+        let mut streak_precip = precip.clone();
+        streak_precip.scoring_rules = Some(coordinator_core::oracle::ScoringRules::Streak);
+        streak_precip.streak = Some(coordinator_core::oracle::StreakConfig {
+            total_rounds: 4,
+            round_interval_secs: 7 * 86_400,
+            observation_window_secs: 86_400,
+            strikes_allowed: 1,
+            pick_mode: coordinator_core::oracle::StreakPickMode::AvoidTail,
+        });
+        streak_precip.end_observation_date =
+            streak_precip.start_observation_date + Duration::days(28);
+        streak_precip.signing_date = streak_precip.end_observation_date + Duration::hours(2);
+        streak_precip.scoring_fields = Some(vec!["temp_high".into(), "precip_amt".into()]);
+        assert_eq!(streak_precip.fix_window_metrics(), Ok(WindowShape::FullDay));
+        streak_precip.scoring_fields = Some(vec!["temp_high".into(), "precip_phase".into()]);
+        assert!(streak_precip.fix_window_metrics().is_err());
 
         // Snowfall requires ClimateDay (06:00Z start, 24h multiples) and +6h signing.
         let mut snow = event();

@@ -182,13 +182,18 @@ impl CompetitionWeather {
     pub fn rule(&self, rules: ScoringRules, station: &str, metric: Metric) -> Option<Rule> {
         match rules {
             ScoringRules::Fixed => Some(Rule::Fixed),
-            ScoringRules::Lines | ScoringRules::Showdown | ScoringRules::ShowdownAdjusted => self
-                .event
-                .line(station, metric.id())
-                .map(|line| Rule::Line {
-                    lower: line.lower,
-                    upper: line.upper,
-                }),
+            ScoringRules::Lines | ScoringRules::Showdown | ScoringRules::ShowdownAdjusted => {
+                if metric.is_categorical() {
+                    Some(Rule::Fixed)
+                } else {
+                    self.event
+                        .line(station, metric.id())
+                        .map(|line| Rule::Line {
+                            lower: line.lower,
+                            upper: line.upper,
+                        })
+                }
+            }
             ScoringRules::Streak => self
                 .round
                 .as_ref()?

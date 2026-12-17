@@ -137,7 +137,7 @@ pub fn discovery(
                                 label.check { input type="checkbox" name="queued" value="true" checked; " Form pools when registration closes" }
                                 details {
                                     summary { "Advanced terms and fixed-size games" }
-                                    p.note { "Fixed-size terms apply when pool formation is unchecked. Precipitation, snowfall, and phase metrics require Fixed scoring rules (snowfall also requires a Climate day 06–06 UTC window and 6h signing delay)." }
+                                    p.note { "Fixed-size terms apply when pool formation is unchecked. Precipitation and phase metrics require 6h-aligned UTC windows (+2h signing delay); snowfall requires a Climate day (06–06 UTC) window (+6h signing delay); precip_phase is categorical and cannot be used with Streak." }
                                     fieldset class="metric-checkboxes" {
                                         legend { "Scored metrics (optional override)" }
                                         @for (id, title) in [

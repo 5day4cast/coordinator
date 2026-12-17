@@ -272,6 +272,15 @@ impl Pick {
     }
 }
 
+fn needs_window_compatibility(fields: &[String]) -> bool {
+    fields.iter().any(|field| {
+        matches!(
+            field.as_str(),
+            "precip_amt" | "rain_amt" | "mix_amt" | "snow_amt" | "precip_phase"
+        )
+    })
+}
+
 /// Successful eligible lists are reused for at most ten minutes. Failures are never cached.
 type EligibleCache = HashMap<(u32, u64), (Instant, Vec<StationInfo>)>;
 
@@ -393,10 +402,49 @@ impl Picker {
         // Scaled after the storms are gone, so their wind does not flatten everyone else's.
         let scored = score::scale(weather, &settings.weights);
         let ranked = score::rank(scored, settings.prefer_known_airports);
-        let picked = score::choose(&ranked, count, settings.cluster_km);
+        let picked = if let Some(fields) = config
+            .scoring_fields
+            .as_deref()
+            .filter(|fields| needs_window_compatibility(fields))
+        {
+            let compat_end = config.streak.map_or(end, |streak| {
+                start + time::Duration::seconds(streak.observation_window_secs as i64)
+            });
+            let mut compatible_ranked = Vec::new();
+            let mut chosen = Vec::new();
+            for batch in ranked.chunks(oracle::COMPATIBILITY_BATCH) {
+                let ids: Vec<String> = batch.iter().map(|s| s.station.station_id.clone()).collect();
+                let ok = self
+                    .oracle
+                    .window_compatibility(&ids, start, compat_end, fields)
+                    .await?;
+                compatible_ranked.extend(
+                    batch
+                        .iter()
+                        .filter(|s| ok.contains(&s.station.station_id))
+                        .cloned(),
+                );
+                chosen = score::choose(&compatible_ranked, count, settings.cluster_km);
+                if chosen.len() == count {
+                    break;
+                }
+            }
+            chosen
+        } else {
+            score::choose(&ranked, count, settings.cluster_km)
+        };
         anyhow::ensure!(picked.len() == count,
-            "Only {} eligible stations have forecasts for this window{}; need {count}. No competition was created",
+            "Only {} eligible stations have forecasts{} for this window{}; need {count}. No competition was created",
             picked.len(),
+            if config
+                .scoring_fields
+                .as_deref()
+                .is_some_and(needs_window_compatibility)
+            {
+                " and precipitation/snow compatibility"
+            } else {
+                ""
+            },
             if storms.left_out.is_empty() {
                 String::new()
             } else {
@@ -474,6 +522,31 @@ impl Picker {
                 .all(|id| forecasts.iter().any(|row| &row.station_id == id)),
             "Every selected station needs a forecast for this window. No competition was created"
         );
+        if let Some(fields) = config
+            .scoring_fields
+            .as_deref()
+            .filter(|fields| needs_window_compatibility(fields))
+        {
+            let compat_end = config.streak.map_or(end, |streak| {
+                start + time::Duration::seconds(streak.observation_window_secs as i64)
+            });
+            let ok = self
+                .oracle
+                .window_compatibility(&config.stations, start, compat_end, fields)
+                .await?;
+            let incompatible: Vec<_> = config
+                .stations
+                .iter()
+                .filter(|id| !ok.contains(*id))
+                .cloned()
+                .collect();
+            anyhow::ensure!(
+                incompatible.is_empty(),
+                "Stations are not compatible with {:?} for this window: {}. No competition was created",
+                fields,
+                incompatible.join(", ")
+            );
+        }
         Ok(())
     }
 
@@ -611,7 +684,9 @@ pub(crate) mod fixtures {
             temp_high: high,
             wind_speed: Some(wind_kt),
             precip_chance: Some(chance),
+            precip_amt: None,
             rain_amt: None,
+            mix_amt: None,
             snow_amt: None,
             ice_amt: None,
         }
