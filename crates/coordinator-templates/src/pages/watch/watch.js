@@ -1062,6 +1062,26 @@ function roomLoading(box, text) {
   return say;
 }
 
+// Closes `dialog` with its X, or with a press that starts and ends outside it. A click alone can name
+// the dialog from inside: on its own edge, or as it ends a press on two parts of it or an open list.
+function roomWireDialog(dialog) {
+  const isOutside = ({ target, clientX, clientY }) => {
+    const { left, right, top, bottom } = dialog.getBoundingClientRect();
+    return (
+      target === dialog &&
+      (clientX < left || clientX > right || clientY < top || clientY > bottom)
+    );
+  };
+  let pressed = false;
+  dialog.addEventListener("pointerdown", (event) => {
+    pressed = isOutside(event);
+  });
+  dialog.addEventListener("click", (event) => {
+    if (event.target.closest(".room-close") || (pressed && isOutside(event))) dialog.close();
+    pressed = false;
+  });
+}
+
 // Shows `note`, already filled in, over what is at `at` in the window, or under it at the top.
 function roomNoteAt(note, at) {
   const size = note.getBoundingClientRect();

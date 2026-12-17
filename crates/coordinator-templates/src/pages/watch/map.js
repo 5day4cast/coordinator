@@ -289,11 +289,11 @@ function mapWire(room, state, tuner) {
   for (const opener of room.querySelectorAll("[data-map]")) {
     opener.addEventListener("click", () => open(opener));
   }
+  roomWireDialog(dialog);
   dialog.addEventListener("close", () => point(null));
   dialog.addEventListener("click", ({ target }) => {
     const step = target.closest("[data-zoom]")?.dataset.zoom;
     if (step) zoom(step === "in" ? MAP_ZOOM_STEP : 1 / MAP_ZOOM_STEP);
-    else if (target === dialog || target.closest(".room-close")) dialog.close();
   });
   new ResizeObserver(() => dialog.open && draw()).observe(stage);
 

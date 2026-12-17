@@ -565,6 +565,18 @@ test("the map opens the tuner for the city pressed, from one screen's plate or t
   await expect(plateButton).toBeHidden();
   await page.locator("#roomMap").click();
 
+  // Nothing inside it closes it: its own edge, a press that goes from one part to another, or the
+  // click that ends an open list, which names the dialog itself.
+  const box = (await map.boundingBox())!;
+  const middle = box.x + box.width / 2;
+  await page.mouse.click(box.x + 8, box.y + box.height / 2);
+  await page.mouse.move(box.x + 60, box.y + 40);
+  await page.mouse.down();
+  await page.mouse.move(middle, box.y + box.height - 12, { steps: 3 });
+  await page.mouse.up();
+  await map.dispatchEvent("click", { clientX: middle, clientY: box.y + box.height / 2 });
+  await expect(map).toBeVisible();
+
   // Every city is on it, the contest's like the rest, and the list leaves only a contest's.
   const points = async () =>
     (await map.locator(".map-other, .map-cam").evaluateAll((paths) =>
