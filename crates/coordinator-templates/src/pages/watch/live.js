@@ -235,8 +235,8 @@ function liveParts(place) {
   ];
 }
 
-// Draws the line under each monitor, and in its tile for when theater hides its plate. The wall
-// keeps room for one in each row of monitors that has any.
+// Draws the line under each monitor. The wall keeps room for one in each row of monitors that has
+// any.
 function liveRender(room, state) {
   room.querySelector("#roomLive").checked = state.live;
   const columns = state.screens === 1 ? 1 : 2;
@@ -245,13 +245,9 @@ function liveRender(room, state) {
     const shown = state.live && position < state.screens;
     const place = shown ? livePlace(state.monitors[index]) : null;
     if (place) rows.add(Math.floor(position / columns));
-    for (const line of [
-      room.querySelectorAll(".monitor > .live")[index],
-      room.querySelectorAll(".master-tile > .live")[position],
-    ]) {
-      line.hidden = !place;
-      line.replaceChildren(...(place ? liveParts(place).filter(Boolean) : []));
-    }
+    const line = room.querySelectorAll(".monitor > .live")[index];
+    line.hidden = !place;
+    line.replaceChildren(...(place ? liveParts(place).filter(Boolean) : []));
   });
   room.style.setProperty("--live-rows", String(rows.size));
 }

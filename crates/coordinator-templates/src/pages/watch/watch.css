@@ -516,9 +516,9 @@ html.site .watch-ask button:hover {
   }
 }
 
-@media (min-width: 1024px) and (max-height: 50rem) {
+@media (min-width: 1024px) {
   #watchRoom:has(.wall[data-screens="4"]) {
-    --live-h: 1.5rem;
+    --live-h: 2.5rem;
   }
 }
 
@@ -1205,18 +1205,33 @@ html.site #tunerChange {
   }
 }
 
-/* Four monitors in a short window have room for the weather and a warning alone. */
-@media (min-width: 1024px) and (max-height: 50rem) {
+/* Under four monitors the parts run on from one line to the next, so what a narrow one drops is
+   only the last of them. The borders hide the line after. */
+@media (min-width: 1024px) {
   .wall[data-screens="4"] .live {
-    grid-template-columns: minmax(0, 1fr) minmax(0, auto);
+    display: flex;
+    flex-wrap: wrap;
+    align-content: flex-start;
+    gap: 0 0.45rem;
+    padding: 0 0.5rem;
+    border: solid var(--night);
+    border-width: 0.15rem 0;
+    line-height: 1.1rem;
+    white-space: nowrap;
   }
 
-  .wall[data-screens="4"] .live-weather {
-    grid-column: 1;
-  }
-
-  .wall[data-screens="4"] .live-day {
+  .wall[data-screens="4"] .live[hidden] {
     display: none;
+  }
+
+  .wall[data-screens="4"] :is(.live-weather, .live-day) {
+    display: contents;
+  }
+
+  .wall[data-screens="4"] .live-warning {
+    order: -1;
+    max-width: 100%;
+    margin: 0;
   }
 }
 
@@ -2654,7 +2669,7 @@ body:has(#watchRoom.is-fullscreen) {
      sit flush, which leaves more of the window's height to them. */
   #watchRoom.is-theater:has(.wall[data-screens="4"]):not(.is-fullscreen) {
     --plate-h: 0rem;
-    --live-h: 0rem;
+    --live-h: 1.4rem;
     --wall-gap: 0rem;
     grid-template-columns: minmax(0, var(--wall-max)) 22rem;
     grid-template-rows: auto auto 1fr;
@@ -2664,11 +2679,15 @@ body:has(#watchRoom.is-fullscreen) {
       "wall chat";
   }
 
+  /* A warning takes a second line. */
+  #watchRoom.is-theater:has(.wall[data-screens="4"]):has(.live-warning):not(.is-fullscreen) {
+    --live-h: 2.5rem;
+  }
+
   /* One screen tunes from a single tile too, and the bar moves beside it over the tile and the
      chat, so the screen runs from the header to the window's bottom. */
   #watchRoom.is-theater:has(.wall[data-screens="1"]):not(.is-fullscreen) {
     --plate-h: 0rem;
-    --live-h: 0rem;
     --above-wall: 7.5rem;
     grid-template-columns: minmax(0, var(--wall-max)) 22rem;
     grid-template-rows: auto auto 1fr;
@@ -2684,7 +2703,7 @@ body:has(#watchRoom.is-fullscreen) {
   }
 
   #watchRoom.is-theater:has(.wall:is([data-screens="1"], [data-screens="4"])):not(.is-fullscreen)
-    :is(.plate, .monitor > .live) {
+    .plate {
     display: none;
   }
 
@@ -2716,6 +2735,13 @@ body:has(#watchRoom.is-fullscreen) {
   #watchRoom.is-theater:has(.wall[data-screens="1"]):not(.is-fullscreen)
     :is(.master-tile:not(:first-child), .plate-grip) {
     display: none;
+  }
+}
+
+/* Four small screens in theater need the second line for the weather alone. */
+@media (min-width: 1024px) and (max-width: 1279px), (min-width: 1024px) and (max-height: 52rem) {
+  #watchRoom.is-theater:has(.wall[data-screens="4"]):not(.is-fullscreen) {
+    --live-h: 2.5rem;
   }
 }
 
@@ -2780,26 +2806,6 @@ body:has(#watchRoom.is-fullscreen) {
   font-weight: 700;
   text-overflow: ellipsis;
   white-space: nowrap;
-}
-
-/* A tile leaves out what it has no room for, and gives a warning its own line. */
-.master-tile .live {
-  grid-template-columns: minmax(0, 1fr);
-  width: 100%;
-  height: auto;
-  margin-bottom: 0.2rem;
-  padding: 0;
-  background: none;
-}
-
-.master-tile .live-warning {
-  justify-self: start;
-  max-width: 100%;
-  margin-left: 0;
-}
-
-.master-tile .live :is(.live-sky, .live-age, .live-sun, .live-next) {
-  display: none;
 }
 
 .master-channel {
