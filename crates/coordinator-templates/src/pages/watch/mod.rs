@@ -23,6 +23,9 @@ pub struct TuningCity {
     /// The station whose weather is the city's now.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub station: Option<String>,
+    /// What names a contest city in the chat after a `#`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tag: Option<String>,
 }
 
 impl TuningCity {
@@ -38,6 +41,7 @@ impl TuningCity {
             lon,
             region,
             station: None,
+            tag: None,
         }
     }
 }
@@ -126,6 +130,9 @@ struct CamCity {
 /// `watch.js` opens the relay the page shell names in `data-chat-relay`, shows the messages
 /// the relay holds for `room`, and publishes each message the player signs. The room reaches
 /// the script through `data-room`, so a per-competition room needs no new page.
+///
+/// A `#` and a contest city's name in a message is a button that tunes the reader's own screen to it
+/// (`tags.js`).
 ///
 /// A name above a message comes from the coordinator, not from the relay: the script asks
 /// `/api/v1/users/names` for the authors on screen. That name is the leaderboard name each
@@ -294,7 +301,11 @@ pub fn watch_page(
                             div class="watch-compose" {
                                 textarea id="watchMessage" name="message" class="textarea watch-input"
                                          rows="2" placeholder="Banter here" enterkeyhint="send"
+                                         aria-autocomplete="list" aria-controls="watchTags"
                                          required {}
+                                // tags.js lists the cities a # could name.
+                                ul id="watchTags" class="watch-tags" role="listbox"
+                                   aria-label="Cities and channels" hidden {}
                                 (emoji_picker())
                             }
                             div class="watch-form-actions" {
@@ -863,6 +874,7 @@ mod tests {
             "watchMessages",
             "watchForm",
             "watchMessage",
+            "watchTags",
             "watchSend",
             "watchRemaining",
             "watchSignIn",

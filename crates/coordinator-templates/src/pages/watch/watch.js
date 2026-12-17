@@ -167,7 +167,7 @@ function watchShow(message) {
 
   const said = document.createElement("p");
   said.className = "watch-said";
-  said.append(...watchSaid(message.content));
+  tagFill(said, message.content);
 
   const head = document.createElement("div");
   head.className = "watch-head";
@@ -480,6 +480,7 @@ function watchWire(elements) {
   elements.form.addEventListener("submit", watchSendMessage);
   elements.form.addEventListener("click", watchPickEmoji);
   elements.input?.addEventListener("input", watchCountdown);
+  if (elements.input) tagWire(elements);
   elements.input?.addEventListener("keydown", watchEnterSends);
   watchChat.wired = elements.form;
 }
@@ -1592,6 +1593,12 @@ function roomWireTuner(room, state, update) {
       const at = on ?? Math.min(state.last ?? 3, state.screens - 1);
       start(at, { place, contest, entry }, opener);
     },
+    // Puts a city's tag from the chat on a screen, and brings that screen into view.
+    put: (at, place, channel) => {
+      open = { at, place };
+      tune(channel);
+      monitorAt(at).scrollIntoView({ block: "nearest" });
+    },
   };
 }
 
@@ -1902,15 +1909,17 @@ function setupWatch() {
     if (room && !document.fullscreenElement) roomShowFullscreen(room, false);
   });
   // A click or tap anywhere but the open tuner or a Tune button closes the tuner, and so does Esc.
-  // The same goes for the emoji picker.
+  // The same goes for the emoji picker and a tag's screens.
   document.addEventListener("pointerdown", (event) => {
     if (!event.target.closest?.("#tuner, [aria-controls=tuner]")) roomOpenTuner()?.close();
+    if (!event.target.closest?.(".watch-ask, .watch-tag")) tagAskClose();
     const emoji = document.querySelector(".watch-emoji[open]");
     if (emoji && !emoji.contains(event.target)) emoji.open = false;
   });
   document.addEventListener("keydown", (event) => {
     if (event.key !== "Escape") return;
     roomOpenTuner()?.back();
+    tagAskClose();
     const emoji = document.querySelector(".watch-emoji[open]");
     if (!emoji) return;
     const focused = emoji.contains(document.activeElement);

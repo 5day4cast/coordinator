@@ -28,8 +28,8 @@ use time::OffsetDateTime;
 use uuid::Uuid;
 
 use super::oracle_view::{
-    eligible_cities, station_cities, station_forecasts, station_name, station_pins, stations_by_id,
-    stations_named, StationsById,
+    eligible_cities, station_forecasts, station_name, station_pins, stations_by_id, stations_named,
+    tagged_cities, StationsById,
 };
 use crate::{
     api::extractors::NostrAuth,
@@ -829,14 +829,14 @@ async fn watch_viewer(state: &AppState, auth: Option<NostrAuth>) -> Viewer {
     }
 }
 
-/// Every city the Watch party's tuners search, from the oracle's stations. 503 until those are
-/// read, so no browser keeps an empty list.
+/// Every city the Watch party's tuners search, from the oracle's stations, with the tags the chat
+/// knows the contest cities by. 503 until those are read, so no browser keeps an empty list.
 pub async fn watch_search_cities(State(state): State<Arc<AppState>>) -> Response {
     let stations = state.leaderboards.stations(FIRST_READ_WAIT).await;
     match stations.value() {
         Some(stations) if !stations.is_empty() => (
             [(header::CACHE_CONTROL, "public, max-age=3600")],
-            Json(station_cities(stations)),
+            Json(tagged_cities(stations)),
         )
             .into_response(),
         _ => StatusCode::SERVICE_UNAVAILABLE.into_response(),

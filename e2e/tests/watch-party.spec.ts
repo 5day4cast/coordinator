@@ -1,4 +1,4 @@
-import { test, expect, Page } from "@playwright/test";
+import { test, expect, Browser, Page } from "@playwright/test";
 
 // The Watch party. v2.28.0 shipped this page with /watch missing from the
 // signed pages in shared/htmx_auth.js, so htmx sent a player's request
@@ -722,12 +722,21 @@ test("each city's monitor has its live weather, until the player hides it", asyn
   await expect(monitors.nth(2).locator(".live")).toContainText(/41°20 min ago/);
 });
 
-test("the chat's tab counts the messages missed while the cities are open", async ({ browser }) => {
-  // One relay for both players.
+// The cities the chat's players know. Only Denver has a street camera.
+const CHAT_CITIES = [
+  { name: "Berlin, NH", lat: 44.576, lon: -71.1782, region: "ne", tag: "berlin" },
+  { name: "Denver, CO", lat: 39.8466, lon: -104.6562, region: "nr", tag: "denver" },
+  { name: "Portland, ME", lat: 43.6422, lon: -70.3044, region: "ne", tag: "portland-me" },
+  { name: "Portland, OR", lat: 45.5958, lon: -122.6093, region: "pnw", tag: "portland-or" },
+];
+
+// A chat relay, and what joins another signed-up player to it, with the chat open.
+function chatRoom(browser: Browser): () => Promise<Page> {
   const events: unknown[] = [];
   const open = new Map<(message: string) => void, string>();
-  const join = async () => {
+  return async () => {
     const context = await browser.newContext();
+    await context.route("**/watch/cities", (route) => route.fulfill({ json: CHAT_CITIES }));
     await context.routeWebSocket(/^ws:\/\/127\.0\.0\.1:7448/, (socket) => {
       const send = (message: string) => socket.send(message);
       socket.onClose(() => open.delete(send));
@@ -751,6 +760,10 @@ test("the chat's tab counts the messages missed while the cities are open", asyn
     await expect(page.locator("#watchSend")).toBeEnabled({ timeout: 10000 });
     return page;
   };
+}
+
+test("the chat's tab counts the messages missed while the cities are open", async ({ browser }) => {
+  const join = chatRoom(browser);
   const [reader, writer] = [await join(), await join()];
   const say = async (text: string) => {
     await writer.locator("#watchMessage").fill(text);
@@ -780,6 +793,69 @@ test("the chat's tab counts the messages missed while the cities are open", asyn
     /That wind better hold/,
     /Put it on screen 4/,
   ]);
+});
+
+test("a city tag in the chat puts its channel on the screen of whoever presses it", async ({
+  browser,
+}) => {
+  const join = chatRoom(browser);
+  const [reader, writer] = [await join(), await join()];
+  const input = writer.locator("#watchMessage");
+  const list = writer.locator("#watchTags");
+  const option = (name: string) => list.getByRole("option", { name });
+  const own = await plate(writer, 0).city.textContent();
+
+  // The list completes the city, then offers its channels.
+  await input.pressSequentially("look #por");
+  await expect(list.getByRole("option")).toHaveText([/^Portland, ME/, /^Portland, OR/]);
+  await input.fill("look ");
+  await input.pressSequentially("#berl");
+  await expect(option("Berlin, NH")).toHaveAttribute("aria-selected", "true");
+  await input.press("Enter");
+  await expect(input).toHaveValue("look #berlin");
+  await expect(option("Street Level")).toHaveCount(0);
+  await option("Hourly forecast").click();
+  await expect(input).toHaveValue("look #berlin-hourly ");
+  await expect(list).toBeHidden();
+  await input.press("Enter");
+
+  // With one screen it goes there, and only for who pressed it.
+  await reader.locator("[data-set-screens='1']").click();
+  await reader.getByRole("button", { name: "Berlin, NH · Hourly forecast" }).click();
+  await expect(plate(reader, 0).city).toHaveText("Berlin, NH");
+  await expect(plate(reader, 0).channel).toHaveText("Hourly forecast");
+  await expect(plate(writer, 0).city).toHaveText(own!);
+
+  // With more, the chat asks which, and no screen is covered. Enter sends a tag typed whole.
+  await reader.locator("[data-set-screens='4']").click();
+  await input.pressSequentially("#denver-street");
+  await input.press("Enter");
+  const tag = reader.getByRole("button", { name: "Denver, CO · Street Level" });
+  const ask = reader.locator("#watchMessages .watch-ask");
+  await tag.click();
+  await expect(ask.getByRole("button")).toHaveCount(4);
+  await expect(ask).toBeInViewport({ ratio: 1 });
+  await expect(reader.locator("#tuner")).toBeHidden();
+  await tag.click();
+  await expect(ask).toHaveCount(0);
+  await tag.click();
+  await reader.keyboard.press("Escape");
+  await expect(ask).toHaveCount(0);
+  await tag.click();
+  await ask.getByRole("button", { name: "Screen 3" }).click();
+  await expect(ask).toHaveCount(0);
+  await expect(plate(reader, 2).city).toHaveText("Denver, CO");
+  await expect(plate(reader, 2).channel).toHaveText("Street Level");
+  await expect(plate(reader, 0).channel).toHaveText("Hourly forecast");
+
+  // Nothing else is more than text.
+  const text = "#atlantis #portland #berlin-street https://evil.example/#berlin <b>#berliner</b>";
+  await input.fill(text);
+  await input.press("Escape");
+  await input.press("Enter");
+  const said = reader.locator("#watchMessages li").last().locator(".watch-said");
+  await expect(said).toHaveText(text);
+  await expect(said.locator("*")).toHaveCount(0);
 });
 
 test("a contest's fourth screen skips cameras that do not start, and leaves the player's own alone", async ({
