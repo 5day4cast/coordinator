@@ -43,11 +43,11 @@ pub fn navbar(network: &str, satchel: Option<&str>, songs: &[String], chat: bool
 
                 nav class="site-nav" aria-label="Main" data-tabs=(if chat { "5" } else { "4" }) {
                     (nav_link("/competitions", "allCompetitionsNavClick", "Lobby", lobby_icon()))
-                    (nav_link("/entries", "allEntriesNavClick", "My entries", ticket_icon()))
-                    (nav_link("/payouts", "payoutsNavClick", "Wallet", wallet_icon()))
                     @if chat {
                         (nav_link("/watch", "watchPartyNavClick", "Watch", tv_icon()))
                     }
+                    (nav_link("/entries", "allEntriesNavClick", "My entries", ticket_icon()))
+                    (nav_link("/payouts", "payoutsNavClick", "Wallet", wallet_icon()))
                     (nav_link("/help", "helpNavClick", "How to play", help_icon()))
                 }
 
