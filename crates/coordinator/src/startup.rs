@@ -1366,6 +1366,7 @@ pub fn app(app_state: Arc<AppState>, api: &APISettings) -> Result<Router, anyhow
             get(crate::api::routes::watch_search_cities),
         )
         .route("/watch/contests", get(crate::api::routes::watch_contests))
+        .route("/watch/map", get(crate::api::routes::watch_map_cities))
         .route("/watch/loops", get(crate::api::routes::watch_loops_handler))
         .route("/help", get(crate::api::routes::help_fragment));
 

@@ -2,9 +2,6 @@
 // panel. Each entry has its place, points and prize, and a box for each of its picks under the
 // pick's city, which says more when pointed at or tapped. Pressing an entry opens it in the panel.
 
-// How far the note on a pick stays from the window's edges, in pixels.
-const BOARD_GAP = 8;
-
 // The id of the contest whose leaderboard is open.
 let boardShown = null;
 
@@ -14,7 +11,7 @@ function boardDialog(room) {
 
 function boardWire(room, state) {
   const dialog = boardDialog(room);
-  const note = dialog.querySelector(".board-note");
+  const note = dialog.querySelector(".room-note");
   boardShown = null;
   // `state` changes and the panel with it.
   const open = (entry) => {
@@ -30,13 +27,7 @@ function boardWire(room, state) {
     note.replaceChildren(
       ...box.dataset.about.split("\n").map((line) => citiesTag("span", {}, line)),
     );
-    const at = box.getBoundingClientRect();
-    const size = note.getBoundingClientRect();
-    const middle = at.left + at.width / 2 - size.width / 2;
-    const left = Math.min(Math.max(BOARD_GAP, middle), window.innerWidth - size.width - BOARD_GAP);
-    const above = at.top - size.height - BOARD_GAP;
-    note.style.left = `${left}px`;
-    note.style.top = `${above < BOARD_GAP ? at.bottom + BOARD_GAP : above}px`;
+    roomNoteAt(note, box.getBoundingClientRect());
   };
   dialog.addEventListener("close", () => {
     boardShown = null;
@@ -46,7 +37,7 @@ function boardWire(room, state) {
   dialog.addEventListener("pointerover", ({ target }) => explain(target.closest(".board-box[data-about]")));
   dialog.addEventListener("pointerleave", () => explain(null));
   dialog.addEventListener("click", ({ target }) => {
-    if (target === dialog || target.closest(".board-close")) return dialog.close();
+    if (target === dialog || target.closest(".room-close")) return dialog.close();
     const box = target.closest(".board-box[data-about]");
     // A finger has no other way to ask about a pick.
     if (box && touchScreen()) return explain(box);
@@ -101,7 +92,7 @@ function boardRender(room, state) {
   const short = (name) => name.replace(/, [A-Z]{2}$/, "");
 
   dialog.querySelector("h2").textContent = `${contest.label} leaderboard`;
-  dialog.querySelector(".board-about").textContent = [
+  dialog.querySelector(".room-about").textContent = [
     `${entries.length} ${entries.length === 1 ? "entry" : "entries"}`,
     citiesWhen(contest),
     "Press an entry to see its cities",

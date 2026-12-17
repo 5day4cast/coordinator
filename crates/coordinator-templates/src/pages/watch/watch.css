@@ -455,8 +455,8 @@ html.site .watch-compose .watch-input {
   object-fit: contain;
 }
 
-/* Over a camera's black screen until its first picture. */
-.cam-loading {
+/* Over a camera's or a satellite loop's black screen until its first picture. */
+.screen-loading {
   position: absolute;
   inset: 0;
   display: flex;
@@ -471,15 +471,26 @@ html.site .watch-compose .watch-input {
   text-align: center;
 }
 
-.cam-loading[hidden] {
+.screen-loading[hidden] {
   display: none;
 }
 
-.cam-loading .spinner {
+.screen-loading .spinner {
   width: 2.2em;
   height: 2.2em;
   margin: 0;
   border-width: 0.25em;
+}
+
+/* One loop follows another, so only a slow one says so. */
+.loop .screen-loading {
+  animation: screen-loading 0s 0.5s both;
+}
+
+@keyframes screen-loading {
+  from {
+    visibility: hidden;
+  }
 }
 
 .loop-caption {
@@ -533,6 +544,8 @@ html.site .watch-compose .watch-input {
 }
 
 .tune,
+.plate-map,
+.plate-map,
 .plate-theater,
 .plate-fullscreen {
   flex: none;
@@ -578,6 +591,7 @@ html.site .watch-compose .watch-input {
 }
 
 .tune:hover,
+.plate-map:hover,
 .plate-theater:hover,
 .plate-fullscreen:hover {
   filter: brightness(1.12);
@@ -587,7 +601,8 @@ html.site .watch-compose .watch-input {
   background: var(--card-ink);
 }
 
-/* With one screen, its theater and fullscreen buttons sit beside Tune. */
+/* With one screen, its map, theater and fullscreen buttons sit beside Tune. */
+.plate-map,
 .plate-theater,
 .plate-fullscreen {
   display: none;
@@ -596,6 +611,7 @@ html.site .watch-compose .watch-input {
   background: var(--stripe-b);
 }
 
+.wall[data-screens="1"] .plate-map,
 .wall[data-screens="1"] .plate-theater,
 .wall[data-screens="1"] .plate-fullscreen {
   display: inline-flex;
@@ -962,6 +978,7 @@ html.site #tunerChange {
 }
 
 @container (max-width: 30rem) {
+  .plate-map .map-label,
   .plate-theater .theater-label,
   .plate-fullscreen .fullscreen-label {
     position: absolute;
@@ -1350,10 +1367,7 @@ html.site #tunerChange {
 }
 
 .city-name {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: baseline;
-  gap: 0 0.7rem;
+  display: block;
   color: #fff;
   font-family: var(--font-display);
   font-size: 1.3rem;
@@ -1361,11 +1375,18 @@ html.site #tunerChange {
   line-height: 1.1;
 }
 
-/* The temperature there now, so it is not read as one of the numbers below. */
+/* The temperature there now, so it is not read as one of the numbers below. On its own line, so
+   that they line up from card to card. */
 .city-name .city-now {
+  display: block;
+  margin-top: 0.1rem;
   font-size: 1.9rem;
   line-height: 1;
   white-space: nowrap;
+}
+
+.city-name .is-missing {
+  color: #9fb0e0;
 }
 
 .city-name .city-now small {
@@ -1504,9 +1525,8 @@ html.site .cities .cities-actions button:not([aria-pressed="true"]) {
   color: var(--stripe-a);
 }
 
-#watchBoard {
-  width: fit-content;
-  min-width: min(40rem, 100vw - 2rem);
+/* The leaderboard and the map, over the room. */
+.room-dialog {
   max-width: calc(100vw - 2rem);
   max-height: calc(100dvh - 2rem);
   margin: auto;
@@ -1517,48 +1537,53 @@ html.site .cities .cities-actions button:not([aria-pressed="true"]) {
   color: var(--card-ink);
 }
 
-/* Only the entries scroll, so the key, the cities' names and both scroll bars stay in view. */
-#watchBoard[open] {
+.room-dialog[open] {
   display: flex;
   flex-direction: column;
 }
 
 /* A phone on its side has no height to keep anything still. */
 @media (max-height: 30rem) {
-  #watchBoard[open] {
+  .room-dialog[open] {
     display: block;
     overflow: auto;
   }
 }
 
-#watchBoard::backdrop {
+.room-dialog::backdrop {
   background: rgb(4 10 30 / 0.7);
 }
 
-#watchBoard :is(h2, p) {
+.room-dialog :is(h2, p) {
   margin: 0;
 }
 
-.board-head {
+/* Only the entries scroll, so the key, the cities' names and both scroll bars stay in view. */
+#watchBoard {
+  width: fit-content;
+  min-width: min(40rem, 100vw - 2rem);
+}
+
+.room-head {
   display: flex;
   align-items: flex-start;
   justify-content: space-between;
   gap: 1rem;
 }
 
-.board-head h2 {
+.room-head h2 {
   font-size: 1.8rem;
   line-height: 1.1;
   color: #fff;
 }
 
-.board-about {
+.room-about {
   padding-top: 0.2rem;
   color: #c3cfee;
   font-size: 0.9rem;
 }
 
-.board-close {
+.room-close {
   display: grid;
   flex: none;
   place-items: center;
@@ -1570,7 +1595,7 @@ html.site .cities .cities-actions button:not([aria-pressed="true"]) {
   cursor: pointer;
 }
 
-.board-key {
+.room-key {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
@@ -1580,7 +1605,7 @@ html.site .cities .cities-actions button:not([aria-pressed="true"]) {
   font-size: 0.8rem;
 }
 
-.board-key > span {
+.room-key > span {
   display: inline-flex;
   align-items: center;
   gap: 0.4rem;
@@ -1596,7 +1621,7 @@ html.site .cities .cities-actions button:not([aria-pressed="true"]) {
   stroke-linejoin: round;
 }
 
-.board-key .pick-icon {
+.room-key .pick-icon {
   color: var(--card-ink);
 }
 
@@ -1612,7 +1637,7 @@ html.site .cities .cities-actions button:not([aria-pressed="true"]) {
   line-height: 1;
 }
 
-.board-key .board-box {
+.room-key .board-box {
   width: 1rem;
   height: 1rem;
 }
@@ -1797,7 +1822,7 @@ td.board-city .board-box + .board-box {
   font-weight: 400;
 }
 
-.board-note {
+.room-note {
   position: fixed;
   z-index: 1;
   display: grid;
@@ -1811,17 +1836,167 @@ td.board-city .board-box + .board-box {
   pointer-events: none;
 }
 
-.board-note[hidden] {
+.room-note[hidden] {
   display: none;
 }
 
-.board-note span:first-child {
+.room-note span:first-child {
   font-weight: 700;
+}
+
+/* The map keeps its points, names and lines the same size on screen however far it zooms: map.js
+   sets --px to the length of a pixel there, and a point is a round dot as wide as its stroke. */
+#watchMap {
+  width: min(76rem, 100vw - 2rem);
+}
+
+#watchMap .room-about:last-of-type {
+  padding-top: 0.5rem;
+}
+
+.map-dot {
+  width: 0.5rem;
+  height: 0.5rem;
+  border-radius: 50%;
+  background: #7f93d6;
+}
+
+.map-dot.is-cam {
+  width: 0.65rem;
+  height: 0.65rem;
+  background: #5fd0ff;
+}
+
+.map-dot.is-on {
+  width: 0.9rem;
+  height: 0.9rem;
+  border: 2px solid #fff;
+  background: none;
+}
+
+#watchMap label {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.5rem;
+  color: var(--stripe-a);
+  font-weight: 600;
+}
+
+#watchMap label[hidden] {
+  display: none;
+}
+
+#watchMap select {
+  max-width: min(20rem, 60vw);
+  min-height: 2.2rem;
+  padding: 0.2rem 0.5rem;
+  border: 1px solid #4a5f94;
+  background: var(--night);
+  color: var(--card-ink);
+  font-size: 0.9rem;
+  text-overflow: ellipsis;
+}
+
+.map-stage {
+  position: relative;
+  flex: 1 1 auto;
+  min-height: 0;
+  background: var(--night);
+}
+
+.map-stage svg {
+  display: block;
+  width: 100%;
+  height: min(62dvh, 41rem);
+  cursor: grab;
+  touch-action: none;
+  user-select: none;
+}
+
+.map-stage svg:active {
+  cursor: grabbing;
+}
+
+.map-stage svg.is-pointing {
+  cursor: pointer;
+}
+
+#watchMap .map-land {
+  fill: var(--slab);
+  stroke: #5a72c9;
+  stroke-width: var(--px);
+}
+
+.map-stage path {
+  fill: none;
+  stroke-linecap: round;
+  vector-effect: non-scaling-stroke;
+}
+
+.map-other {
+  stroke: #7f93d6;
+  stroke-width: calc(8px * var(--dot));
+}
+
+.map-cam {
+  stroke: #5fd0ff;
+  stroke-width: calc(10px * var(--dot));
+}
+
+.map-on {
+  stroke: #fff;
+  stroke-width: calc(9px + 10px * var(--dot));
+}
+
+.map-found {
+  stroke: var(--stripe-b);
+  stroke-width: 14;
+}
+
+.map-names {
+  fill: #fff;
+  stroke: var(--night);
+  stroke-width: calc(3 * var(--px));
+  font-family: var(--font-body);
+  font-size: calc(13 * var(--px));
+  font-weight: 600;
+  paint-order: stroke;
+  pointer-events: none;
+}
+
+.map-names .other {
+  fill: #c3cfee;
+  font-weight: 400;
+}
+
+.map-zoom {
+  position: absolute;
+  right: 0.6rem;
+  bottom: 0.6rem;
+  display: grid;
+  gap: 0.3rem;
+}
+
+.map-zoom button {
+  width: 2.5rem;
+  height: 2.5rem;
+  border: 1px solid #4a5f94;
+  background: var(--panel);
+  color: var(--card-ink);
+  font-size: 1.3rem;
+  font-weight: 700;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.map-zoom button:disabled {
+  color: #5f719f;
+  cursor: default;
 }
 
 /* A phone gives each entry two lines: who and how much, then its cities with their names. */
 @media (max-width: 760px) {
-  #watchBoard {
+  .room-dialog {
     padding: 0.8rem;
   }
 
@@ -2237,7 +2412,7 @@ body:has(#watchRoom.is-fullscreen) {
   /* watch.js hides the bar's Theater and Fullscreen buttons for one screen, whose plate carries
      them, but this layout hides the plate. */
   #watchRoom.is-theater:has(.wall[data-screens="1"]):not(.is-fullscreen)
-    :is(#roomTheater, #roomFullscreen) {
+    :is(#roomMap, #roomTheater, #roomFullscreen) {
     display: inline-block;
     white-space: nowrap;
   }

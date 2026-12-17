@@ -28,8 +28,8 @@ use time::OffsetDateTime;
 use uuid::Uuid;
 
 use super::oracle_view::{
-    station_cities, station_forecasts, station_name, station_pins, stations_by_id, stations_named,
-    StationsById,
+    eligible_cities, station_cities, station_forecasts, station_name, station_pins, stations_by_id,
+    stations_named, StationsById,
 };
 use crate::{
     api::extractors::NostrAuth,
@@ -43,6 +43,7 @@ use crate::{
         UnpaidTicket,
     },
     infra::{
+        admin_weather::Filters,
         ndfd,
         oracle::{
             AddEventEntry, EventRoundsResponse, ScoringRules, StreakPickOutcome, StreakPrediction,
@@ -773,6 +774,23 @@ pub async fn watch_loops_handler(State(state): State<Arc<AppState>>) -> Response
         Json(watch_video_playlists(&state).await),
     )
         .into_response()
+}
+
+/// The cities the Watch party's map shows: the ones a competition could be created on now, by the
+/// admin page's own check. 503 until that has been read, so no browser keeps an empty map.
+pub async fn watch_map_cities(State(state): State<Arc<AppState>>) -> Response {
+    let Ok(window) = Filters::default().window(now()) else {
+        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+    };
+    let discovery = state.admin_weather.read(window).await;
+    match discovery.value() {
+        Some(discovery) if !discovery.candidates.is_empty() => (
+            [(header::CACHE_CONTROL, "public, max-age=300")],
+            Json(eligible_cities(&discovery.candidates)),
+        )
+            .into_response(),
+        _ => StatusCode::SERVICE_UNAVAILABLE.into_response(),
+    }
 }
 
 /// The running contests as JSON, which an open Watch party reads again when one starts or ends,

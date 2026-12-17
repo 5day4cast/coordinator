@@ -673,8 +673,9 @@ const ROOM_DRAG_PX = 6;
 // How long after a queue's contest starts its pools may take to form, in milliseconds.
 const ROOM_SPLIT_MS = 5 * 60_000;
 
-// How far the tuner stays from the window's edges, in pixels.
-const ROOM_TUNER_GAP = 8;
+// How far the tuner and the notes over the leaderboard and the map stay from what they are about and
+// from the window's edges, in pixels.
+const ROOM_EDGE_GAP = 8;
 
 // The tuner's search looks beyond the cities it lists once it has this many letters, and shows at
 // most this many.
@@ -1046,6 +1047,31 @@ function roomLeaveEmptied(state) {
   return emptied.length > 0;
 }
 
+// Covers the black screen of `box` with `text` until its video has a picture. Returns what changes
+// the text.
+function roomLoading(box, text) {
+  const cover = box.querySelector(".screen-loading");
+  const say = (words) => {
+    cover.querySelector(".loading-text").textContent = words;
+  };
+  say(text);
+  cover.hidden = false;
+  box.querySelector("video").onloadeddata = () => {
+    cover.hidden = true;
+  };
+  return say;
+}
+
+// Shows `note`, already filled in, over what is at `at` in the window, or under it at the top.
+function roomNoteAt(note, at) {
+  const size = note.getBoundingClientRect();
+  const middle = at.left + at.width / 2 - size.width / 2;
+  const right = window.innerWidth - size.width - ROOM_EDGE_GAP;
+  const above = at.top - size.height - ROOM_EDGE_GAP;
+  note.style.left = `${Math.max(ROOM_EDGE_GAP, Math.min(middle, right))}px`;
+  note.style.top = `${above < ROOM_EDGE_GAP ? at.bottom + ROOM_EDGE_GAP : above}px`;
+}
+
 // Plays the `kind` loops on `monitor`, each for ROOM_LOOP_MS, or stops them when `kind` is null.
 // "live" and "highlights" play in a random order, and a region's in their own.
 function roomPlayLoops(monitor, kind) {
@@ -1080,6 +1106,7 @@ function roomPlayLoops(monitor, kind) {
     if (!url) return;
     box.querySelector(".loop-title").textContent = title;
     box.querySelector(".loop-about").textContent = about;
+    roomLoading(box, "Loading the satellite…");
     video.src = url;
     video.play().catch(() => {});
   };
@@ -1135,18 +1162,11 @@ async function roomPlayCam(monitor, cam) {
 
   box.querySelector(".loop-title").textContent = cam.place;
   box.querySelector(".loop-about").textContent = `Live · ${cam.source}`;
-  // The screen is black until the camera's first picture.
-  const loading = box.querySelector(".cam-loading");
-  const status = box.querySelector(".cam-status");
-  loading.hidden = false;
-  status.textContent = "Tuning in to the camera…";
-  video.onloadeddata = () => {
-    loading.hidden = true;
-  };
+  const say = roomLoading(box, "Tuning in to the camera…");
   const player = { cam, hls: null, retry: 0, onError: null };
   player.onError = () => {
     if (roomCamPlayers.get(monitor) !== player || player.retry) return;
-    status.textContent = "This camera isn't answering. Trying again…";
+    say("This camera isn't answering. Trying again…");
     player.retry = setTimeout(() => {
       if (roomCamPlayers.get(monitor) !== player) return;
       roomPlayCam(monitor, null);
@@ -1216,6 +1236,7 @@ function roomRender(room, state) {
     label.textContent = state.theater ? "Exit theater" : "Theater";
   }
   // One screen's own plate carries these buttons instead.
+  room.querySelector("#roomMap").hidden = state.screens === 1;
   room.querySelector("#roomTheater").hidden = state.screens === 1;
   room.querySelector("#roomFullscreen").hidden = state.screens === 1;
   state.order.forEach((_, position) => roomRenderPosition(room, state, position));
@@ -1292,10 +1313,10 @@ function roomWireTuner(room, state, update) {
     if (!open) return;
     tuner.style.translate = "";
     const box = tuner.getBoundingClientRect();
-    const spare = box.top - header - ROOM_TUNER_GAP;
-    const below = box.bottom - (window.innerHeight - ROOM_TUNER_GAP);
+    const spare = box.top - header - ROOM_EDGE_GAP;
+    const below = box.bottom - (window.innerHeight - ROOM_EDGE_GAP);
     const up = Math.max(0, Math.min(below, spare));
-    const right = Math.max(0, ROOM_TUNER_GAP - box.left);
+    const right = Math.max(0, ROOM_EDGE_GAP - box.left);
     tuner.style.translate = `${right}px ${-up}px`;
   };
   new ResizeObserver(fit).observe(room);
@@ -1672,6 +1693,7 @@ function setupWatchRoom(room) {
   roomTuners.set(room, tuner);
   citiesWire(room, state, tuner);
   boardWire(room, state);
+  mapWire(room, state, tuner);
   // What follows a queue that has split moves to its pool.
   roomContestSyncs.set(room, () => {
     for (const [index, tuned] of state.monitors.entries()) {

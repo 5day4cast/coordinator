@@ -3,7 +3,7 @@ use serde::Serialize;
 use time::OffsetDateTime;
 
 use crate::{
-    assets::{AVATARS, HLS_JS},
+    assets::{AVATARS, HLS_JS, USA_MAP_SVG},
     components::{avatar_image, spoken},
     fragments::leaderboard::lock,
 };
@@ -219,6 +219,8 @@ pub fn watch_page(
                         button type="button" class="bar-toggle" id="roomChatShow" hidden {
                             "Show cities and chat" span class="chat-unread" hidden {}
                         }
+                        button type="button" class="bar-button" id="roomMap" data-map hidden
+                               aria-haspopup="dialog" { "Map" }
                         button type="button" class="bar-button" id="roomTheater"
                                data-theater hidden {
                             span class="theater-label" { "Theater" }
@@ -306,17 +308,9 @@ pub fn watch_page(
                 }
                 (tuner())
                 // board.js fills this.
-                dialog id="watchBoard" aria-labelledby="watchBoardTitle" {
-                    div class="board-head" {
-                        div {
-                            h2 id="watchBoardTitle" {}
-                            p class="board-about" {}
-                        }
-                        button type="button" class="board-close" aria-label="Close" {
-                            (close_icon())
-                        }
-                    }
-                    p class="board-key" {
+                dialog id="watchBoard" class="room-dialog" aria-labelledby="watchBoardTitle" {
+                    (dialog_head("watchBoardTitle", "", ""))
+                    p class="room-key" {
                         @for (mark, meaning) in [
                             ("is-right", "Won"),
                             ("is-leaning-right", "Winning so far"),
@@ -339,9 +333,59 @@ pub fn watch_page(
                             tbody {}
                         }
                     }
-                    p class="board-note" aria-hidden="true" hidden {}
+                    p class="room-note" aria-hidden="true" hidden {}
+                }
+                (map())
+            }
+        }
+    }
+}
+
+fn dialog_head(id: &str, title: &str, about: &str) -> Markup {
+    html! {
+        div class="room-head" {
+            div {
+                h2 id=(id) { (title) }
+                p class="room-about" { (about) }
+            }
+            button type="button" class="room-close" aria-label="Close" { (close_icon()) }
+        }
+    }
+}
+
+/// The map of the cities contests can be held in, which map.js fills with its points: a path for
+/// each kind.
+fn map() -> Markup {
+    html! {
+        dialog id="watchMap" class="room-dialog" aria-labelledby="watchMapTitle" {
+            (dialog_head(
+                "watchMapTitle",
+                "Pick a city",
+                "Every city a contest can be held in. Press one to choose what to watch there.",
+            ))
+            p class="room-key" {
+                label { "Show" select {} }
+                span { i class="map-dot is-cam" {} "Has a street camera" }
+                span { i class="map-dot" {} "Other cities" }
+                span { i class="map-dot is-on" {} "On a screen now" }
+            }
+            div class="map-stage" {
+                svg role="img" aria-label="Map of the cities. Tune and Change city finds them by name." {
+                    use class="map-land" href={ (USA_MAP_SVG.url) "#Layer_1" } {}
+                    @for kind in ["on", "other", "cam", "found"] {
+                        path class={ "map-" (kind) } {}
+                    }
+                    g class="map-names" {}
+                }
+                div class="map-zoom" {
+                    button type="button" data-zoom="in" aria-label="Zoom in" { "+" }
+                    button type="button" data-zoom="out" aria-label="Zoom out" { "−" }
                 }
             }
+            p class="room-about" {
+                "Looking for another city? Press Tune on a screen, then Change city."
+            }
+            p class="room-note" aria-hidden="true" hidden {}
         }
     }
 }
@@ -388,6 +432,10 @@ fn monitor(channel: usize) -> Markup {
                 span class="plate-channel" {}
                 button type="button" class="tune" aria-expanded="false"
                        aria-controls="tuner" { "Tune" (tv_icon()) }
+                button type="button" class="plate-map" data-map aria-haspopup="dialog" {
+                    (map_icon())
+                    span class="map-label" { "Map" }
+                }
                 button type="button" class="plate-theater" data-theater {
                     (theater_icon())
                     span class="theater-label" { "Theater" }
@@ -403,6 +451,7 @@ fn monitor(channel: usize) -> Markup {
                 // each loop's description.
                 div class="loop" hidden {
                     video muted playsinline loop {}
+                    (screen_loading())
                     p class="loop-caption" {
                         span class="loop-title" {}
                         small class="loop-about" {}
@@ -411,10 +460,7 @@ fn monitor(channel: usize) -> Markup {
                 // The Street Level channel plays a live camera here, captioned with where it looks.
                 div class="cam" hidden {
                     video muted playsinline {}
-                    p class="cam-loading" role="status" {
-                        span class="spinner" aria-hidden="true" {}
-                        span class="cam-status" {}
-                    }
+                    (screen_loading())
                     p class="loop-caption" {
                         span class="loop-title" {}
                         small class="loop-about" {}
@@ -515,6 +561,16 @@ fn tuner() -> Markup {
     }
 }
 
+/// Over a black screen until its first picture. `watch.js` says what is loading.
+fn screen_loading() -> Markup {
+    html! {
+        p class="screen-loading" role="status" {
+            span class="spinner" aria-hidden="true" {}
+            span class="loading-text" {}
+        }
+    }
+}
+
 /// Six dots, on what drags a monitor to swap it with another.
 fn grip() -> Markup {
     html! {
@@ -594,6 +650,15 @@ fn tv_icon() -> Markup {
             rect class="tv-cutout" x="4" y="9" width="14.5" height="11" rx="2" {}
             circle class="tv-cutout" cx="22.3" cy="11.8" r="2" {}
             circle class="tv-cutout" cx="22.3" cy="17.4" r="2" {}
+        }
+    }
+}
+
+/// A folded map.
+fn map_icon() -> Markup {
+    html! {
+        svg class="fs-icon" viewBox="0 0 24 24" aria-hidden="true" {
+            path d="M3 6.5L9 4l6 2.5L21 4v13.5L15 20l-6-2.5L3 20zM9 4v13.5M15 6.5V20" {}
         }
     }
 }
@@ -805,6 +870,8 @@ mod tests {
             "tunerCams",
             "tunerFound",
             "watchBoard",
+            "watchMap",
+            "roomMap",
         ] {
             assert!(html.contains(&format!(r#"id="{id}""#)), "{id} is missing");
         }

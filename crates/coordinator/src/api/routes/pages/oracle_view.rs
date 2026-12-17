@@ -4,6 +4,7 @@
 use std::collections::{HashMap, HashSet};
 
 use crate::domain::leaderboard::{CompetitionWeather, Metric};
+use crate::infra::admin_weather::Candidate;
 use crate::infra::oracle::ScoringRules;
 use crate::infra::oracle_weather::Station;
 use crate::infra::satellite_manifest::SatelliteManifest;
@@ -137,6 +138,15 @@ pub fn station_cities(stations: &[Station]) -> Vec<TuningCity> {
         .into_iter()
         .map(|(name, _, station)| TuningCity::new(name, station.latitude, station.longitude))
         .collect()
+}
+
+/// The cities a competition can be created on, as [`station_cities`] names them.
+pub fn eligible_cities(candidates: &[Candidate]) -> Vec<TuningCity> {
+    let stations: Vec<Station> = candidates
+        .iter()
+        .map(|candidate| candidate.eligible.station.clone())
+        .collect();
+    station_cities(&stations)
 }
 
 fn spelled_out(station: &Station) -> Option<String> {
