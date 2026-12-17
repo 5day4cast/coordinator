@@ -29,6 +29,7 @@ function boardWire(room, state) {
     );
     roomNoteAt(note, box.getBoundingClientRect());
   };
+  roomWireDialog(dialog);
   dialog.addEventListener("close", () => {
     boardShown = null;
     explain(null);
@@ -37,7 +38,6 @@ function boardWire(room, state) {
   dialog.addEventListener("pointerover", ({ target }) => explain(target.closest(".board-box[data-about]")));
   dialog.addEventListener("pointerleave", () => explain(null));
   dialog.addEventListener("click", ({ target }) => {
-    if (target === dialog || target.closest(".room-close")) return dialog.close();
     const box = target.closest(".board-box[data-about]");
     // A finger has no other way to ask about a pick.
     if (box && touchScreen()) return explain(box);
