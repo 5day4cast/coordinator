@@ -143,6 +143,49 @@ pub fn station_cities(stations: &[Station]) -> Vec<TuningCity> {
         .collect()
 }
 
+/// The stations the oracle has listed as eligible for a contest (`/stations/eligible`). That list
+/// looks back three days and a bad day for NOAA empties most of it, so this one only grows: a tag in
+/// the chat must not come and go, nor gain and lose its state.
+const CONTEST_STATIONS: &str = include_str!("contest_stations.txt");
+
+/// [`station_cities`], with a tag for each a contest can be held in: its name as one word, with its
+/// state when a contest city in another state has the same one.
+pub fn tagged_cities(stations: &[Station]) -> Vec<TuningCity> {
+    fn word(name: &str) -> String {
+        name.to_lowercase()
+            .replace(['\'', '.'], "")
+            .split(|c: char| !c.is_alphanumeric())
+            .filter(|part| !part.is_empty())
+            .collect::<Vec<_>>()
+            .join("-")
+    }
+    fn city_word(name: &str) -> String {
+        word(name.rsplit_once(", ").map_or(name, |(city, _)| city))
+    }
+    let eligible: HashSet<&str> = CONTEST_STATIONS.lines().collect();
+    let contest: HashSet<String> = stations
+        .iter()
+        .filter(|station| eligible.contains(station.station_id.as_str()))
+        .filter_map(|station| Some(city_name(&spelled_out(station)?)))
+        .collect();
+    let mut sharing: HashMap<String, usize> = HashMap::new();
+    for name in &contest {
+        *sharing.entry(city_word(name)).or_default() += 1;
+    }
+    let mut cities = station_cities(stations);
+    for city in &mut cities {
+        if contest.contains(&city.name) {
+            let short = city_word(&city.name);
+            city.tag = Some(if sharing[&short] > 1 {
+                word(&city.name)
+            } else {
+                short
+            });
+        }
+    }
+    cities
+}
+
 /// The cities a competition can be created on, as [`station_cities`] names them.
 pub fn eligible_cities(candidates: &[Candidate]) -> Vec<TuningCity> {
     let stations: Vec<Station> = candidates
@@ -232,6 +275,41 @@ mod tests {
             ]
         );
         assert_eq!(cities[0].station.as_deref(), Some("KORD"));
+    }
+
+    #[test]
+    fn a_contest_city_is_tagged_with_its_state_only_when_it_shares_its_name() {
+        let station = |id: &str, name: &str, state: &str| Station {
+            station_id: id.into(),
+            station_name: name.into(),
+            state: state.into(),
+            iata_id: String::new(),
+            elevation_m: None,
+            latitude: 0.0,
+            longitude: 0.0,
+        };
+        let cities = tagged_cities(&[
+            station("KBML", "Berlin Rgnl", "NH"),
+            station("KPWM", "Portland Intl", "ME"),
+            station("KPDX", "Portland Intl", "OR"),
+            station("KDFW", "Dallas-Ft Worth Intl", "TX"),
+            // No contest can be held here, so Berlin is still the only one.
+            station("XXXX", "Berlin Muni", "WI"),
+        ]);
+        let tags: Vec<_> = cities
+            .iter()
+            .map(|city| (city.name.as_str(), city.tag.as_deref()))
+            .collect();
+        assert_eq!(
+            tags,
+            [
+                ("Berlin, NH", Some("berlin")),
+                ("Berlin, WI", None),
+                ("Dallas-Ft Worth, TX", Some("dallas-ft-worth")),
+                ("Portland, ME", Some("portland-me")),
+                ("Portland, OR", Some("portland-or")),
+            ]
+        );
     }
 
     #[test]

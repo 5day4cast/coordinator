@@ -150,6 +150,95 @@ html.site .watch-compose .watch-input {
   stroke-linecap: round;
 }
 
+.watch-tags {
+  position: absolute;
+  right: 0;
+  bottom: 100%;
+  left: 0;
+  z-index: 5;
+  max-height: 13rem;
+  margin: 0 0 0.5rem;
+  padding: 0.25rem;
+  overflow-y: auto;
+  background: var(--night);
+  color: var(--ink);
+  border: 1px solid var(--line);
+  list-style: none;
+}
+
+.watch-tags li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0 0.75rem;
+  padding: 0.3rem 0.5rem;
+  cursor: pointer;
+}
+
+.watch-tags small {
+  color: var(--dim);
+}
+
+.watch-tags :is(li:hover, [aria-selected="true"]) {
+  background: var(--slab);
+}
+
+/* A tag in a message, which wraps as its words would. */
+html.site .watch-tag {
+  display: inline;
+  padding: 0.05rem 0.4rem;
+  border: 0;
+  background: var(--slab);
+  color: var(--stripe-a);
+  font: inherit;
+  font-weight: 700;
+  text-align: left;
+  cursor: pointer;
+  -webkit-box-decoration-break: clone;
+  box-decoration-break: clone;
+}
+
+html.site .watch-tag:is(:hover, [aria-expanded="true"]) {
+  background: var(--stripe-a);
+  color: #1b1b1b;
+}
+
+/* Which screen a pressed tag goes on, under its message. */
+.watch-ask {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.35rem;
+  margin-top: 0.25rem;
+  padding: 0.4rem 0.5rem;
+  background: var(--panel);
+  color: var(--card-ink);
+  font-size: 0.85rem;
+}
+
+.watch-ask button:first-of-type {
+  margin-left: auto;
+}
+
+html.site .watch-ask button {
+  width: 2.25rem;
+  min-height: 2rem;
+  border: 0;
+  background: var(--slab);
+  color: var(--card-ink);
+  font-family: var(--font-display);
+  font-size: 1.1rem;
+  font-style: italic;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+html.site .watch-ask button:hover {
+  background: var(--stripe-a);
+  color: #1b1b1b;
+}
+
 .watch-emoji-choices {
   position: absolute;
   right: 0;
@@ -462,6 +551,8 @@ html.site .watch-compose .watch-input {
   display: grid;
   align-content: start;
   margin: 0;
+  /* Brought into view, it stops under the site's header. */
+  scroll-margin-top: var(--header-h, 0px);
 }
 
 .monitor[hidden] {
@@ -1000,6 +1091,7 @@ html.site #tunerChange {
   .tuner-choices button,
   #tunerCams,
   #tunerScreens button,
+  html.site .watch-ask button,
   html.site #tunerChange {
     min-height: 2.5rem;
   }
