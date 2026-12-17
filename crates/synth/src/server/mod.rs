@@ -82,9 +82,12 @@ async fn secure(mut response: axum::response::Response) -> axum::response::Respo
         header::CONTENT_SECURITY_POLICY,
         HeaderValue::from_static(CONTENT_SECURITY_POLICY),
     );
+    // Not no-referrer: under it a browser sends `Origin: null` on same-origin form posts,
+    // which the operator proxy's Origin check refuses, breaking sign-in and every form.
+    // same-origin still sends nothing to other sites.
     headers.insert(
         header::REFERRER_POLICY,
-        HeaderValue::from_static("no-referrer"),
+        HeaderValue::from_static("same-origin"),
     );
     headers.insert(
         header::X_CONTENT_TYPE_OPTIONS,
@@ -96,6 +99,17 @@ async fn secure(mut response: axum::response::Response) -> axum::response::Respo
 #[cfg(test)]
 mod tests {
     use super::CONTENT_SECURITY_POLICY;
+
+    /// A same-origin form post must carry the page's origin, not `null`, or the operator
+    /// proxy refuses it.
+    #[tokio::test]
+    async fn forms_post_with_the_pages_origin() {
+        let response = super::secure(axum::response::Response::default()).await;
+        assert_eq!(
+            response.headers()[axum::http::header::REFERRER_POLICY],
+            "same-origin"
+        );
+    }
 
     /// Nothing inline, no eval, and only htmx's policy may turn strings into HTML or script.
     #[test]

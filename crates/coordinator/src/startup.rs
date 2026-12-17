@@ -3409,6 +3409,9 @@ mod startup_tests {
                 );
                 assert_eq!(response_headers["www-authenticate"], "Bearer");
                 assert_eq!(response_headers["x-frame-options"], "DENY");
+                // no-referrer makes the sign-in form post `Origin: null`, which the
+                // operator proxy refuses.
+                assert_eq!(response_headers["referrer-policy"], "same-origin");
             }
             // The handler runs: any status but an authentication failure or missing route.
             let (status, _, body) = send(
