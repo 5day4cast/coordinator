@@ -157,7 +157,7 @@ pub fn watch_page(
         .collect();
     html! {
         div id="watch" class="account-page watch-page" data-room=(room) {
-            h1 class="is-sr-only" { "Watch party" }
+            h1 class="is-sr-only" { "Watch" }
 
             @if viewer == Viewer::Unnamed {
                 p class="watch-anonymous" {

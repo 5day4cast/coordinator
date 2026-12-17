@@ -102,7 +102,7 @@ async function openWith(
   return asked;
 }
 
-test("a signed-in player opening the Watch party gets the page, not a blank one", async ({
+test("a signed-in player opening Watch gets the page, not a blank one", async ({
   page,
 }) => {
   const refused: string[] = [];
@@ -133,15 +133,22 @@ test("a signed-in player opening the Watch party gets the page, not a blank one"
   await expect(page.locator("#watch")).toHaveAttribute("data-room", "lobby");
 });
 
-test("the Watch party's monitors tune, multiply and keep the player's setup", async ({ page }) => {
+test("the Watch page's monitors tune, multiply and keep the player's setup", async ({ page }) => {
   await page.goto("/");
   await registerWithUsername(page, uniqueUsername(), "testPassword123!");
   await page.locator("#watchPartyNavClick").click();
 
   const monitors = page.locator("#watchRoom .monitor");
   const first = monitors.first();
-  // One WeatherStar to start, this site's own, in kiosk mode for a city the tuner offers.
-  await expect(monitors.filter({ visible: true })).toHaveCount(1);
+  // Four kinds of channel to start. The first is this site's own WeatherStar, in kiosk mode for a
+  // city the tuner offers.
+  await expect(monitors.filter({ visible: true })).toHaveCount(4);
+  await expect(monitors.locator(".plate-channel")).toHaveText([
+    "Nowcast",
+    "Satellite",
+    "Street Level",
+    /^(Contest Desk|Extended forecast)$/,
+  ]);
   await expect(first.locator(".plate-city")).toHaveText(/./);
   await expect(first.locator("iframe")).toHaveAttribute("src", /^\/weatherstar\/\?kiosk=true&/);
   await expect(first.locator("iframe")).toHaveAttribute("src", /scanLines=false/);
@@ -150,8 +157,8 @@ test("the Watch party's monitors tune, multiply and keep the player's setup", as
   await expect(first.locator(".plate-channel")).toHaveText("Hourly forecast");
   await expect(first.locator("iframe")).toHaveAttribute("src", /hourly-graph=true&travel=false/);
 
-  await page.locator("[data-set-screens='4']").click();
-  await expect(monitors.filter({ visible: true })).toHaveCount(4);
+  await page.locator("[data-set-screens='2']").click();
+  await expect(monitors.filter({ visible: true })).toHaveCount(2);
   await page.locator("#roomChatHide").click();
   await expect(page.locator("#watchRoom .chat")).toBeHidden();
   await expect(page.locator("#roomChatShow")).toBeVisible();
@@ -160,9 +167,40 @@ test("the Watch party's monitors tune, multiply and keep the player's setup", as
   await page.locator("#allCompetitionsNavClick").click();
   await expect(page.locator("#watchRoom")).toHaveCount(0);
   await page.locator("#watchPartyNavClick").click();
-  await expect(monitors.filter({ visible: true })).toHaveCount(4, { timeout: 10000 });
-  await expect(first.locator(".plate-channel")).toHaveText("Hourly forecast");
+  await expect(monitors.filter({ visible: true })).toHaveCount(2, { timeout: 10000 });
+  await expect(monitors.locator(".plate-channel").first()).toHaveText("Hourly forecast");
+  await expect(monitors.locator(".plate-channel").nth(1)).toHaveText("Satellite");
   await expect(page.locator("#watchRoom .chat")).toBeHidden();
+});
+
+test("a phone starts on one screen, and a setup from before four was the default is kept", async ({
+  page,
+}) => {
+  const shown = page.locator("#watchRoom .monitor").filter({ visible: true });
+  const visit = async (width: number, channels?: string[]) => {
+    await page.setViewportSize({ width, height: 900 });
+    await page.goto("/help");
+    await page.evaluate((saved) => {
+      localStorage.removeItem("watch-room");
+      if (!saved) return;
+      const monitors = saved.map((channel) => ({ city: "Boston, MA", lat: 42.4, lon: -71, channel }));
+      localStorage.setItem("watch-room", JSON.stringify({ screens: 1, monitors }));
+    }, channels);
+    await page.goto("/watch");
+  };
+
+  await visit(412);
+  await expect(shown).toHaveCount(1);
+  // Until a player picks how many, the window decides on each visit.
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.reload();
+  await expect(shown).toHaveCount(4);
+
+  await visit(1440, ["full", "current", "extended", "loops"]);
+  await expect(shown).toHaveCount(4);
+  await visit(1440, ["hourly", "current", "extended", "loops"]);
+  await expect(shown).toHaveCount(1);
+  await expect(shown.locator(".plate-channel")).toHaveText("Hourly forecast");
 });
 
 test("the tuner searches every city, and the room swaps monitors and goes theater", async ({
@@ -328,7 +366,7 @@ test("Street Level opens a list of the cities with cameras, and plays the one pi
   await expect(first.locator("iframe")).toHaveAttribute("src", /^\/weatherstar\//);
 });
 
-test("the Watch party tab appears only when a chat relay is configured", async ({ page }) => {
+test("the Watch tab appears only when a chat relay is configured", async ({ page }) => {
   await page.goto("/");
   const configured = await page.evaluate(() => Boolean(document.body.dataset.chatRelay));
   const tab = page.locator("#watchPartyNavClick");
@@ -490,6 +528,7 @@ test("the Cities panel shows any entry's cities, and puts one on the screen the 
   await expect(card("Elmira, NY").locator(".pick-standing")).toHaveText("Winning");
   await expect(card("Elmira, NY").getByRole("button", { name: "In favorites" })).toBeVisible();
   await card("Elmira, NY").getByRole("button", { name: /^Put/ }).click();
+  await page.getByRole("button", { name: "Screen 2", exact: true }).click();
   await page.locator("#tuner [data-channel=entry]").click();
   await expect(plate(page, 1).city).toHaveText("NorEasterNed");
   await expect(plate(page, 1).channel).toHaveText("Pick tracker");
@@ -564,6 +603,7 @@ test("the map opens the tuner for the city pressed, from one screen's plate or t
 
   // One screen has the button beside its Tune, and more have it in the bar.
   const plateButton = page.locator("#watchRoom .monitor").first().locator(".plate-map");
+  await page.locator("[data-set-screens='1']").click();
   await expect(page.locator("#roomMap")).toBeHidden();
   await plateButton.click();
   await expect(map).toBeVisible();

@@ -229,10 +229,10 @@ satchel_url = "https://wallet.5day4cast.com"
 
 For Helm, set `config.ui.satchelUrl`.
 
-### Watch party chat
+### Watch chat
 
 Players chat on a Nostr relay their browsers open directly. Set
-`ui_settings.chat_relay_url` to its address; with none set, the Watch party tab
+`ui_settings.chat_relay_url` to its address; with none set, the Watch tab
 is hidden and `/watch` says chat is off.
 
 ```toml
@@ -336,7 +336,7 @@ updated `manifest.json`, and deletes superseded objects after `--retain-hours` (
 24). Pages fall back to the local `/satellite…` routes while unconfigured or if any loop
 is absent from the manifest.
 
-The Watch party's **Orbit Today** channel cycles through the auto-updating wide and
+The Watch page's **Orbit Today** channel cycles through the auto-updating wide and
 regional NOAA GOES loops of the last 4 to 8 hours (refreshing from `/watch/loops` in open
 tabs), while its **Satellite Classics** channel plays clips from `ui_settings.loops`. Operators can curate either
 channel's lineup from `/admin/watch-videos`.

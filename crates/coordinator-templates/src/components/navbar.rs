@@ -31,7 +31,7 @@ pub fn network_banner(network: &str) -> Markup {
 /// pages with htmx; `htmx_auth.js` signs requests for account pages. On phones the same
 /// links become the tab bar along the bottom (base.css). `satchel` is the Satchel wallet's
 /// origin, when configured: the signed-in player's menu opens it. `songs` are what the music
-/// button plays. `chat` adds the Watch party tab, and is off without a chat relay, so the tab
+/// button plays. `chat` adds the Watch tab, and is off without a chat relay, so the tab
 /// bar keeps four columns.
 pub fn navbar(network: &str, satchel: Option<&str>, songs: &[String], chat: bool) -> Markup {
     html! {
@@ -46,7 +46,7 @@ pub fn navbar(network: &str, satchel: Option<&str>, songs: &[String], chat: bool
                     (nav_link("/entries", "allEntriesNavClick", "My entries", ticket_icon()))
                     (nav_link("/payouts", "payoutsNavClick", "Wallet", wallet_icon()))
                     @if chat {
-                        (nav_link("/watch", "watchPartyNavClick", "Watch party", tv_icon()))
+                        (nav_link("/watch", "watchPartyNavClick", "Watch", tv_icon()))
                     }
                     (nav_link("/help", "helpNavClick", "How to play", help_icon()))
                 }
