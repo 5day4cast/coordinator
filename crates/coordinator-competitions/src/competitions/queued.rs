@@ -182,6 +182,9 @@ pub struct CreateQueuedCompetition {
     /// Scoring rules for every pool (`showdown` by default; `lines` and `streak` also supported).
     #[serde(default)]
     pub scoring_rules: Option<ScoringRules>,
+    /// Weather metrics scored in every pool (`None` uses the window shape's default metrics).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scoring_fields: Option<Vec<String>>,
     /// Multi-round schedule and elimination settings when `scoring_rules` is `streak`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub streak: Option<StreakConfig>,
@@ -266,7 +269,7 @@ impl CreateQueuedCompetition {
             relative_locktime_block_delta: self.relative_locktime_block_delta,
             unlisted: true,
             scoring_rules: Some(scoring_rules),
-            scoring_fields: None,
+            scoring_fields: self.scoring_fields.clone(),
             // Pools copy it, so the limit holds in every pool as it did in the queue.
             max_entries_per_player: self.max_entries_per_player,
             // Pools copy it, so every pool's contract is built with the options new competitions
@@ -347,8 +350,13 @@ pub fn build_terms(
     }
     let observation: ObservationTerms =
         reference.observation().map_err(|error| error.to_string())?;
+    let needs_numeric_lines = !observation.scoring_rules.is_streak()
+        && observation
+            .scoring_fields
+            .iter()
+            .any(|field| field != "precip_phase");
     if !observation.scoring_rules.uses_lines()
-        || (!observation.scoring_rules.is_streak() && observation.lines.is_empty())
+        || (needs_numeric_lines && observation.lines.is_empty())
     {
         return Err("the oracle did not freeze lines for the reference event".into());
     }

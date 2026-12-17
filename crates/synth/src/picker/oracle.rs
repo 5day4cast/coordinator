@@ -13,6 +13,8 @@ use tokio::sync::Semaphore;
 
 /// Stations named in one forecast request, well under the oracle's limit and a URL's length.
 pub const FORECAST_BATCH: usize = 50;
+/// Stations named in one `window-compatibility` check (oracle caps each request at 20).
+pub const COMPATIBILITY_BATCH: usize = 20;
 /// Requests to the oracle in flight at once, from every lane together. The oracle sheds what
 /// is over its own limit with a 503, and lanes that start together would otherwise each send
 /// this many.
@@ -146,11 +148,27 @@ pub struct Forecast {
     pub precip_chance: Option<i64>,
     /// Inches
     #[serde(default)]
+    pub precip_amt: Option<f64>,
+    #[serde(default)]
     pub rain_amt: Option<f64>,
+    #[serde(default)]
+    pub mix_amt: Option<f64>,
     #[serde(default)]
     pub snow_amt: Option<f64>,
     #[serde(default)]
     pub ice_amt: Option<f64>,
+}
+
+/// Station capability report from `GET /stations/window-compatibility`.
+#[derive(Debug, Clone, Deserialize)]
+struct WindowCompatibilityReport {
+    stations: Vec<WindowCompatibilityStation>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+struct WindowCompatibilityStation {
+    station_id: String,
+    compatible: bool,
 }
 
 /// The oracle's eligible stations and their forecasts, from one request.
@@ -328,6 +346,68 @@ impl OracleClient {
         .await
         .context("the oracle's forecasts")?
         .context("the oracle does not offer forecasts")
+    }
+
+    /// Checks which of `station_ids` are compatible with `metrics` over `[start, end)` via
+    /// `GET /stations/window-compatibility` (chunked at [`COMPATIBILITY_BATCH`] stations).
+    /// Returns the set of compatible station IDs.
+    pub async fn window_compatibility(
+        &self,
+        station_ids: &[String],
+        start: OffsetDateTime,
+        end: OffsetDateTime,
+        metrics: &[String],
+    ) -> Result<std::collections::HashSet<String>> {
+        if station_ids.is_empty() {
+            return Ok(std::collections::HashSet::new());
+        }
+        let (start, end) = (start.format(&Rfc3339)?, end.format(&Rfc3339)?);
+        let metrics_param = metrics.join(",");
+        let requests: Vec<_> = station_ids
+            .chunks(COMPATIBILITY_BATCH)
+            .map(|batch| self.compatibility_batch(batch.join(","), &start, &end, &metrics_param))
+            .collect();
+        let batches = futures::stream::iter(requests)
+            .buffer_unordered(REQUESTS_AT_ONCE)
+            .collect::<Vec<_>>()
+            .await;
+        let mut compatible = std::collections::HashSet::new();
+        for batch in batches {
+            match batch {
+                Ok(report) => {
+                    for station in report.stations {
+                        if station.compatible {
+                            compatible.insert(station.station_id);
+                        }
+                    }
+                }
+                Err(error) => {
+                    log::warn!("Leaving out stations that failed window-compatibility: {error:#}");
+                }
+            }
+        }
+        Ok(compatible)
+    }
+
+    async fn compatibility_batch(
+        &self,
+        ids: String,
+        start: &str,
+        end: &str,
+        metrics: &str,
+    ) -> Result<WindowCompatibilityReport> {
+        let mut query = vec![
+            ("station_ids", ids),
+            ("start", start.to_string()),
+            ("end", end.to_string()),
+        ];
+        if !metrics.is_empty() {
+            query.push(("metrics", metrics.to_string()));
+        }
+        self.get("/stations/window-compatibility", &query)
+            .await
+            .context("the oracle's window-compatibility")?
+            .context("the oracle does not offer window-compatibility")
     }
 }
 

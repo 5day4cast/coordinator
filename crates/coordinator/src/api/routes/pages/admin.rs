@@ -548,14 +548,6 @@ pub async fn admin_create_competition_handler(
         .as_deref()
         .is_some_and(|queued| !queued.is_empty() && queued != "false")
     {
-        if has_precip_or_snow {
-            return Html(
-                competition_error(
-                    "Precipitation, snowfall, and phase metrics currently require Fixed scoring rules in a fixed-size competition (uncheck pool formation and choose Fixed scoring).",
-                )
-                .into_string(),
-            );
-        }
         // Pools score showdown (or streak/lines); pools of ten or more pay the places asked for, smaller ones one.
         let request = crate::domain::CreateQueuedCompetition {
             id: form.id,
@@ -577,6 +569,7 @@ pub async fn admin_create_competition_handler(
             max_entries_per_player,
             number_of_places_win: form.number_of_places_win,
             scoring_rules: Some(scoring_rules),
+            scoring_fields,
             streak,
         };
         return match state.coordinator.create_queued_competition(request).await {

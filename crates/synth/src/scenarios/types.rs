@@ -470,6 +470,9 @@ pub struct ScenarioConfig {
     /// players are others than the earlier runs', which may have entered the competition.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub last_call: bool,
+    /// Weather metrics scored by this competition (`None` uses the window shape's defaults).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scoring_fields: Option<Vec<String>>,
     /// Multi-round schedule and elimination settings for Streak / Survivor scenarios.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub streak: Option<crate::client::competitions::StreakConfig>,
@@ -562,26 +565,47 @@ impl Default for ScenarioConfig {
             picks_per_entry: None,
             lane: None,
             last_call: false,
+            scoring_fields: None,
             streak: None,
         }
     }
 }
 
 impl ScenarioConfig {
+    /// Minimum signing delay required by the configured `scoring_fields`, if any.
+    pub fn min_signing_delay_secs(&self) -> u64 {
+        let Some(fields) = self.scoring_fields.as_deref() else {
+            return 0;
+        };
+        if fields.iter().any(|f| f == "snow_amt") {
+            6 * 3600
+        } else if fields.iter().any(|f| {
+            matches!(
+                f.as_str(),
+                "precip_amt" | "rain_amt" | "mix_amt" | "precip_phase"
+            )
+        }) {
+            2 * 3600
+        } else {
+            0
+        }
+    }
+
     /// The planned competition's id and times, for a competition created `now`.
     pub fn competition_times(&self, now: OffsetDateTime) -> CompetitionTimes {
         let start = self
             .observation_start
             .unwrap_or(now + time::Duration::seconds(self.entry_window_secs as i64));
+        let min_delay = self.min_signing_delay_secs();
         let (end, signing_delay) = if let Some(streak) = self.streak {
             (
                 start + time::Duration::seconds(streak.season_duration_secs()),
-                self.signing_delay_secs.max(3 * 3600),
+                self.signing_delay_secs.max(3 * 3600).max(min_delay),
             )
         } else {
             (
                 start + time::Duration::seconds(self.observation_window_secs as i64),
-                self.signing_delay_secs,
+                self.signing_delay_secs.max(min_delay),
             )
         };
         CompetitionTimes {
@@ -606,7 +630,11 @@ impl ScenarioConfig {
         if self.streak.is_some() {
             return 1;
         }
-        let all = self.stations.len() * self.window_shape().metrics();
+        let metrics = match self.scoring_fields.as_deref() {
+            Some(fields) if !fields.is_empty() => fields.len(),
+            _ => self.window_shape().metrics(),
+        };
+        let all = self.stations.len() * metrics;
         self.picks_per_entry
             .map_or(all, |picks| picks.clamp(1, all.max(1)))
     }

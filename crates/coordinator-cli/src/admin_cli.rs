@@ -421,6 +421,7 @@ impl CreateArgs {
             max_entries_per_player: self.max_entries_per_player,
             number_of_places_win: self.places_win,
             scoring_rules: Some(self.scoring_rules),
+            scoring_fields: event.scoring_fields,
             streak: event.streak,
         })
     }

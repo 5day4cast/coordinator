@@ -1319,6 +1319,8 @@ mod tests {
             picks_per_entry: None,
             max_entries: None,
             places: None,
+            scoring_fields: None,
+            signing_delay_secs: None,
             streak: None,
         };
         let base = ScenarioConfig::default();
@@ -1568,6 +1570,8 @@ mod tests {
             picks_per_entry: None,
             max_entries: None,
             places: None,
+            scoring_fields: None,
+            signing_delay_secs: None,
             streak: None,
         };
         let base = ScenarioConfig::default();
@@ -1605,6 +1609,8 @@ mod tests {
             picks_per_entry: None,
             max_entries: Some(20),
             places: Some(2),
+            scoring_fields: None,
+            signing_delay_secs: None,
             streak: None,
         }
     }

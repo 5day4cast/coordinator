@@ -66,6 +66,7 @@ pub(super) async fn create_single(
         total_competition_pool: config.entry_fee * seats,
         unlisted,
         scoring_rules: config.streak.map(|_| "streak".to_owned()),
+        scoring_fields: config.scoring_fields.clone(),
         streak: config.streak,
     };
 
@@ -393,11 +394,12 @@ pub(super) async fn register_entry(
     let expected_observations = if is_streak {
         Vec::new()
     } else {
-        generate_predictions(
+        generate_predictions_for_fields(
             &config.stations,
             config.seed,
             user_index,
             config.window_shape(),
+            config.scoring_fields.as_deref(),
             config.values_per_entry(),
         )
     };
@@ -638,6 +640,7 @@ async fn entry_payment(lnd: &Lnd, paid: crate::lnd::Paid) -> EntryPayment {
 /// A player's picks: over, par or under for each station and metric `shape` scores. Every
 /// metric is drawn whatever the window, so a seed replays the same picks. A competition taking
 /// fewer than all of them keeps `picks` of those, chosen by the same seed.
+#[cfg(test)]
 pub(super) fn generate_predictions(
     stations: &[String],
     seed: Option<u64>,
@@ -645,27 +648,76 @@ pub(super) fn generate_predictions(
     shape: WindowShape,
     picks: usize,
 ) -> Vec<WeatherChoices> {
-    let [high, low, wind] = shape.scores();
+    generate_predictions_for_fields(stations, seed, user_index, shape, None, picks)
+}
+
+/// Like [`generate_predictions`], supporting explicit `scoring_fields` across all 8 weather
+/// metrics (drawing `Over`/`Par`/`Under` for numeric metrics and `Dry`/`Rain`/`Mix`/`Snow` for
+/// categorical `precip_phase`). When `scoring_fields` is `None`, preserves the exact legacy
+/// 3-metric draw order.
+pub(super) fn generate_predictions_for_fields(
+    stations: &[String],
+    seed: Option<u64>,
+    user_index: usize,
+    shape: WindowShape,
+    scoring_fields: Option<&[String]>,
+    picks: usize,
+) -> Vec<WeatherChoices> {
     use rand::SeedableRng;
     // Separate each user's picks from the timing RNG and from every other user.
     let mut rng = rand_chacha::ChaCha20Rng::seed_from_u64(
         seed.unwrap_or(0) ^ (user_index as u64).wrapping_mul(0x9e3779b97f4a7c15),
     );
+    let has = |name: &str, default: bool| match scoring_fields {
+        Some(fields) if !fields.is_empty() => fields.iter().any(|f| f == name),
+        _ => default,
+    };
+    let [high_default, low_default, wind_default] = shape.scores();
+    let wind = has("wind_speed", wind_default);
+    let high = has("temp_high", high_default);
+    let low = has("temp_low", low_default);
+    let precip = has("precip_amt", false);
+    let rain = has("rain_amt", false);
+    let mix = has("mix_amt", false);
+    let snow = has("snow_amt", false);
+    let phase = has("precip_phase", false);
+    let any_extra = precip || rain || mix || snow || phase;
+
     let mut choices: Vec<WeatherChoices> = stations
         .iter()
         .map(|station| {
-            let mut pick = || match rng.random_range(0..3u8) {
+            let mut pick_numeric = || match rng.random_range(0..3u8) {
                 0 => Some(ValueOption::Over),
                 1 => Some(ValueOption::Par),
                 _ => Some(ValueOption::Under),
             };
-            let (wind_speed, temp_high, temp_low) = (pick(), pick(), pick());
+            let (wind_speed, temp_high, temp_low) =
+                (pick_numeric(), pick_numeric(), pick_numeric());
+            let (precip_amt, rain_amt, mix_amt, snow_amt, precip_phase) = if any_extra {
+                let p = pick_numeric().filter(|_| precip);
+                let r = pick_numeric().filter(|_| rain);
+                let m = pick_numeric().filter(|_| mix);
+                let s = pick_numeric().filter(|_| snow);
+                let phase_pick = match rng.random_range(0..4u8) {
+                    0 => Some(ValueOption::Dry),
+                    1 => Some(ValueOption::Rain),
+                    2 => Some(ValueOption::Mix),
+                    _ => Some(ValueOption::Snow),
+                };
+                (p, r, m, s, phase_pick.filter(|_| phase))
+            } else {
+                (None, None, None, None, None)
+            };
             WeatherChoices {
                 stations: station.clone(),
                 wind_speed: wind_speed.filter(|_| wind),
                 temp_high: temp_high.filter(|_| high),
                 temp_low: temp_low.filter(|_| low),
-                ..Default::default()
+                precip_amt,
+                rain_amt,
+                mix_amt,
+                snow_amt,
+                precip_phase,
             }
         })
         .collect();
@@ -673,11 +725,20 @@ pub(super) fn generate_predictions(
         .iter()
         .enumerate()
         .flat_map(|(index, choice)| {
-            [&choice.wind_speed, &choice.temp_high, &choice.temp_low]
-                .into_iter()
-                .enumerate()
-                .filter(|(_, pick)| pick.is_some())
-                .map(move |(field, _)| (index, field))
+            [
+                &choice.wind_speed,
+                &choice.temp_high,
+                &choice.temp_low,
+                &choice.precip_amt,
+                &choice.rain_amt,
+                &choice.mix_amt,
+                &choice.snow_amt,
+                &choice.precip_phase,
+            ]
+            .into_iter()
+            .enumerate()
+            .filter(|(_, pick)| pick.is_some())
+            .map(move |(field, _)| (index, field))
         })
         .collect();
     if picks < slots.len() {
@@ -688,7 +749,12 @@ pub(super) fn generate_predictions(
             match field {
                 0 => choice.wind_speed = None,
                 1 => choice.temp_high = None,
-                _ => choice.temp_low = None,
+                2 => choice.temp_low = None,
+                3 => choice.precip_amt = None,
+                4 => choice.rain_amt = None,
+                5 => choice.mix_amt = None,
+                6 => choice.snow_amt = None,
+                _ => choice.precip_phase = None,
             }
         }
     }
@@ -707,6 +773,11 @@ fn pick_captain(
                 ("temp_high", &choice.temp_high),
                 ("temp_low", &choice.temp_low),
                 ("wind_speed", &choice.wind_speed),
+                ("precip_amt", &choice.precip_amt),
+                ("rain_amt", &choice.rain_amt),
+                ("mix_amt", &choice.mix_amt),
+                ("snow_amt", &choice.snow_amt),
+                ("precip_phase", &choice.precip_phase),
             ]
             .into_iter()
             .filter_map(move |(metric, value)| {
@@ -958,5 +1029,78 @@ mod tests {
             captains.len() > 1,
             "simulated players should spread captains across picks"
         );
+    }
+
+    #[test]
+    fn generate_predictions_for_fields_covers_precip_snow_and_categorical_phase() {
+        let stations = vec![
+            "KDEN".to_string(),
+            "KJFK".to_string(),
+            "KORD".to_string(),
+            "KMSP".to_string(),
+            "KBUF".to_string(),
+        ];
+        let fields: Vec<String> = [
+            "temp_high",
+            "temp_low",
+            "wind_speed",
+            "precip_amt",
+            "snow_amt",
+            "precip_phase",
+        ]
+        .into_iter()
+        .map(str::to_owned)
+        .collect();
+        let mut saw_phase = false;
+        let mut saw_snow = false;
+        let mut saw_precip = false;
+        for user_index in 0..25 {
+            let picks = generate_predictions_for_fields(
+                &stations,
+                Some(99),
+                user_index,
+                WindowShape::FullDay,
+                Some(&fields),
+                9,
+            );
+            let total: usize = picks
+                .iter()
+                .map(|c| {
+                    [
+                        &c.temp_high,
+                        &c.temp_low,
+                        &c.wind_speed,
+                        &c.precip_amt,
+                        &c.rain_amt,
+                        &c.mix_amt,
+                        &c.snow_amt,
+                        &c.precip_phase,
+                    ]
+                    .into_iter()
+                    .filter(|v| v.is_some())
+                    .count()
+                })
+                .sum();
+            assert_eq!(total, 9);
+            for choice in &picks {
+                assert!(choice.rain_amt.is_none() && choice.mix_amt.is_none());
+                if let Some(phase) = &choice.precip_phase {
+                    saw_phase = true;
+                    assert!(matches!(
+                        phase,
+                        ValueOption::Dry | ValueOption::Rain | ValueOption::Mix | ValueOption::Snow
+                    ));
+                }
+                if choice.snow_amt.is_some() {
+                    saw_snow = true;
+                }
+                if choice.precip_amt.is_some() {
+                    saw_precip = true;
+                }
+            }
+            let captain = pick_captain(&picks, Some(99), user_index).expect("captain picked");
+            assert!(fields.contains(&captain.metric));
+        }
+        assert!(saw_phase && saw_snow && saw_precip);
     }
 }

@@ -164,27 +164,30 @@ pub fn plan(
     let window = (end - close).whole_seconds();
     ensure!(window > 0, "its observations end before they start");
     let shape = WindowShape::of(close, window as u64);
-    // Synth's players pick the metrics the window scores; a competition scoring others would
-    // refuse their entries.
-    if let Some(fields) = competition.event_submission.get("scoring_fields") {
-        let scored: HashSet<&str> = fields
+    let scoring_fields = if let Some(fields) = competition.event_submission.get("scoring_fields") {
+        let parsed: Vec<String> = fields
             .as_array()
             .context("its scoring fields are not a list")?
             .iter()
             .filter_map(serde_json::Value::as_str)
+            .map(str::to_owned)
             .collect();
-        let [high, low, wind] = shape.scores();
-        let picked: HashSet<&str> = [(high, "temp_high"), (low, "temp_low"), (wind, "wind_speed")]
-            .into_iter()
-            .filter_map(|(scores, field)| scores.then_some(field))
-            .collect();
-        ensure!(
-            scored == picked,
-            "it scores {scored:?}, but synth's players pick {picked:?} for its window"
-        );
-    }
+        ensure!(!parsed.is_empty(), "its scoring fields are empty");
+        for field in &parsed {
+            ensure!(
+                coordinator_core::leaderboard::Metric::from_id(field).is_some(),
+                "it scores unsupported metric {field:?}"
+            );
+        }
+        Some(parsed)
+    } else {
+        None
+    };
+    let metric_count = scoring_fields
+        .as_ref()
+        .map_or_else(|| shape.metrics(), Vec::len);
     ensure!(
-        (1..=(stations.len() * shape.metrics()) as u64).contains(&picks),
+        (1..=(stations.len() * metric_count) as u64).contains(&picks),
         "its entries make {picks} picks, more than its stations and metrics offer"
     );
     Ok(ScenarioConfig {
@@ -212,6 +215,7 @@ pub fn plan(
         picks_per_entry: Some(picks as usize),
         lane: None,
         last_call: false,
+        scoring_fields,
         ..base.clone()
     })
 }

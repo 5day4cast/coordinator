@@ -70,13 +70,17 @@ pub struct FormCheck {
 }
 
 impl EntryForm {
-    /// Read the fragment as the coordinator renders it: a `pick-row` for each line. Daily forms
-    /// mark lines without a forecast `is-missing` and `disabled`; Streak round cards
-    /// (`data-streak-round`) only disable a row when its frozen round line is missing.
+    /// Read the fragment as the coordinator renders it: a `pick-row` (or `pick-row is-categorical`)
+    /// for each line. Daily forms mark lines without a forecast `is-missing` and disable every
+    /// radio on that row (note: zero-baseline precipitation/snow rows disable only `under`, leaving
+    /// `par` and `over` enabled); Streak round cards (`data-streak-round`) only disable a row when
+    /// its frozen round line is missing.
     pub fn read(html: &str) -> Self {
-        let mut parts = html.split("class=\"pick-row\"");
+        let mut parts = html.split("class=\"pick-row");
         let before = parts.next().unwrap_or_default();
-        let lines: Vec<&str> = parts.collect();
+        let lines: Vec<&str> = parts
+            .filter(|part| part.starts_with('"') || part.starts_with(' '))
+            .collect();
         if lines.is_empty() {
             return if before.contains("data-streak-entry=\"true\"") {
                 EntryForm::Streak
@@ -112,7 +116,7 @@ impl EntryForm {
             let disabled = lines
                 .iter()
                 .enumerate()
-                .filter(|(_, line)| line.contains(" disabled"))
+                .filter(|(_, line)| !row_has_enabled_radio(line))
                 .map(line_name)
                 .collect();
             return EntryForm::StreakPicks {
@@ -124,7 +128,7 @@ impl EntryForm {
         let missing = lines
             .iter()
             .enumerate()
-            .filter(|(_, line)| line.contains("is-missing") || line.contains(" disabled"))
+            .filter(|(_, line)| line.contains("is-missing") || !row_has_enabled_radio(line))
             .map(line_name)
             .collect();
         EntryForm::Picks {
@@ -227,6 +231,16 @@ impl FormCheck {
             blocked: Some(why.to_owned()),
         }
     }
+}
+
+/// Whether a rendered `pick-row` fragment contains at least one enabled `<input type="radio" ...>`
+/// element. A dry precipitation/snow row disables only `under` while keeping `par` and `over`
+/// enabled; a row missing its forecast or frozen line disables every radio.
+fn row_has_enabled_radio(row: &str) -> bool {
+    row.split("<input")
+        .skip(1)
+        .filter_map(|after| after.split('>').next())
+        .any(|attrs| attrs.contains("type=\"radio\"") && !attrs.contains(" disabled"))
 }
 
 /// The value of the first `name="…"` attribute in `html`.
@@ -709,5 +723,38 @@ mod tests {
 
         server.abort();
         let _ = server.await;
+    }
+
+    #[test]
+    fn entry_form_reads_categorical_rows_and_allows_zero_baseline_disabled_under() {
+        let html = r#"<fieldset data-station="KDEN">
+            <div class="pick-row" data-pick-key="KDEN_precip_amt">
+                <input type="radio" name="KDEN_precip_amt" value="under" disabled>
+                <input type="radio" name="KDEN_precip_amt" value="par">
+                <input type="radio" name="KDEN_precip_amt" value="over">
+            </div>
+            <div class="pick-row is-categorical" data-pick-key="KDEN_precip_phase">
+                <input type="radio" name="KDEN_precip_phase" value="dry">
+                <input type="radio" name="KDEN_precip_phase" value="rain">
+                <input type="radio" name="KDEN_precip_phase" value="mix">
+                <input type="radio" name="KDEN_precip_phase" value="snow">
+            </div>
+        </fieldset>"#;
+        let parsed = EntryForm::read(html);
+        let check = parsed.check(&stations(&["KDEN"]));
+        assert_eq!(check.lines, 2);
+        assert_eq!(check.missing, 0);
+        assert!(check.blocked.is_none());
+
+        // A categorical row where every radio is disabled is still flagged missing.
+        let disabled_phase = r#"<fieldset data-station="KDEN">
+            <div class="pick-row is-categorical" data-pick-key="KDEN_precip_phase">
+                <input type="radio" name="KDEN_precip_phase" value="dry" disabled>
+                <input type="radio" name="KDEN_precip_phase" value="rain" disabled>
+            </div>
+        </fieldset>"#;
+        let check = EntryForm::read(disabled_phase).check(&stations(&["KDEN"]));
+        assert_eq!((check.lines, check.missing), (1, 1));
+        assert!(check.blocked.unwrap().contains("KDEN_precip_phase"));
     }
 }

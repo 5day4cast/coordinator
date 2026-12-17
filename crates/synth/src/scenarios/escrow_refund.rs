@@ -80,6 +80,7 @@ pub(super) async fn create_competition(
         // A test competition: kept off the oracle's public events list.
         unlisted: true,
         scoring_rules: None,
+        scoring_fields: None,
         streak: None,
     };
     Ok(client.create_competition(&competition).await?.id)

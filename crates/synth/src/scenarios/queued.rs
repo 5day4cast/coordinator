@@ -225,6 +225,7 @@ pub(super) async fn create_queue(
         max_entries: shape.max_entries,
         number_of_places_win: shape.places as usize,
         scoring_rules: config.streak.map(|_| "streak".to_owned()),
+        scoring_fields: config.scoring_fields.clone(),
         streak: config.streak,
     };
     let created = client.create_queued_competition(&queue).await?;

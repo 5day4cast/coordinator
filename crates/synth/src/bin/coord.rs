@@ -205,6 +205,7 @@ async fn main() -> Result<()> {
                     total_competition_pool: entry_fee * max_entries,
                     unlisted: !listed,
                     scoring_rules: None,
+                    scoring_fields: None,
                     streak: None,
                 };
 

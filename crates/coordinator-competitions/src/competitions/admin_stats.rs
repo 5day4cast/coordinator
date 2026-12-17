@@ -81,14 +81,18 @@ fn rule_for(
         ScoringRules::Lines
         | ScoringRules::Showdown
         | ScoringRules::ShowdownAdjusted
-        | ScoringRules::Streak => snap
-            .lines
-            .iter()
-            .find(|l| l.target == station && l.metric == metric.id())
-            .map(|l| Rule::Line {
-                lower: l.lower,
-                upper: l.upper,
-            }),
+        | ScoringRules::Streak => {
+            if metric.is_categorical() && !rules.is_streak() {
+                return Some(Rule::Fixed);
+            }
+            snap.lines
+                .iter()
+                .find(|l| l.target == station && l.metric == metric.id())
+                .map(|l| Rule::Line {
+                    lower: l.lower,
+                    upper: l.upper,
+                })
+        }
     }
 }
 

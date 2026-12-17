@@ -927,21 +927,29 @@ impl CreateEvent {
             let rules = self
                 .scoring_rules
                 .unwrap_or(crate::oracle::ScoringRules::Fixed);
-            if rules != crate::oracle::ScoringRules::Fixed {
+            if rules.is_streak() && canonical.contains(&Metric::PrecipPhase) {
                 return Err(
-                    "precipitation, snowfall, and phase metrics currently require Fixed scoring rules",
+                    "precip_phase is categorical and cannot be used with Streak scoring rules",
                 );
             }
+            let (check_start, check_end) = match self.streak {
+                Some(streak) => (
+                    self.start_observation_date,
+                    self.start_observation_date
+                        + Duration::seconds(streak.observation_window_secs as i64),
+                ),
+                None => (self.start_observation_date, self.end_observation_date),
+            };
             if canonical.iter().any(|m| {
                 matches!(
                     m,
                     Metric::PrecipAmt | Metric::RainAmt | Metric::MixAmt | Metric::PrecipPhase
                 )
             }) {
-                if !WindowShape::is_six_hour_aligned(
-                    self.start_observation_date,
-                    self.end_observation_date,
-                ) {
+                let interval_ok = self
+                    .streak
+                    .is_none_or(|streak| streak.round_interval_secs % (6 * 3600) == 0);
+                if !WindowShape::is_six_hour_aligned(check_start, check_end) || !interval_ok {
                     return Err(
                         "precipitation and phase metrics require 6-hour-aligned UTC boundaries (00/06/12/18 UTC)",
                     );
@@ -953,10 +961,10 @@ impl CreateEvent {
                 }
             }
             if canonical.contains(&Metric::SnowAmt) {
-                if !WindowShape::is_climate_day(
-                    self.start_observation_date,
-                    self.end_observation_date,
-                ) {
+                let interval_ok = self
+                    .streak
+                    .is_none_or(|streak| streak.round_interval_secs % 86_400 == 0);
+                if !WindowShape::is_climate_day(check_start, check_end) || !interval_ok {
                     return Err(
                         "snow_amt requires a ClimateDay window (24-hour multiples starting at 06:00 UTC)",
                     );
