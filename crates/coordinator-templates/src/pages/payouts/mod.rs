@@ -277,7 +277,7 @@ fn display_name_panel(display_name: Option<&str>, username: Option<&str>) -> Mar
             }
             p class="help" {
                 "3 to 24 letters, numbers or spaces. Shown on leaderboards and in the "
-                "Watch party chat. Leave it empty to keep the name above."
+                "Watch chat. Leave it empty to keep the name above."
             }
             p class="help is-danger" id="displayNameError" role="alert" {}
         }

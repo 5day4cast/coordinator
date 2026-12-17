@@ -641,8 +641,11 @@ const ROOM_CHANNELS = {
   cam: { label: "Street Level", displays: [], follows: "cam" },
 };
 
-// Each monitor's channel until the player tunes it. A site with no satellite loops shows the
-// fourth the hourly forecast instead.
+// Where the window is wide enough to start on four screens, as where the panel sits beside them
+// (watch.css).
+const ROOM_WIDE = "(min-width: 1024px)";
+// Each monitor's channel until the player tunes it, in a narrower window, which starts on one. A site
+// with no satellite loops shows the fourth the hourly forecast instead.
 const ROOM_DEFAULT_CHANNELS = ["full", "current", "extended", "loops"];
 
 // How long a monitor shows each satellite loop, in milliseconds.
@@ -761,20 +764,65 @@ function roomCityPlace({ name, lat, lon, region }) {
   return { city: name, lat, lon, region };
 }
 
+// The contest the screens start on: of those the bar lists a live one first, and a daily one before
+// a Survivor season, whose picks are a week apart.
+function roomFeatured() {
+  const rank = (contest) =>
+    (roomStarted(contest) ? 0 : 4) +
+    (contest.weekly ? 2 : 0) +
+    (Date.parse(contest.end) < Date.now() ? 1 : 0);
+  return [...roomBarContests()].sort((a, b) => rank(a) - rank(b))[0];
+}
+
+// What the monitors show until the player tunes them, each marked `auto` so that the next visit
+// starts afresh. A wide window gets four kinds of channel: a city's Nowcast, the satellite over
+// another, a street camera and the contest's desk. `spare` are the cities whose cameras stand in
+// when the contest's have none, and `dead` the cameras that did not start.
+function roomDefaults(places, spare, dead) {
+  const offered = (channel, instead) => (roomOffered(channel) ? channel : instead);
+  if (!matchMedia(ROOM_WIDE).matches) {
+    const names = [...places.keys()];
+    return ROOM_DEFAULT_CHANNELS.map((channel, index) => {
+      const city = names[index % names.length];
+      return { city, ...places.get(city), channel: offered(channel, "hourly"), auto: true };
+    });
+  }
+  const contest = roomFeatured();
+  const cities = (contest?.cities ?? roomCountry).map(roomCityPlace);
+  return [
+    { ...cities[0], channel: "city" },
+    { ...cities[1 % cities.length], channel: offered("satellite", "hourly") },
+    roomContestCam([...cities, ...spare], dead),
+    contest ? roomFollow(cities[0], "desk", contest) : { ...cities[0], channel: "extended" },
+  ].map((tuned) => ({ ...tuned, auto: true }));
+}
+
+// Whether a setup was saved before tunings were marked `auto`, by a player who had tuned nothing.
+function roomUntuned({ monitors }) {
+  const channels = monitors?.map(({ channel, auto }) => auto ?? channel).join();
+  return channels === ROOM_DEFAULT_CHANNELS.join();
+}
+
 // The saved setup, with anything no longer valid set back to its default. `places` are the
-// listed cities by name, for a tuning saved before tunings kept where they are.
-function roomLoad(places) {
+// listed cities by name, for a tuning saved before tunings kept where they are, and `defaults` what
+// the monitors show until they are tuned.
+function roomLoad(places, defaults) {
   let saved = {};
   try {
     saved = JSON.parse(localStorage.getItem(ROOM_KEY)) ?? {};
   } catch (_) {
     // Nothing saved, or storage is off.
   }
-  const names = [...places.keys()];
   const order = [0, 1, 2, 3];
+  if (roomUntuned(saved)) {
+    saved = { ...saved, autoScreens: saved.screens === 1, monitors: undefined };
+  }
+  const autoScreens = ![1, 2, 4].includes(saved.screens) || saved.autoScreens === true;
   const contest = roomContest(saved.contest?.id);
   return {
-    screens: [1, 2, 4].includes(saved.screens) ? saved.screens : 1,
+    // Until the player picks how many, it is up to the window's width.
+    autoScreens,
+    screens: !autoScreens ? saved.screens : matchMedia(ROOM_WIDE).matches ? 4 : 1,
     scanLines: saved.scanLines === true,
     // The line of live weather under each city, until the player hides it.
     live: saved.live !== false,
@@ -798,15 +846,11 @@ function roomLoad(places) {
       saved.order?.length === order.length && order.every((index) => saved.order.includes(index))
         ? saved.order
         : order,
-    monitors: ROOM_DEFAULT_CHANNELS.map((channel, index) => {
+    monitors: defaults.map((fallback, index) => {
       const monitor = saved.monitors?.[index];
-      const fallback = names[index % names.length];
-      return (
-        roomTuned(monitor, places) ?? {
-          ...(roomPlace(monitor, places) ?? { city: fallback, ...places.get(fallback) }),
-          channel: roomOffered(channel) ? channel : "hourly",
-        }
-      );
+      if (!monitor || monitor.auto) return fallback;
+      const place = ROOM_CHANNELS[fallback.channel].follows ? null : roomPlace(monitor, places);
+      return roomTuned(monitor, places) ?? { ...fallback, ...place };
     }),
   };
 }
@@ -883,10 +927,9 @@ function roomContestCam(cities, dead = new Set()) {
   return { ...cities[1 % cities.length], channel: "city" };
 }
 
-// Moves the contest's camera on the fourth screen to the next one when it has not started in time.
-// It leaves alone a screen the player tuned since, and waits while they have its tuner open.
-function roomSkipDeadCam(room, state, cities, dead = new Set()) {
-  const index = state.order[3];
+// Moves the camera on monitor `index` to the next of `cities` when it has not started in time. It
+// leaves alone a screen the player tuned since, and waits while they have its tuner open.
+function roomSkipDeadCam(room, state, index, cities, dead = new Set()) {
   const tuned = state.monitors[index];
   if (tuned.channel !== "cam") return;
   setTimeout(() => {
@@ -896,13 +939,13 @@ function roomSkipDeadCam(room, state, cities, dead = new Set()) {
     if (video.readyState >= HTMLMediaElement.HAVE_CURRENT_DATA) return;
     if (!monitor.querySelector(".tuner:not([hidden])")) {
       dead.add(tuned.cam);
-      state.monitors[index] = roomContestCam(cities, dead);
-      roomSave(state);
+      state.monitors[index] = { ...roomContestCam(cities, dead), auto: tuned.auto };
+      if (!tuned.auto) roomSave(state);
       // Only this screen, so a tuner open on another keeps what the player is picking.
       roomRenderPosition(room, state, state.order.indexOf(index));
       citiesArrived();
     }
-    roomSkipDeadCam(room, state, cities, dead);
+    roomSkipDeadCam(room, state, index, cities, dead);
   }, ROOM_CAM_START_MS);
 }
 
@@ -1573,7 +1616,7 @@ async function roomReadContests(room) {
     roomContests = contests;
     roomContestSyncs.get(room)?.();
   } catch (error) {
-    console.warn("The Watch party could not read its contests:", error);
+    console.warn("The Watch page could not read its contests:", error);
   }
 }
 
@@ -1707,7 +1750,9 @@ function setupWatchRoom(room) {
     }
     roomRefreshLoops(room, { force: true });
   }, ROOM_LOOPS_REFRESH_MS);
-  const state = roomLoad(places);
+  const spare = roomShuffle(roomCountry.map(roomCityPlace));
+  const dead = new Set();
+  const state = roomLoad(places, roomDefaults(places, spare, dead));
   const update = () => {
     roomSave(state);
     roomRender(room, state);
@@ -1719,9 +1764,23 @@ function setupWatchRoom(room) {
   boardWire(room, state);
   mapWire(room, state, tuner);
   liveWire(room, state, update);
-  // What follows a queue that has split moves to its pool.
+  // A camera the screens start on gives way when it does not start, as a contest's does.
+  const skipDead = () => {
+    const index = state.monitors.findIndex(({ channel, auto }) => auto && channel === "cam");
+    const cities = (roomFeatured()?.cities ?? []).map(roomCityPlace);
+    if (index >= 0) roomSkipDeadCam(room, state, index, [...cities, ...spare], dead);
+  };
+  // What follows a queue that has split moves to its pool, and a monitor not tuned yet to the
+  // player's own contest, once they are known.
   roomContestSyncs.set(room, () => {
+    const defaults = roomDefaults(places, spare, dead);
     for (const [index, tuned] of state.monitors.entries()) {
+      if (tuned.auto) {
+        if (JSON.stringify(tuned) === JSON.stringify(defaults[index])) continue;
+        state.monitors[index] = defaults[index];
+        if (defaults[index].channel === "cam") skipDead();
+        continue;
+      }
       const contest = roomContest(tuned.contest);
       if (!contest) continue;
       state.monitors[index] = roomFollow(tuned, tuned.channel, contest, tuned.entry, tuned.label);
@@ -1735,7 +1794,9 @@ function setupWatchRoom(room) {
     roomTuneContest(state, from);
     update();
     const cities = state.contest?.cities ?? [];
-    if (from < 4 && state.screens === 4 && cities.length > 0) roomSkipDeadCam(room, state, cities);
+    if (from < 4 && state.screens === 4 && cities.length > 0) {
+      roomSkipDeadCam(room, state, state.order[3], cities);
+    }
   };
 
   room.querySelectorAll(".monitor").forEach((monitor, index) => {
@@ -1752,7 +1813,9 @@ function setupWatchRoom(room) {
     button.addEventListener("click", () => {
       const shown = state.screens;
       state.screens = Number(button.dataset.setScreens);
+      state.autoScreens = false;
       tuneContest(shown);
+      skipDead();
     });
   }
   room.querySelector("#roomContest").addEventListener("change", (event) => {
@@ -1807,6 +1870,7 @@ function setupWatchRoom(room) {
     });
   }
   roomRender(room, state);
+  skipDead();
 }
 
 // htmx processes the page itself at start and every swapped-in element after,

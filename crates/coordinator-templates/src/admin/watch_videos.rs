@@ -42,10 +42,10 @@ pub struct LiveSection<'a> {
 pub fn watch_videos_page(highlights: &HighlightsSection<'_>, live: &LiveSection<'_>) -> Markup {
     html! {
         main.admin-workspace {
-            p.eyebrow { "Watch party" }
+            p.eyebrow { "Watch" }
             h1 { "Watch videos" }
             p.note {
-                "The Watch party offers two satellite video channels: "
+                "The Watch page offers two satellite video channels: "
                 strong { "Orbit Today" }
                 " plays NOAA GOES loops of the last 4 to 8 hours that keep updating, and "
                 strong { "Satellite Classics" }

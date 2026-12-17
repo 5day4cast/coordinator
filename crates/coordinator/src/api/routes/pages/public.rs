@@ -750,7 +750,7 @@ pub async fn watch_fragment(
     headers: HeaderMap,
     MaybeAuth(auth): MaybeAuth,
 ) -> Response {
-    let title = "Watch party · 5day4cast";
+    let title = "Watch · 5day4cast";
     let player = auth.as_ref().map(|auth| auth.pubkey);
     let (viewer, contests, loops) = tokio::join!(
         watch_viewer(&state, auth),
