@@ -231,6 +231,9 @@ html.site .watch-compose .watch-input {
      the page's margin and the room's bar), and the space between monitors. The monitors' sizes
      leave room for all three. */
   --plate-h: 2.75rem;
+  /* The live line under a monitor, and how many rows of monitors have one, which live.js counts. */
+  --live-h: 2.7rem;
+  --live-rows: 0;
   --above-wall: 11rem;
   --wall-gap: 1rem;
   display: grid;
@@ -251,6 +254,7 @@ html.site .watch-compose .watch-input {
 
 .room-bar {
   grid-area: bar;
+  container-type: inline-size;
   display: flex;
   flex-wrap: wrap;
   align-items: center;
@@ -266,6 +270,34 @@ html.site .watch-compose .watch-input {
   letter-spacing: 0.06em;
   text-transform: uppercase;
   color: var(--stripe-a);
+}
+
+/* A bar too narrow for its controls on one line hides their labels before it wraps, since a wrapped
+   one pushes the monitors down. */
+@container (min-width: 36rem) and (max-width: 64rem) {
+  .room-bar .bar-label {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+
+  .room-bar .switch {
+    font-size: 0.9rem;
+  }
+}
+
+/* Four monitors in a window 720 pixels tall leave it this wide. */
+@container (min-width: 50rem) and (max-width: 56rem) {
+  .room-bar .music-song {
+    display: none;
+  }
+
+  .room-bar .switch {
+    font-size: 0.85rem;
+  }
 }
 
 .segmented {
@@ -389,6 +421,18 @@ html.site .watch-compose .watch-input {
   --rows: 2;
 }
 
+@media (min-width: 641px) {
+  #watchRoom:has(.wall[data-screens="1"]) {
+    --live-h: 1.9rem;
+  }
+}
+
+@media (min-width: 1024px) and (max-height: 50rem) {
+  #watchRoom:has(.wall[data-screens="4"]) {
+    --live-h: 1.5rem;
+  }
+}
+
 .wall {
   grid-area: wall;
   display: grid;
@@ -406,12 +450,17 @@ html.site .watch-compose .watch-input {
   .room-bar {
     gap: 0.5rem 0.6rem;
   }
+
+  .room-bar .switch {
+    font-size: 0.9rem;
+  }
 }
 
 .monitor {
   position: relative;
   container-type: inline-size;
   display: grid;
+  align-content: start;
   margin: 0;
 }
 
@@ -966,7 +1015,140 @@ html.site #tunerChange {
 .wall[data-screens="1"] .monitor {
   justify-self: center;
   width: 100%;
-  max-width: calc((100vh - 7rem) * 4 / 3);
+  max-width: calc((100vh - 7rem - var(--live-rows) * var(--live-h)) * 4 / 3);
+}
+
+/* The live line: the weather, then the time of day there and any warning under it, or beside it
+   under one monitor. What is last on a full line wraps out of sight. */
+.live {
+  display: grid;
+  grid-template-columns: minmax(6.5rem, 1fr) minmax(0, auto);
+  align-content: center;
+  align-items: center;
+  min-width: 0;
+  height: var(--live-h);
+  margin: 0;
+  padding: 0 0.75rem;
+  overflow: hidden;
+  background: var(--night);
+  color: var(--card-ink);
+  font-size: 0.8rem;
+  line-height: 1.2rem;
+}
+
+.live[hidden] {
+  display: none;
+}
+
+.live-weather,
+.live-day {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0 0.6rem;
+  min-width: 0;
+  height: 1.2rem;
+  overflow: hidden;
+  white-space: nowrap;
+}
+
+.live-weather {
+  grid-column: 1 / -1;
+}
+
+.live-temp {
+  color: #fff;
+  font-family: var(--font-display);
+  font-size: 1.15em;
+  font-weight: 700;
+}
+
+:is(.live-wind, .live-gust) {
+  color: #fff;
+}
+
+.live :is(.live-age, .live-sun, .live-next) {
+  opacity: 0.8;
+}
+
+.live-warning {
+  order: 1;
+  overflow: hidden;
+  margin-left: 0.6rem;
+  padding: 0 0.4rem;
+  background: var(--stripe-c);
+  color: #fff;
+  font-size: 0.95em;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* The sun, or at night a crescent cut by the line's own color. */
+.live-disc {
+  display: inline-block;
+  width: 0.7rem;
+  height: 0.7rem;
+  margin-right: 0.35rem;
+  border-radius: 50%;
+  background: var(--stripe-a);
+  vertical-align: -0.05rem;
+}
+
+.live-disc.is-night {
+  background: transparent;
+  box-shadow: inset -0.2rem -0.12rem 0 0 var(--card-ink);
+}
+
+/* Side by side on a phone in fullscreen. */
+@container (max-width: 15rem) {
+  .live:has(.live-warning) .live-day {
+    display: none;
+  }
+
+  .live-warning {
+    grid-column: 1 / -1;
+    justify-self: start;
+    max-width: 100%;
+    margin-left: 0;
+  }
+}
+
+/* Four monitors in a short window have room for the weather and a warning alone. */
+@media (min-width: 1024px) and (max-height: 50rem) {
+  .wall[data-screens="4"] .live {
+    grid-template-columns: minmax(0, 1fr) minmax(0, auto);
+  }
+
+  .wall[data-screens="4"] .live-weather {
+    grid-column: 1;
+  }
+
+  .wall[data-screens="4"] .live-day {
+    display: none;
+  }
+}
+
+@media (min-width: 641px) {
+  .wall[data-screens="1"] .live {
+    display: flex;
+    gap: 0.75rem;
+    font-size: 0.85rem;
+  }
+
+  .wall[data-screens="1"] .live[hidden] {
+    display: none;
+  }
+
+  .wall[data-screens="1"] .live-day {
+    flex: 1 1 6.5rem;
+    justify-content: flex-end;
+  }
+
+  .wall[data-screens="1"] .live-warning {
+    flex: none;
+    order: -1;
+    margin: 0;
+  }
 }
 
 /* A small monitor's plate shows only the fullscreen icon, then drops what it is showing, then
@@ -2238,7 +2420,10 @@ body:has(#watchRoom.is-fullscreen) {
   width: min(
     calc((100cqw - (var(--cols) - 1) * var(--wall-gap)) / var(--cols)),
     calc(
-      ((100cqh - (var(--rows) - 1) * var(--wall-gap)) / var(--rows) - var(--plate-h)) * 4 / 3
+      (
+          (100cqh - (var(--rows) - 1) * var(--wall-gap) - var(--live-rows) * var(--live-h)) /
+            var(--rows) - var(--plate-h)
+        ) * 4 / 3
     )
   );
 }
@@ -2301,7 +2486,10 @@ body:has(#watchRoom.is-fullscreen) {
     width: min(
       calc((100cqw - (var(--cols) - 1) * var(--wall-gap)) / var(--cols)),
       calc(
-        ((60dvh - (var(--rows) - 1) * var(--wall-gap)) / var(--rows) - var(--plate-h)) * 4 / 3
+        (
+            (60dvh - (var(--rows) - 1) * var(--wall-gap) - var(--live-rows) * var(--live-h)) /
+              var(--rows) - var(--plate-h)
+          ) * 4 / 3
       )
     );
   }
@@ -2331,8 +2519,10 @@ body:has(#watchRoom.is-fullscreen) {
      the chat line up with them. */
   #watchRoom:not(.is-fullscreen) {
     --wall-max: calc(
-      ((100vh - var(--above-wall) - (var(--rows) - 1) * var(--wall-gap)) / var(--rows) -
-        var(--plate-h)) * 4 / 3 * var(--cols) + (var(--cols) - 1) * var(--wall-gap)
+      (
+          (100vh - var(--above-wall) - (var(--rows) - 1) * var(--wall-gap) - var(--live-rows) *
+              var(--live-h)) / var(--rows) - var(--plate-h)
+        ) * 4 / 3 * var(--cols) + (var(--cols) - 1) * var(--wall-gap)
     );
     grid-template-columns: minmax(0, var(--wall-max)) 22rem;
     justify-content: center;
@@ -2372,6 +2562,7 @@ body:has(#watchRoom.is-fullscreen) {
      sit flush, which leaves more of the window's height to them. */
   #watchRoom.is-theater:has(.wall[data-screens="4"]):not(.is-fullscreen) {
     --plate-h: 0rem;
+    --live-h: 0rem;
     --wall-gap: 0rem;
     grid-template-columns: minmax(0, var(--wall-max)) 22rem;
     grid-template-rows: auto auto 1fr;
@@ -2385,6 +2576,7 @@ body:has(#watchRoom.is-fullscreen) {
      chat, so the screen runs from the header to the window's bottom. */
   #watchRoom.is-theater:has(.wall[data-screens="1"]):not(.is-fullscreen) {
     --plate-h: 0rem;
+    --live-h: 0rem;
     --above-wall: 7.5rem;
     grid-template-columns: minmax(0, var(--wall-max)) 22rem;
     grid-template-rows: auto auto 1fr;
@@ -2400,7 +2592,7 @@ body:has(#watchRoom.is-fullscreen) {
   }
 
   #watchRoom.is-theater:has(.wall:is([data-screens="1"], [data-screens="4"])):not(.is-fullscreen)
-    .plate {
+    :is(.plate, .monitor > .live) {
     display: none;
   }
 
@@ -2448,6 +2640,7 @@ body:has(#watchRoom.is-fullscreen) {
   position: relative;
   display: grid;
   grid-template-columns: minmax(0, 1fr);
+  align-content: start;
   justify-items: start;
   gap: 0.2rem;
   padding: 0.45rem 0.6rem;
@@ -2495,6 +2688,26 @@ body:has(#watchRoom.is-fullscreen) {
   font-weight: 700;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+/* A tile leaves out what it has no room for, and gives a warning its own line. */
+.master-tile .live {
+  grid-template-columns: minmax(0, 1fr);
+  width: 100%;
+  height: auto;
+  margin-bottom: 0.2rem;
+  padding: 0;
+  background: none;
+}
+
+.master-tile .live-warning {
+  justify-self: start;
+  max-width: 100%;
+  margin-left: 0;
+}
+
+.master-tile .live :is(.live-sky, .live-age, .live-sun, .live-next) {
+  display: none;
 }
 
 .master-channel {

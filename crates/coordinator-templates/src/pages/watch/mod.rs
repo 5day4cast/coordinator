@@ -20,7 +20,7 @@ pub struct TuningCity {
     pub lon: f64,
     /// The region NOAA loops around it, which the Satellite channel plays.
     pub region: Option<&'static str>,
-    /// The station whose temperature is the city's now.
+    /// The station whose weather is the city's now.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub station: Option<String>,
 }
@@ -53,22 +53,22 @@ pub enum Viewer {
 
 /// Major cities spread across the lower 48, which the tuner offers whatever is being played.
 /// Each sits where the oracle's station for it does, so a contest's city lines up with it.
-const AROUND_THE_COUNTRY: [(&str, f64, f64); 15] = [
-    ("Atlanta, GA", 33.6297, -84.4422),
-    ("Boston, MA", 42.3606, -71.0097),
-    ("Chicago, IL", 41.9602, -87.9316),
-    ("Dallas, TX", 32.8974, -97.022),
-    ("Denver, CO", 39.8466, -104.6562),
-    ("Kansas City, MO", 39.2975, -94.7309),
-    ("Los Angeles, CA", 33.9382, -118.3866),
-    ("Miami, FL", 25.7881, -80.3169),
-    ("Minneapolis, MN", 44.8852, -93.2313),
-    ("New Orleans, LA", 29.9974, -90.2777),
-    ("New York, NY", 40.779, -73.9692),
-    ("Phoenix, AZ", 33.4278, -112.0037),
-    ("Salt Lake City, UT", 40.7707, -111.965),
-    ("San Francisco, CA", 37.6196, -122.3656),
-    ("Seattle, WA", 47.4447, -122.3144),
+const AROUND_THE_COUNTRY: [(&str, &str, f64, f64); 15] = [
+    ("Atlanta, GA", "KATL", 33.6297, -84.4422),
+    ("Boston, MA", "KBOS", 42.3606, -71.0097),
+    ("Chicago, IL", "KORD", 41.9602, -87.9316),
+    ("Dallas, TX", "KDFW", 32.8974, -97.022),
+    ("Denver, CO", "KDEN", 39.8466, -104.6562),
+    ("Kansas City, MO", "KMCI", 39.2975, -94.7309),
+    ("Los Angeles, CA", "KLAX", 33.9382, -118.3866),
+    ("Miami, FL", "KMIA", 25.7881, -80.3169),
+    ("Minneapolis, MN", "KMSP", 44.8852, -93.2313),
+    ("New Orleans, LA", "KMSY", 29.9974, -90.2777),
+    ("New York, NY", "KNYC", 40.779, -73.9692),
+    ("Phoenix, AZ", "KPHX", 33.4278, -112.0037),
+    ("Salt Lake City, UT", "KSLC", 40.7707, -111.965),
+    ("San Francisco, CA", "KSFO", 37.6196, -122.3656),
+    ("Seattle, WA", "KSEA", 47.4447, -122.3144),
 ];
 
 /// A running contest, which the bar's list, the Cities panel and the tuner offer.
@@ -112,8 +112,11 @@ struct CamCity {
 /// contest's cities and `AROUND_THE_COUNTRY`, and its search finds any city the oracle has a
 /// station in (`/watch/cities`). The bar's contest list tunes every screen shown at once, and
 /// turns the Cities panel to that contest. How many monitors show and in what order, the contest
-/// picked, the scan lines, theater mode, what the panel shows and each tuning are kept in the
-/// player's browser.
+/// picked, the scan lines, the live line, theater mode, what the panel shows and each tuning are
+/// kept in the player's browser.
+///
+/// Under each monitor that shows a city, `live.js` writes its weather, warnings and time of day,
+/// from the National Weather Service.
 ///
 /// The Cities panel (`cities.js`) shows the cities of any entry in any of `contests`, with how
 /// each pick is doing, from the leaderboard's own data
@@ -139,7 +142,10 @@ pub fn watch_page(
     contests: &[WatchContest],
     loops: &WatchLoops,
 ) -> Markup {
-    let country = AROUND_THE_COUNTRY.map(|(name, lat, lon)| TuningCity::new(name, lat, lon));
+    let country = AROUND_THE_COUNTRY.map(|(name, station, lat, lon)| TuningCity {
+        station: Some(station.to_owned()),
+        ..TuningCity::new(name, lat, lon)
+    });
     let cams: Vec<CamCity> = CITY_CAMS
         .iter()
         .map(|cam| CamCity {
@@ -189,6 +195,10 @@ pub fn watch_page(
                     label class="switch" {
                         input type="checkbox" id="roomScanLines";
                         " CRT scan lines"
+                    }
+                    label class="switch" {
+                        input type="checkbox" id="roomLive" checked;
+                        " Live weather"
                     }
                     span class="bar-actions" {
                         // The site's music, which the header's player plays (components/music).
@@ -247,6 +257,7 @@ pub fn watch_page(
                             (grip())
                             span class="master-city" {}
                             span class="master-channel" {}
+                            (live_line())
                             button type="button" class="tune master-tune" aria-expanded="false"
                                    aria-controls="tuner" {
                                 "Tune" (tv_icon())
@@ -421,8 +432,8 @@ fn emoji_picker() -> Markup {
     }
 }
 
-/// Monitor `channel` of four: its plate with the tuner's button, and the WeatherStar frame. Only
-/// the first shows until the player picks more screens.
+/// Monitor `channel` of four: its plate with the tuner's button, the WeatherStar frame, and the live
+/// line. Only the first shows until the player picks more screens.
 fn monitor(channel: usize) -> Markup {
     html! {
         figure class="monitor" hidden[channel > 1] {
@@ -478,8 +489,14 @@ fn monitor(channel: usize) -> Markup {
                     span class="fullscreen-label is-sr-only" { "Fullscreen" }
                 }
             }
+            (live_line())
         }
     }
+}
+
+/// The weather now in the city a monitor shows, which live.js fills.
+fn live_line() -> Markup {
+    html! { p class="live" hidden {} }
 }
 
 /// The tuner, which `watch.js` moves into the monitor it opens over. A press on a channel tunes
@@ -852,6 +869,7 @@ mod tests {
             "watchRoom",
             "roomContest",
             "roomScanLines",
+            "roomLive",
             "roomChatShow",
             "roomChatHide",
             "roomTheater",

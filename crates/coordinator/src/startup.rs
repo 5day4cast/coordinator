@@ -1572,7 +1572,7 @@ pub fn app(app_state: Arc<AppState>, api: &APISettings) -> Result<Router, anyhow
         satchel,
         chat_relay,
         drive_api,
-        // The Watch party's cities show their temperature now.
+        // The Watch party's cities show their weather and warnings now.
         "https://api.weather.gov",
     ]
     .into_iter()
