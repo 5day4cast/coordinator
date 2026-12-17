@@ -6170,18 +6170,21 @@ async fn validate_entry(entry: AddEventEntry, competition: Competition) -> Resul
     let metrics = competition.event_submission.metrics();
     let mut choice_count = 0;
     for weather_choice in &entry.expected_observations {
-        for (metric, pick) in [
-            (Metric::TempHigh, &weather_choice.temp_high),
-            (Metric::TempLow, &weather_choice.temp_low),
-            (Metric::WindSpeed, &weather_choice.wind_speed),
-        ] {
-            if pick.is_none() {
+        for (metric, pick) in weather_choice.all_picks() {
+            let Some(pick) = pick else {
                 continue;
-            }
+            };
             // The oracle refuses every entry of an event when one picks a metric it doesn't score.
             if !metrics.contains(&metric) {
                 return Err(Error::BadRequest(format!(
                     "entry_id {} not valid, this competition does not score {}",
+                    entry.id,
+                    metric.id()
+                )));
+            }
+            if metric.is_categorical() != pick.is_categorical() {
+                return Err(Error::BadRequest(format!(
+                    "entry_id {} not valid, invalid prediction `{pick}` for {}",
                     entry.id,
                     metric.id()
                 )));
@@ -6239,12 +6242,8 @@ async fn validate_entry(entry: AddEventEntry, competition: Competition) -> Resul
             };
             let matches_pick = entry.expected_observations.iter().any(|choice| {
                 choice.stations == captain.target
-                    && match captain.metric.as_str() {
-                        "temp_high" => choice.temp_high.is_some(),
-                        "temp_low" => choice.temp_low.is_some(),
-                        "wind_speed" => choice.wind_speed.is_some(),
-                        _ => false,
-                    }
+                    && Metric::from_id(&captain.metric)
+                        .is_some_and(|metric| choice.pick(metric).is_some())
             });
             if !matches_pick {
                 return Err(Error::BadRequest(format!(
@@ -6874,6 +6873,7 @@ mod required_pick_tests {
             temp_high: Some(ValueOptions::Over),
             temp_low: Some(ValueOptions::Par),
             wind_speed: Some(ValueOptions::Under),
+            ..Default::default()
         };
         let mut entry = AddEventEntry {
             opening_pick: None,
@@ -6922,6 +6922,7 @@ mod required_pick_tests {
             temp_high: Some(ValueOptions::Over),
             temp_low: None,
             wind_speed: None,
+            ..Default::default()
         }];
         assert!(validate_entry(entry.clone(), Competition::new(&event))
             .await
@@ -6976,6 +6977,7 @@ mod required_pick_tests {
                 temp_high: Some(ValueOptions::Over),
                 temp_low: None,
                 wind_speed: None,
+                ..Default::default()
             }],
             captain: None,
         };

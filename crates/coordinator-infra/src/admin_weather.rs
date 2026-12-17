@@ -105,6 +105,33 @@ impl WeatherDiscovery {
             .collect())
     }
 
+    pub async fn window_compatibility(
+        &self,
+        stations: &[String],
+        start: OffsetDateTime,
+        end: OffsetDateTime,
+        metrics: &[String],
+    ) -> anyhow::Result<crate::oracle_weather::WindowCompatibilityReport> {
+        let mut query = vec![
+            ("station_ids", stations.join(",")),
+            ("start", start.format(&Rfc3339)?),
+            ("end", end.format(&Rfc3339)?),
+        ];
+        if !metrics.is_empty() {
+            query.push(("metrics", metrics.join(",")));
+        }
+        Ok(self
+            .http
+            .get(format!("{}/stations/window-compatibility", self.base))
+            .query(&query)
+            .parent_request_id()
+            .send()
+            .await?
+            .error_for_status()?
+            .json()
+            .await?)
+    }
+
     async fn fetch(&self, window: &Window) -> anyhow::Result<Discovery> {
         let response: DiscoveryForecasts = self
             .http
@@ -146,12 +173,22 @@ impl WeatherDiscovery {
             .into_iter()
             .filter_map(|eligible| {
                 let rows = forecasts.get(&eligible.station.station_id)?;
+                let sum_opt = |field: fn(&Forecast) -> Option<f64>| {
+                    let vals: Vec<f64> = rows
+                        .iter()
+                        .filter_map(|f| field(f).filter(|v| v.is_finite()))
+                        .collect();
+                    (!vals.is_empty()).then(|| vals.into_iter().sum())
+                };
                 Some(Candidate {
                     eligible,
                     high: rows.iter().map(|f| f.temp_high).max()?,
                     low: rows.iter().map(|f| f.temp_low).min()?,
                     wind_knots: rows.iter().filter_map(|f| f.wind_speed).max(),
                     rain_chance: rows.iter().filter_map(|f| f.precip_chance).max(),
+                    precip_amt: sum_opt(|f| f.precip_amt),
+                    snow_amt: sum_opt(|f| f.snow_amt),
+                    mix_amt: sum_opt(|f| f.mix_amt),
                     forecasts: rows.clone(),
                 })
             })

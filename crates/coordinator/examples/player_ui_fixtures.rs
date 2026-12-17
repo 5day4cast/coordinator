@@ -488,7 +488,7 @@ fn competition(id: &str, phase: Phase, start: OffsetDateTime, entries: u64) -> C
         name: Some("Jet Stream Tour".into()),
         locations: vec!["KORD".into(), "KJFK".into()],
         scoring_rules: ScoringRules::Lines,
-        metrics: Metric::ALL.to_vec(),
+        metrics: Metric::DEFAULT.to_vec(),
         window_shape: None,
         refunds: RefundProgress::default(),
         pot_refunded: false,
@@ -580,6 +580,9 @@ fn pick(
         ValueOptions::Under => value < forecast + lower,
         ValueOptions::Par => (forecast + lower..=forecast + upper).contains(&value),
         ValueOptions::Over => value > forecast + upper,
+        ValueOptions::Dry | ValueOptions::Rain | ValueOptions::Mix | ValueOptions::Snow => {
+            ValueOptions::from_phase_code(value).as_ref() == Some(&choice)
+        }
     });
     PickProgress {
         station_id: station.into(),

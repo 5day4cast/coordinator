@@ -158,6 +158,9 @@ mod tests {
             low: 50,
             wind_knots: Some(8),
             rain_chance: None,
+            precip_amt: None,
+            snow_amt: None,
+            mix_amt: None,
             forecasts: vec![Forecast {
                 station_id: "KPDX".into(),
                 temp_high: 68,
@@ -167,6 +170,11 @@ mod tests {
                 wind_direction: Some(270),
                 start_time: Some("2026-10-03T00:00:00Z".into()),
                 end_time: Some("2026-10-04T00:00:00Z".into()),
+                precip_amt: None,
+                rain_amt: None,
+                mix_amt: None,
+                snow_amt: None,
+                precip_phase: None,
             }],
         }
     }

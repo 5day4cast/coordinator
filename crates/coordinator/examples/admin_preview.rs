@@ -34,6 +34,9 @@ fn main() -> anyhow::Result<()> {
                 low: rows.iter().map(|f| f.temp_low).min()?,
                 wind_knots: rows.iter().filter_map(|f| f.wind_speed).max(),
                 rain_chance: rows.iter().filter_map(|f| f.precip_chance).max(),
+                precip_amt: None,
+                snow_amt: None,
+                mix_amt: None,
                 forecasts: rows.into_iter().cloned().collect(),
             })
         })

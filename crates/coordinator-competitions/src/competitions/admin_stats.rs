@@ -97,6 +97,7 @@ fn record_side_pick(counts: &mut SideCounts, pick: &ValueOptions, actual: Option
         ValueOptions::Over => counts.over += 1,
         ValueOptions::Par => counts.par += 1,
         ValueOptions::Under => counts.under += 1,
+        ValueOptions::Dry | ValueOptions::Rain | ValueOptions::Mix | ValueOptions::Snow => return,
     }
     if let Some(actual) = actual {
         let hit = pick == actual;
@@ -119,6 +120,7 @@ fn record_side_pick(counts: &mut SideCounts, pick: &ValueOptions, actual: Option
                     counts.under_hits += 1;
                 }
             }
+            ValueOptions::Dry | ValueOptions::Rain | ValueOptions::Mix | ValueOptions::Snow => {}
         }
     }
 }
@@ -128,6 +130,7 @@ fn record_actual_outcome(counts: &mut SideCounts, actual: &ValueOptions) {
         ValueOptions::Over => counts.actual_over += 1,
         ValueOptions::Par => counts.actual_par += 1,
         ValueOptions::Under => counts.actual_under += 1,
+        ValueOptions::Dry | ValueOptions::Rain | ValueOptions::Mix | ValueOptions::Snow => {}
     }
 }
 
@@ -234,18 +237,16 @@ pub fn build_stats_report(
         p.won_sats = p.won_sats.saturating_add(entry.won_sats);
 
         for choice in &entry.submission.expected_observations {
-            let pairs: [(Metric, Option<&ValueOptions>); 3] = [
-                (Metric::TempHigh, choice.temp_high.as_ref()),
-                (Metric::TempLow, choice.temp_low.as_ref()),
-                (Metric::WindSpeed, choice.wind_speed.as_ref()),
-            ];
-            for (metric, opt_pick) in pairs {
+            for (metric, opt_pick) in choice.all_picks() {
                 let Some(pick) = opt_pick else { continue };
                 let actual = snap.and_then(|s| {
                     let r = s
                         .readings
                         .iter()
                         .find(|r| r.target == choice.stations && r.metric == metric.id())?;
+                    if metric.is_categorical() {
+                        return r.observed.and_then(ValueOptions::from_phase_code);
+                    }
                     let rule = rule_for(rules, s, &choice.stations, metric);
                     actual_side(rule, metric, r.baseline, r.observed)
                 });
@@ -268,6 +269,10 @@ pub fn build_stats_report(
                     ValueOptions::Over => p.over_picks += 1,
                     ValueOptions::Par => p.par_picks += 1,
                     ValueOptions::Under => p.under_picks += 1,
+                    ValueOptions::Dry
+                    | ValueOptions::Rain
+                    | ValueOptions::Mix
+                    | ValueOptions::Snow => {}
                 }
                 if let Some(actual) = actual {
                     p.evaluated_picks += 1;
@@ -706,6 +711,7 @@ mod tests {
                     temp_high: Some(high),
                     temp_low: Some(low),
                     wind_speed: Some(wind),
+                    ..Default::default()
                 }],
                 captain: None,
             },

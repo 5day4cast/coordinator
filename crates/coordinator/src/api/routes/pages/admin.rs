@@ -253,6 +253,9 @@ pub struct CreateCompetitionForm {
     /// `lines` or `fixed`; lines when absent.
     #[serde(default)]
     pub scoring_rules: Option<String>,
+    /// Optional explicit list of scored metrics (e.g. `precip_amt`, `snow_amt`, `precip_phase`).
+    #[serde(default)]
+    pub scoring_fields: Vec<String>,
     /// Set to create a queued competition: no seat count, pools formed when registration closes.
     #[serde(default)]
     pub queued: Option<String>,
@@ -373,10 +376,35 @@ pub async fn admin_create_competition_handler(
     else {
         return Html(competition_error(crate::domain::WindowShape::RULE).into_string());
     };
+    let explicit_fields: Vec<String> = form
+        .scoring_fields
+        .into_iter()
+        .map(|s| s.trim().to_owned())
+        .filter(|s| !s.is_empty())
+        .collect();
+    let requested_metrics: Vec<coordinator_core::leaderboard::Metric> =
+        if explicit_fields.is_empty() {
+            shape.metrics().to_vec()
+        } else {
+            let mut parsed = Vec::new();
+            for field in &explicit_fields {
+                let Some(metric) = coordinator_core::leaderboard::Metric::from_id(field) else {
+                    return Html(
+                        competition_error(&format!("Unsupported weather metric: {field}"))
+                            .into_string(),
+                    );
+                };
+                if !parsed.contains(&metric) {
+                    parsed.push(metric);
+                }
+            }
+            parsed
+        };
+    let has_precip_or_snow = requested_metrics.iter().any(|m| m.is_precip_or_snow());
     let number_of_values_per_entry = match picks_per_entry(
         form.number_of_values_per_entry.as_deref(),
         form.locations.len(),
-        shape.metrics().len(),
+        requested_metrics.len(),
     ) {
         Ok(picks) => picks,
         Err(error) => return Html(competition_error(&error).into_string()),
@@ -402,6 +430,48 @@ pub async fn admin_create_competition_handler(
             Ok(stations) if form.locations.iter().all(|id| stations.iter().any(|s| &s.station.station_id == id)) => {},
             Ok(_) => return Html(competition_error("A selected station is no longer eligible or lacks forecast coverage through this window. Refresh discovery and review the selection.").into_string()),
             Err(_) => return Html(competition_error("The oracle could not verify current station eligibility. Retry after discovery refreshes.").into_string()),
+        }
+        if has_precip_or_snow {
+            let metric_ids: Vec<String> = requested_metrics
+                .iter()
+                .map(|m| m.id().to_owned())
+                .collect();
+            match state
+                .admin_weather
+                .window_compatibility(
+                    &form.locations,
+                    start_observation_date,
+                    end_observation_date,
+                    &metric_ids,
+                )
+                .await
+            {
+                Ok(report) => {
+                    let bad: Vec<String> = report
+                        .stations
+                        .into_iter()
+                        .filter(|s| !s.compatible)
+                        .map(|s| format!("{} ({})", s.station_id, s.reasons.join("; ")))
+                        .collect();
+                    if !bad.is_empty() {
+                        return Html(
+                            competition_error(&format!(
+                                "Selected stations are not compatible with the requested precipitation/snowfall metrics: {}",
+                                bad.join(", ")
+                            ))
+                            .into_string(),
+                        );
+                    }
+                }
+                Err(_) => {
+                    return Html(
+                        competition_error(
+                            "The oracle could not verify precipitation/snowfall window compatibility. Retry shortly.",
+                        )
+                        .into_string(),
+                    );
+                }
+            }
         }
     }
 
@@ -455,19 +525,37 @@ pub async fn admin_create_competition_handler(
                 }),
             )
         } else {
+            let required_signing =
+                if requested_metrics.contains(&coordinator_core::leaderboard::Metric::SnowAmt) {
+                    end_observation_date + time::Duration::hours(6)
+                } else if has_precip_or_snow {
+                    end_observation_date + time::Duration::hours(2)
+                } else {
+                    signing_date
+                };
             (
                 end_observation_date,
-                signing_date,
+                signing_date.max(required_signing),
                 number_of_values_per_entry,
                 None,
             )
         };
+
+    let scoring_fields = (!explicit_fields.is_empty()).then_some(explicit_fields);
 
     if form
         .queued
         .as_deref()
         .is_some_and(|queued| !queued.is_empty() && queued != "false")
     {
+        if has_precip_or_snow {
+            return Html(
+                competition_error(
+                    "Precipitation, snowfall, and phase metrics currently require Fixed scoring rules in a fixed-size competition (uncheck pool formation and choose Fixed scoring).",
+                )
+                .into_string(),
+            );
+        }
         // Pools score showdown (or streak/lines); pools of ten or more pay the places asked for, smaller ones one.
         let request = crate::domain::CreateQueuedCompetition {
             id: form.id,
@@ -525,7 +613,7 @@ pub async fn admin_create_competition_handler(
         relative_locktime_block_delta: form.relative_locktime_block_delta,
         unlisted: false,
         scoring_rules: Some(scoring_rules),
-        scoring_fields: None,
+        scoring_fields,
         max_entries_per_player,
         contract_options: None,
         streak,

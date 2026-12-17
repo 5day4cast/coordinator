@@ -181,19 +181,13 @@ impl OracleWrite {
                         .iter()
                         .flat_map(|choices| {
                             let captain = entry.captain.as_ref();
-                            [
-                                ("temp_high", &choices.temp_high),
-                                ("temp_low", &choices.temp_low),
-                                ("wind_speed", &choices.wind_speed),
-                            ]
-                            .into_iter()
-                            .filter_map(move |(metric, prediction)| {
-                                prediction.as_ref().map(|prediction| StoredPick {
+                            choices.all_picks().filter_map(move |(metric, prediction)| {
+                                prediction.map(|prediction| StoredPick {
                                     target: choices.stations.clone(),
-                                    metric: metric.to_owned(),
+                                    metric: metric.id().to_owned(),
                                     prediction: prediction.clone(),
                                     captain: captain.is_some_and(|cap| {
-                                        cap.target == choices.stations && cap.metric == metric
+                                        cap.target == choices.stations && cap.metric == metric.id()
                                     }),
                                 })
                             })
@@ -436,16 +430,50 @@ pub struct AddEventEntry {
     pub opening_pick: Option<OpeningPick>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 pub struct WeatherChoices {
     // NOAA weather stations
     pub stations: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub wind_speed: Option<ValueOptions>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub temp_high: Option<ValueOptions>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub temp_low: Option<ValueOptions>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub precip_amt: Option<ValueOptions>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rain_amt: Option<ValueOptions>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mix_amt: Option<ValueOptions>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub snow_amt: Option<ValueOptions>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub precip_phase: Option<ValueOptions>,
+}
+
+impl WeatherChoices {
+    pub fn pick(&self, metric: coordinator_core::leaderboard::Metric) -> Option<&ValueOptions> {
+        use coordinator_core::leaderboard::Metric;
+        match metric {
+            Metric::TempHigh => self.temp_high.as_ref(),
+            Metric::TempLow => self.temp_low.as_ref(),
+            Metric::WindSpeed => self.wind_speed.as_ref(),
+            Metric::PrecipAmt => self.precip_amt.as_ref(),
+            Metric::RainAmt => self.rain_amt.as_ref(),
+            Metric::MixAmt => self.mix_amt.as_ref(),
+            Metric::SnowAmt => self.snow_amt.as_ref(),
+            Metric::PrecipPhase => self.precip_phase.as_ref(),
+        }
+    }
+
+    pub fn all_picks(
+        &self,
+    ) -> impl Iterator<Item = (coordinator_core::leaderboard::Metric, Option<&ValueOptions>)> {
+        coordinator_core::leaderboard::Metric::ALL
+            .into_iter()
+            .map(move |metric| (metric, self.pick(metric)))
+    }
 }
 
 pub use coordinator_core::oracle::{
@@ -1139,17 +1167,15 @@ mod tests {
                 "id": entry.id, "event_id": body.event_id,
                 // Stored as NOAA v2 picks, one per predicted metric.
                 "picks": entry.expected_observations.iter().flat_map(|choices| {
-                    [
-                        ("temp_high", &choices.temp_high),
-                        ("temp_low", &choices.temp_low),
-                        ("wind_speed", &choices.wind_speed),
-                    ]
-                    .into_iter()
-                    .filter_map(|(metric, prediction)| prediction.as_ref().map(|prediction| {
-                        serde_json::json!({
-                            "target": choices.stations, "metric": metric, "prediction": prediction
-                        })
-                    }))
+                    choices
+                        .all_picks()
+                        .filter_map(|(metric, prediction)| prediction.map(|prediction| {
+                            serde_json::json!({
+                                "target": choices.stations,
+                                "metric": metric.id(),
+                                "prediction": prediction
+                            })
+                        }))
                 }).collect::<Vec<_>>()
             }))
             .collect::<Vec<_>>());
@@ -1240,6 +1266,7 @@ mod tests {
                         temp_high: Some(ValueOptions::Over),
                         temp_low: None,
                         wind_speed: None,
+                        ..Default::default()
                     }],
                     captain: None,
                 })
@@ -1311,6 +1338,7 @@ mod tests {
                         temp_high: None,
                         temp_low: Some(ValueOptions::Under),
                         wind_speed: None,
+                        ..Default::default()
                     }],
                     captain: None,
                 })
@@ -1396,6 +1424,7 @@ mod tests {
                     wind_speed: None,
                     temp_high: Some(ValueOptions::Over),
                     temp_low: None,
+                    ..Default::default()
                 }],
                 captain: None,
             })

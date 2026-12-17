@@ -847,17 +847,73 @@ fn pick_row_with_captain(
     rule: Option<Rule>,
     showdown: bool,
 ) -> Markup {
-    use coordinator_core::oracle::ValueOptions;
+    use coordinator_core::{leaderboard::progress::ParRule, oracle::ValueOptions};
     let name = format!("{station_id}_{}", metric.id());
+
+    if metric.is_categorical() {
+        let forecast_phase = forecast.and_then(ValueOptions::from_phase_code);
+        let options = [
+            ("dry", ValueOptions::Dry),
+            ("rain", ValueOptions::Rain),
+            ("mix", ValueOptions::Mix),
+            ("snow", ValueOptions::Snow),
+        ];
+        return html! {
+            div class="pick-row is-categorical" data-pick-key=(name) {
+                div class="pick-metric" {
+                    span class="pick-label" { (metric.label()) }
+                    @match forecast {
+                        Some(value) => {
+                            strong class=(format!("pick-forecast pixel {}", metric.color())) {
+                                (metric.short_value(value))
+                            }
+                        }
+                        None => { span class="pick-forecast is-missing" { "no forecast yet" } }
+                    }
+                }
+                div class="pick-line" data-metric=(metric.id()) {
+                    div class="pick-options is-phase" role="radiogroup" aria-label=(format!("{} at {station_id}", metric.label())) {
+                        @for (value, pick) in &options {
+                            @let is_forecast = forecast_phase.as_ref() == Some(pick);
+                            @let pts_note = if is_forecast { "10 pts · forecast" } else { "20 pts · upset" };
+                            label class=(format!("pick-option is-{value}{}", if is_forecast { " is-forecast" } else { "" }))
+                                  title=(format!("{} ({pts_note})", format::pick_word(pick, rule))) {
+                                input type="radio" name=(name) value=(value) disabled[forecast_phase.is_none() || rule.is_none()]
+                                      aria-label=(format!("{} at {station_id} ({pts_note})", format::pick_word(pick, rule)));
+                                span class="pick-choice" {
+                                    (format::pick_word(pick, rule))
+                                    small { (pts_note) }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        };
+    }
+
     let options = [
         ("under", ValueOptions::Under),
         ("par", ValueOptions::Par),
         ("over", ValueOptions::Over),
     ];
+    let within_tol = match (rule, metric.par_rule()) {
+        (Some(Rule::Fixed), ParRule::Within(tol)) => Some(tol),
+        _ => None,
+    };
     let bounds = forecast.zip(rule).map(|(forecast, rule)| match rule {
         Rule::Line { lower, upper } => (forecast, forecast + lower, forecast + upper),
-        Rule::Fixed => (forecast, forecast, forecast),
+        Rule::Fixed => match within_tol {
+            Some(tol) => (forecast, (forecast - tol).max(0.0), forecast + tol),
+            None => (forecast, forecast, forecast),
+        },
     });
+    // Zero-baseline safeguard: precipitation/snowfall cannot go negative, so disable `under`
+    // whenever `forecast - tolerance <= 0`.
+    let under_impossible = matches!(
+        (forecast, within_tol),
+        (Some(f), Some(tol)) if f - tol <= 0.0
+    );
     html! {
         div class="pick-row" data-pick-key=(name) {
             div class="pick-metric" {
@@ -885,11 +941,22 @@ fn pick_row_with_captain(
             div class="pick-line" data-metric=(metric.id()) {
                 div class="pick-options" role="radiogroup" aria-label=(format!("{} at {station_id}", metric.label())) {
                     @for (value, pick) in &options {
+                        @let disabled = bounds.is_none() || (matches!(pick, ValueOptions::Under) && under_impossible);
                         label class=(format!("pick-option is-{value}"))
-                              title=[format::pick_hint(metric, forecast, rule, pick)] {
-                            input type="radio" name=(name) value=(value) disabled[bounds.is_none()]
+                              title=[if matches!(pick, ValueOptions::Under) && under_impossible {
+                                  Some("Cannot finish below 0.00\"".to_owned())
+                              } else {
+                                  format::pick_hint(metric, forecast, rule, pick)
+                              }] {
+                            input type="radio" name=(name) value=(value) disabled[disabled]
                                   aria-label=(format::pick_target(metric, forecast, rule, pick));
-                            span class="pick-choice" { (format::pick_word(pick, rule)) }
+                            span class="pick-choice" {
+                                @if matches!(pick, ValueOptions::Par) && within_tol.is_some() {
+                                    "In range"
+                                } @else {
+                                    (format::pick_word(pick, rule))
+                                }
+                            }
                         }
                     }
                 }

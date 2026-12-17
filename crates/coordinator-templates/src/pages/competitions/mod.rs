@@ -1372,7 +1372,7 @@ pub(crate) mod tests {
             name: None,
             locations: vec!["KPWM".into()],
             scoring_rules: ScoringRules::Fixed,
-            metrics: Metric::ALL.to_vec(),
+            metrics: Metric::DEFAULT.to_vec(),
             window_shape: None,
             refunds: RefundProgress::default(),
             pot_refunded: false,

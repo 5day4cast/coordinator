@@ -732,7 +732,7 @@ mod oracle_event_validation_tests {
         day.signing_date = day.end_observation_date + Duration::hours(1);
         assert_eq!(
             day.metrics(),
-            Metric::ALL,
+            Metric::DEFAULT,
             "stored competitions score all three"
         );
         assert_eq!(day.fix_window_metrics(), Ok(WindowShape::Day));
@@ -752,6 +752,41 @@ mod oracle_event_validation_tests {
         let mut short = event();
         short.end_observation_date = short.start_observation_date + Duration::hours(2);
         assert_eq!(short.fix_window_metrics(), Err(WindowShape::RULE));
+
+        // Explicit precipitation/phase opt-in requires Fixed rules, 6h-aligned UTC window, and +2h signing.
+        let mut precip = event();
+        precip.start_observation_date = datetime!(2030-03-01 00:00 UTC);
+        precip.end_observation_date = datetime!(2030-03-02 00:00 UTC);
+        precip.signing_date = precip.end_observation_date + Duration::hours(2);
+        precip.scoring_rules = Some(coordinator_core::oracle::ScoringRules::Fixed);
+        precip.scoring_fields = Some(vec!["precip_amt".into(), "precip_phase".into()]);
+        assert_eq!(precip.fix_window_metrics(), Ok(WindowShape::FullDay));
+        assert_eq!(precip.metrics(), [Metric::PrecipAmt, Metric::PrecipPhase]);
+
+        // Showdown/Lines rejects precipitation metrics in Phase 1.
+        let mut showdown_precip = precip.clone();
+        showdown_precip.scoring_rules = Some(coordinator_core::oracle::ScoringRules::Showdown);
+        assert!(showdown_precip.fix_window_metrics().is_err());
+
+        // Snowfall requires ClimateDay (06:00Z start, 24h multiples) and +6h signing.
+        let mut snow = event();
+        snow.start_observation_date = datetime!(2030-03-01 06:00 UTC);
+        snow.end_observation_date = datetime!(2030-03-02 06:00 UTC);
+        snow.signing_date = snow.end_observation_date + Duration::hours(6);
+        snow.scoring_rules = Some(coordinator_core::oracle::ScoringRules::Fixed);
+        snow.scoring_fields = Some(vec!["snow_amt".into(), "precip_phase".into()]);
+        assert_eq!(snow.fix_window_metrics(), Ok(WindowShape::FullDay));
+        assert_eq!(snow.metrics(), [Metric::SnowAmt, Metric::PrecipPhase]);
+
+        let mut bad_snow_window = snow.clone();
+        bad_snow_window.start_observation_date = datetime!(2030-03-01 00:00 UTC);
+        bad_snow_window.end_observation_date = datetime!(2030-03-02 00:00 UTC);
+        assert!(bad_snow_window.fix_window_metrics().is_err());
+
+        let mut early_snow_signing = snow.clone();
+        early_snow_signing.signing_date =
+            early_snow_signing.end_observation_date + Duration::hours(2);
+        assert!(early_snow_signing.fix_window_metrics().is_err());
     }
 
     #[test]

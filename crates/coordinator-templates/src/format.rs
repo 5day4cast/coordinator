@@ -139,12 +139,27 @@ pub trait MetricText {
     fn hint(self, value: f64) -> Option<String>;
 }
 
+fn phase_label(value: f64) -> &'static str {
+    match ValueOptions::from_phase_code(value) {
+        Some(ValueOptions::Dry) => "Dry",
+        Some(ValueOptions::Rain) => "Rain",
+        Some(ValueOptions::Mix) => "Wintry mix",
+        Some(ValueOptions::Snow) => "Snow",
+        _ => "—",
+    }
+}
+
 impl MetricText for Metric {
     fn label(self) -> &'static str {
         match self {
             Metric::TempHigh => "High",
             Metric::TempLow => "Low",
             Metric::WindSpeed => "Peak wind",
+            Metric::PrecipAmt => "Total precip",
+            Metric::RainAmt => "Rain",
+            Metric::MixAmt => "Wintry mix",
+            Metric::SnowAmt => "Snowfall",
+            Metric::PrecipPhase => "Precip type",
         }
     }
 
@@ -153,6 +168,9 @@ impl MetricText for Metric {
             Metric::TempHigh | Metric::TempLow => format!("{:.0}°F", value.round()),
             Metric::WindSpeed if value.fract() == 0.0 => format!("{value:.0} knots"),
             Metric::WindSpeed => format!("{value:.1} knots"),
+            Metric::PrecipAmt | Metric::RainAmt | Metric::MixAmt => format!("{value:.2}\""),
+            Metric::SnowAmt => format!("{value:.1}\""),
+            Metric::PrecipPhase => phase_label(value).to_owned(),
         }
     }
 
@@ -160,6 +178,11 @@ impl MetricText for Metric {
         match self {
             Metric::TempHigh | Metric::TempLow => format!("{low:.1}–{high:.1}°F"),
             Metric::WindSpeed => format!("{low:.1}–{high:.1} kt"),
+            Metric::PrecipAmt | Metric::RainAmt | Metric::MixAmt => {
+                format!("{:.2}–{:.2}\"", low.max(0.0), high.max(0.0))
+            }
+            Metric::SnowAmt => format!("{:.1}–{:.1}\"", low.max(0.0), high.max(0.0)),
+            Metric::PrecipPhase => phase_label(low).to_owned(),
         }
     }
 
@@ -167,6 +190,11 @@ impl MetricText for Metric {
         match self {
             Metric::TempHigh | Metric::TempLow => format!("{value:.1}°F"),
             Metric::WindSpeed => format!("{value:.1} kt"),
+            Metric::PrecipAmt | Metric::RainAmt | Metric::MixAmt => {
+                format!("{:.2}\"", value.max(0.0))
+            }
+            Metric::SnowAmt => format!("{:.1}\"", value.max(0.0)),
+            Metric::PrecipPhase => phase_label(value).to_owned(),
         }
     }
 
@@ -174,6 +202,9 @@ impl MetricText for Metric {
         match self {
             Metric::TempHigh | Metric::TempLow => format!("{:.0}°", value.round()),
             Metric::WindSpeed => format!("{:.0} kt", value.round()),
+            Metric::PrecipAmt | Metric::RainAmt | Metric::MixAmt => format!("{value:.2}\""),
+            Metric::SnowAmt => format!("{value:.1}\""),
+            Metric::PrecipPhase => phase_label(value).to_owned(),
         }
     }
 
@@ -181,6 +212,8 @@ impl MetricText for Metric {
         match self {
             Metric::TempHigh | Metric::TempLow => "°",
             Metric::WindSpeed => " kt",
+            Metric::PrecipAmt | Metric::RainAmt | Metric::MixAmt | Metric::SnowAmt => "\"",
+            Metric::PrecipPhase => "",
         }
     }
 
@@ -189,13 +222,20 @@ impl MetricText for Metric {
             Metric::TempHigh => "metric-high",
             Metric::TempLow => "metric-low",
             Metric::WindSpeed => "metric-wind",
+            Metric::PrecipAmt | Metric::RainAmt => "metric-rain",
+            Metric::MixAmt | Metric::PrecipPhase => "metric-mix",
+            Metric::SnowAmt => "metric-snow",
         }
     }
 
     fn hint(self, value: f64) -> Option<String> {
         match self {
-            Metric::TempHigh | Metric::TempLow => None,
             Metric::WindSpeed => Some(mph(value)),
+            Metric::PrecipAmt | Metric::RainAmt | Metric::MixAmt => {
+                Some(format!("≈ {:.1} mm", value * 25.4))
+            }
+            Metric::SnowAmt => Some(format!("≈ {:.1} cm", value * 2.54)),
+            Metric::TempHigh | Metric::TempLow | Metric::PrecipPhase => None,
         }
     }
 }
@@ -208,11 +248,18 @@ pub fn pick_target(
     rule: Option<Rule>,
     pick: &ValueOptions,
 ) -> String {
+    if pick.is_categorical() {
+        return pick_word(pick, rule).to_owned();
+    }
     let (Some(forecast), Some(rule)) = (forecast, rule) else {
         return match pick {
             ValueOptions::Under => "Under —",
             ValueOptions::Par => "—",
             ValueOptions::Over => "Over —",
+            ValueOptions::Dry => "Dry",
+            ValueOptions::Rain => "Rain",
+            ValueOptions::Mix => "Wintry mix",
+            ValueOptions::Snow => "Snow",
         }
         .to_owned();
     };
@@ -226,9 +273,28 @@ pub fn pick_target(
         (Rule::Line { upper, .. }, ValueOptions::Over) => {
             format!("Over {}", metric.bound(forecast + upper))
         }
-        (Rule::Fixed, ValueOptions::Under) => format!("Under {}", metric.value(forecast)),
-        (Rule::Fixed, ValueOptions::Par) => metric.value(forecast),
-        (Rule::Fixed, ValueOptions::Over) => format!("Over {}", metric.value(forecast)),
+        (Rule::Fixed, ValueOptions::Under) => match metric.par_rule() {
+            coordinator_core::leaderboard::progress::ParRule::Within(tol) => {
+                format!("Under {}", metric.bound((forecast - tol).max(0.0)))
+            }
+            _ => format!("Under {}", metric.value(forecast)),
+        },
+        (Rule::Fixed, ValueOptions::Par) => match metric.par_rule() {
+            coordinator_core::leaderboard::progress::ParRule::Within(tol) => {
+                metric.range((forecast - tol).max(0.0), forecast + tol)
+            }
+            _ => metric.value(forecast),
+        },
+        (Rule::Fixed, ValueOptions::Over) => match metric.par_rule() {
+            coordinator_core::leaderboard::progress::ParRule::Within(tol) => {
+                format!("Over {}", metric.bound(forecast + tol))
+            }
+            _ => format!("Over {}", metric.value(forecast)),
+        },
+        (_, ValueOptions::Dry) => "Dry".to_owned(),
+        (_, ValueOptions::Rain) => "Rain".to_owned(),
+        (_, ValueOptions::Mix) => "Wintry mix".to_owned(),
+        (_, ValueOptions::Snow) => "Snow".to_owned(),
     }
 }
 
@@ -240,6 +306,10 @@ pub fn pick_word(pick: &ValueOptions, rule: Option<Rule>) -> &'static str {
         (ValueOptions::Par, Some(Rule::Fixed)) => "Exactly",
         (ValueOptions::Par, _) => "In range",
         (ValueOptions::Over, _) => "Over",
+        (ValueOptions::Dry, _) => "Dry",
+        (ValueOptions::Rain, _) => "Rain",
+        (ValueOptions::Mix, _) => "Wintry mix",
+        (ValueOptions::Snow, _) => "Snow",
     }
 }
 
@@ -251,6 +321,8 @@ pub fn streak_word(metric: Metric, warm: bool) -> &'static str {
         (Metric::WindSpeed, false) => "Calmer",
         (Metric::TempHigh | Metric::TempLow, true) => "Warmer",
         (Metric::TempHigh | Metric::TempLow, false) => "Cooler",
+        (_, true) => "More",
+        (_, false) => "Less",
     }
 }
 
@@ -318,6 +390,9 @@ pub fn pick_hint(
             format!("Over ≈ {:.0} mph", mph(forecast + upper))
         }
         (Rule::Fixed, _) => format!("≈ {:.0} mph", mph(forecast)),
+        (_, ValueOptions::Dry | ValueOptions::Rain | ValueOptions::Mix | ValueOptions::Snow) => {
+            return None;
+        }
     })
 }
 

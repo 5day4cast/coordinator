@@ -210,15 +210,25 @@ impl TicketResponse {
 }
 
 /// Weather prediction choices for an entry
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct WeatherChoices {
     pub stations: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub wind_speed: Option<ValueOption>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub temp_high: Option<ValueOption>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub temp_low: Option<ValueOption>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub precip_amt: Option<ValueOption>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rain_amt: Option<ValueOption>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mix_amt: Option<ValueOption>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub snow_amt: Option<ValueOption>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub precip_phase: Option<ValueOption>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -226,6 +236,10 @@ pub enum ValueOption {
     Over,
     Par,
     Under,
+    Dry,
+    Rain,
+    Mix,
+    Snow,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]

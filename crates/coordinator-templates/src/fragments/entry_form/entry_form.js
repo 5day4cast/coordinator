@@ -460,7 +460,15 @@ class Entry {
   }
 
   convertSelectVal(raw_select) {
-    const valueMap = { par: "Par", over: "Over", under: "Under" };
+    const valueMap = {
+      par: "Par",
+      over: "Over",
+      under: "Under",
+      dry: "Dry",
+      rain: "Rain",
+      mix: "Mix",
+      snow: "Snow",
+    };
     if (!(raw_select in valueMap))
       throw new Error(`Invalid selection: ${raw_select}`);
     return valueMap[raw_select];

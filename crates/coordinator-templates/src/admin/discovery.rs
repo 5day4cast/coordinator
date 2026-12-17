@@ -39,13 +39,27 @@ pub fn discovery(
             form.discovery-filters method="get" action="/admin/competition" {
                 label { "Day (UTC)" input type="date" name="day" value=(day) required; }
                 label { "Observation window" select name="window" {
-                    @for (value, title) in [("full", "Full day · 24 hours"), ("day", "Daytime · 12–24 UTC"), ("night", "Nighttime · 00–12 UTC"), ("two_days", "Two days · 48 hours")] {
+                    @for (value, title) in [
+                        ("full", "Full day · 24 hours"),
+                        ("climate_day", "Climate day · 06–06 UTC (24h, snowfall)"),
+                        ("day", "Daytime · 12–24 UTC"),
+                        ("night", "Nighttime · 00–12 UTC"),
+                        ("two_days", "Two days · 48 hours"),
+                    ] {
                         option value=(value) selected[filters.window == value || (filters.window.is_empty() && value == "full")] { (title) }
                     }
                 } }
                 label { "City, state or airport" input name="location" value=(filters.location) placeholder="Oregon, OR, KPDX…" maxlength="100"; }
                 label { "Find weather" select name="weather" {
-                    @for (value, title) in [("swing", "Largest temperature range"), ("wind", "Strongest wind"), ("rain", "Highest precipitation chance"), ("hot", "Highest temperatures"), ("cold", "Lowest temperatures")] {
+                    @for (value, title) in [
+                        ("swing", "Largest temperature range"),
+                        ("wind", "Strongest wind"),
+                        ("rain", "Heaviest rain / liquid precip"),
+                        ("snow", "Heaviest snowfall"),
+                        ("mix", "Wintry mix"),
+                        ("hot", "Highest temperatures"),
+                        ("cold", "Lowest temperatures"),
+                    ] {
                         option value=(value) selected[filters.weather == value || (filters.weather.is_empty() && value == "swing")] { (title) }
                     }
                 } }
@@ -123,7 +137,22 @@ pub fn discovery(
                                 label.check { input type="checkbox" name="queued" value="true" checked; " Form pools when registration closes" }
                                 details {
                                     summary { "Advanced terms and fixed-size games" }
-                                    p.note { "Fixed-size terms apply when pool formation is unchecked." }
+                                    p.note { "Fixed-size terms apply when pool formation is unchecked. Precipitation, snowfall, and phase metrics require Fixed scoring rules (snowfall also requires a Climate day 06–06 UTC window and 6h signing delay)." }
+                                    fieldset class="metric-checkboxes" {
+                                        legend { "Scored metrics (optional override)" }
+                                        @for (id, title) in [
+                                            ("temp_high", "High temp"),
+                                            ("temp_low", "Low temp"),
+                                            ("wind_speed", "Peak wind"),
+                                            ("precip_amt", "Total precip (in)"),
+                                            ("rain_amt", "Rain (in)"),
+                                            ("mix_amt", "Wintry mix (in)"),
+                                            ("snow_amt", "Snowfall (in, Climate day)"),
+                                            ("precip_phase", "Precip type (Dry/Rain/Mix/Snow)"),
+                                        ] {
+                                            label.check { input type="checkbox" name="scoring_fields" value=(id); " " (title) }
+                                        }
+                                    }
                                     div.form-grid {
                                         label { "Fixed-size seats" input type="number" name="total_allowed_entries" value="3" min="2" required; }
                                         label { "Scoring" select name="scoring_rules" { option value="showdown" selected { "Showdown (10–15 pts + 2× Captain)" } option value="streak" { "Weekly Survivor Pool" } option value="lines" { "Lines" } option value="fixed" { "Fixed" } } }
@@ -287,6 +316,9 @@ mod tests {
             low: 50,
             wind_knots: None,
             rain_chance: None,
+            precip_amt: None,
+            snow_amt: None,
+            mix_amt: None,
             forecasts: Vec::new(),
         };
         let value = Discovery {

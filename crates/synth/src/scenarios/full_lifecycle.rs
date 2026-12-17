@@ -665,6 +665,7 @@ pub(super) fn generate_predictions(
                 wind_speed: wind_speed.filter(|_| wind),
                 temp_high: temp_high.filter(|_| high),
                 temp_low: temp_low.filter(|_| low),
+                ..Default::default()
             }
         })
         .collect();
