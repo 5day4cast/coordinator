@@ -54,10 +54,12 @@ pub fn supported_shape(players: usize, winning_places: usize) -> bool {
 /// The largest observation terms a queued competition may carry. Every entry's consent and each
 /// pool's oracle statement repeat them, so [`validate_competition_capacity`] charges them at these
 /// bounds, and [`crate::queued::QueuedTerms::validate`] refuses larger terms before anyone pays.
-/// An event covers at most 50 stations, each scored on three metrics against one line each.
+/// An event covers at most 50 stations, scored on up to eight metrics (three calibrated
+/// temperature/wind metrics that may carry per-station Par lines, plus up to five fixed-rule
+/// precipitation, snowfall, and phase metrics).
 pub const MAX_QUEUED_TARGETS: usize = 50;
-pub const MAX_QUEUED_SCORING_FIELDS: usize = 3;
-pub const MAX_QUEUED_LINES: usize = MAX_QUEUED_TARGETS * MAX_QUEUED_SCORING_FIELDS;
+pub const MAX_QUEUED_SCORING_FIELDS: usize = 8;
+pub const MAX_QUEUED_LINES: usize = MAX_QUEUED_TARGETS * 3;
 /// The longest source, station or metric name, in bytes. Names hold no character JSON escapes,
 /// so each costs at most this many bytes wherever it is encoded.
 pub const MAX_QUEUED_NAME_BYTES: usize = 32;

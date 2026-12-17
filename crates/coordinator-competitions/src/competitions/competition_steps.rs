@@ -478,6 +478,7 @@ mod tests {
                     temp_high: Some(coordinator_infra::oracle::ValueOptions::Under),
                     temp_low: None,
                     wind_speed: None,
+                    ..Default::default()
                 }],
                 captain: None,
             })

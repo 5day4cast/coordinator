@@ -31,6 +31,16 @@ pub struct Forecast {
     pub wind_direction: Option<i64>,
     pub start_time: Option<String>,
     pub end_time: Option<String>,
+    #[serde(default)]
+    pub precip_amt: Option<f64>,
+    #[serde(default)]
+    pub rain_amt: Option<f64>,
+    #[serde(default)]
+    pub mix_amt: Option<f64>,
+    #[serde(default)]
+    pub snow_amt: Option<f64>,
+    #[serde(default)]
+    pub precip_phase: Option<f64>,
 }
 
 #[derive(Debug, Clone)]
@@ -40,6 +50,9 @@ pub struct Candidate {
     pub low: i64,
     pub wind_knots: Option<i64>,
     pub rain_chance: Option<i64>,
+    pub precip_amt: Option<f64>,
+    pub snow_amt: Option<f64>,
+    pub mix_amt: Option<f64>,
     pub forecasts: Vec<Forecast>,
 }
 
@@ -86,12 +99,13 @@ impl Filters {
         let midnight = day.midnight().assume_utc();
         let (start, hours) = match self.window.as_str() {
             "" | "full" => (midnight, 24),
+            "climate_day" => (midnight + time::Duration::hours(6), 24),
             "day" => (midnight + time::Duration::hours(12), 12),
             "night" => (midnight, 12),
             "two_days" => (midnight, 48),
             _ => {
                 return Err(FilterError(
-                    "Choose a full day, daytime, nighttime, or two-day window".into(),
+                    "Choose a full day, climate day, daytime, nighttime, or two-day window".into(),
                 ))
             }
         };
@@ -103,7 +117,7 @@ impl Filters {
         }
         if !matches!(
             self.weather.as_str(),
-            "" | "swing" | "wind" | "rain" | "hot" | "cold"
+            "" | "swing" | "wind" | "rain" | "snow" | "mix" | "hot" | "cold"
         ) {
             return Err(FilterError("Unknown weather order".into()));
         }
@@ -157,8 +171,13 @@ impl Filters {
             .collect();
         candidates.sort_by(|a, b| {
             let value = |c: &Candidate| match self.weather.as_str() {
-                "wind" => c.wind_knots,
-                "rain" => c.rain_chance,
+                "wind" => c.wind_knots.map(|v| v * 100),
+                "rain" => c
+                    .precip_amt
+                    .map(|v| (v * 100.0).round() as i64)
+                    .or(c.rain_chance),
+                "snow" => c.snow_amt.map(|v| (v * 100.0).round() as i64),
+                "mix" => c.mix_amt.map(|v| (v * 100.0).round() as i64),
                 "hot" => Some(c.high),
                 "cold" => Some(-c.low),
                 _ => Some(c.high - c.low),

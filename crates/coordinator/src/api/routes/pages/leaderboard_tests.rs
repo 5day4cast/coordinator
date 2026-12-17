@@ -197,6 +197,7 @@ impl Coordinator {
                 temp_high: Some(picks[index % 3].clone()),
                 temp_low: Some(picks[(index + 1) % 3].clone()),
                 wind_speed: Some(picks[(index + 2) % 3].clone()),
+                ..Default::default()
             })
             .collect();
         let pubkey = nostr::Keys::generate().public_key().to_hex();

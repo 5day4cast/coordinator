@@ -476,6 +476,7 @@ impl Queue {
                 temp_high: Some(coordinator_infra::oracle::ValueOptions::Over),
                 temp_low: None,
                 wind_speed: None,
+                ..Default::default()
             }],
             captain: Some(coordinator_infra::oracle::CaptainPick {
                 target: "KORD".into(),
@@ -1768,6 +1769,7 @@ async fn a_paid_entry_is_refused_once_its_entry_id_is_over_an_hour_old() {
                 temp_high: Some(coordinator_infra::oracle::ValueOptions::Over),
                 temp_low: None,
                 wind_speed: None,
+                ..Default::default()
             })
             .into(),
         captain: Some(coordinator_infra::oracle::CaptainPick {

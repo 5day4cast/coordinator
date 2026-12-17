@@ -95,10 +95,41 @@ impl WindowShape {
 
     pub fn metrics(self) -> &'static [Metric] {
         match self {
-            Self::FullDay => &Metric::ALL,
+            Self::FullDay => &Metric::DEFAULT,
             Self::Day => &[Metric::TempHigh, Metric::WindSpeed],
             Self::Night => &[Metric::TempLow, Metric::WindSpeed],
         }
+    }
+
+    /// Whether `start` and `end` align on 6-hour UTC synoptic boundaries (`00/06/12/18 UTC`).
+    fn is_six_hour_aligned(start: OffsetDateTime, end: OffsetDateTime) -> bool {
+        let s = start.to_offset(time::UtcOffset::UTC);
+        let e = end.to_offset(time::UtcOffset::UTC);
+        let len = e - s;
+        len >= Duration::hours(6)
+            && len.whole_seconds() % (6 * 3600) == 0
+            && s.hour().is_multiple_of(6)
+            && s.minute() == 0
+            && s.second() == 0
+            && s.nanosecond() == 0
+            && e.hour().is_multiple_of(6)
+            && e.minute() == 0
+            && e.second() == 0
+            && e.nanosecond() == 0
+    }
+
+    /// Whether `[start, end)` is a `ClimateDay` window (exact 24-hour multiples starting at
+    /// `06:00:00 UTC`), required for RCC-ACIS / NWS CLI measured snowfall (`snow_amt`).
+    fn is_climate_day(start: OffsetDateTime, end: OffsetDateTime) -> bool {
+        let s = start.to_offset(time::UtcOffset::UTC);
+        let e = end.to_offset(time::UtcOffset::UTC);
+        let len = e - s;
+        len >= Duration::DAY
+            && len.whole_seconds() % 86_400 == 0
+            && s.hour() == 6
+            && s.minute() == 0
+            && s.second() == 0
+            && s.nanosecond() == 0
     }
 
     pub fn label(self) -> &'static str {
@@ -838,17 +869,108 @@ impl CreateEvent {
                 .into_iter()
                 .filter(|metric| fields.iter().any(|field| field == metric.id()))
                 .collect(),
-            None => Metric::ALL.to_vec(),
+            None => Metric::DEFAULT.to_vec(),
         }
     }
 
-    /// Checks the window is one the oracle attests and records the metrics it holds. Called
-    /// when a competition is created.
+    /// Checks the window is one the oracle attests and records or validates the metrics it holds.
+    /// Called when a competition is created.
     pub fn fix_window_metrics(&mut self) -> Result<WindowShape, &'static str> {
         let shape = self.window_shape().ok_or(WindowShape::RULE)?;
+        let requested = match self.scoring_fields.as_deref() {
+            None | Some([]) => {
+                self.scoring_fields = Some(
+                    shape
+                        .metrics()
+                        .iter()
+                        .map(|metric| metric.id().to_owned())
+                        .collect(),
+                );
+                return Ok(shape);
+            }
+            Some(fields) => fields,
+        };
+
+        let mut parsed = Vec::with_capacity(requested.len());
+        for field in requested {
+            let metric = Metric::from_id(field)
+                .ok_or("scoring_fields contains an unsupported weather metric")?;
+            if !parsed.contains(&metric) {
+                parsed.push(metric);
+            }
+        }
+        if parsed.is_empty() {
+            return Err("scoring_fields must include at least one weather metric");
+        }
+        // Canonicalize in Metric::ALL order.
+        let canonical: Vec<Metric> = Metric::ALL
+            .into_iter()
+            .filter(|metric| parsed.contains(metric))
+            .collect();
+
+        for &metric in &canonical {
+            match (shape, metric) {
+                (WindowShape::Day, Metric::TempLow) => {
+                    return Err("temp_low cannot be scored in a daytime (12:00–24:00 UTC) window");
+                }
+                (WindowShape::Night, Metric::TempHigh) => {
+                    return Err(
+                        "temp_high cannot be scored in a nighttime (00:00–12:00 UTC) window",
+                    );
+                }
+                _ => {}
+            }
+        }
+
+        let has_precip_or_snow = canonical.iter().any(|m| m.is_precip_or_snow());
+        if has_precip_or_snow {
+            let rules = self
+                .scoring_rules
+                .unwrap_or(crate::oracle::ScoringRules::Fixed);
+            if rules != crate::oracle::ScoringRules::Fixed {
+                return Err(
+                    "precipitation, snowfall, and phase metrics currently require Fixed scoring rules",
+                );
+            }
+            if canonical.iter().any(|m| {
+                matches!(
+                    m,
+                    Metric::PrecipAmt | Metric::RainAmt | Metric::MixAmt | Metric::PrecipPhase
+                )
+            }) {
+                if !WindowShape::is_six_hour_aligned(
+                    self.start_observation_date,
+                    self.end_observation_date,
+                ) {
+                    return Err(
+                        "precipitation and phase metrics require 6-hour-aligned UTC boundaries (00/06/12/18 UTC)",
+                    );
+                }
+                if self.signing_date < self.end_observation_date + Duration::hours(2) {
+                    return Err(
+                        "precipitation and phase metrics require signing_date at least 2 hours after window end",
+                    );
+                }
+            }
+            if canonical.contains(&Metric::SnowAmt) {
+                if !WindowShape::is_climate_day(
+                    self.start_observation_date,
+                    self.end_observation_date,
+                ) {
+                    return Err(
+                        "snow_amt requires a ClimateDay window (24-hour multiples starting at 06:00 UTC)",
+                    );
+                }
+                if self.signing_date < self.end_observation_date + Duration::hours(6) {
+                    return Err(
+                        "snow_amt requires signing_date at least 6 hours after window end (12:00 UTC)",
+                    );
+                }
+            }
+        }
+
         self.scoring_fields = Some(
-            shape
-                .metrics()
+            canonical
                 .iter()
                 .map(|metric| metric.id().to_owned())
                 .collect(),

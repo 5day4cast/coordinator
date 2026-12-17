@@ -1807,6 +1807,9 @@ fn ownership(board: &Leaderboard, locations: &[String], stations: &StationsById)
             ValueOptions::Under => 0,
             ValueOptions::Par => 1,
             ValueOptions::Over => 2,
+            ValueOptions::Dry | ValueOptions::Rain | ValueOptions::Mix | ValueOptions::Snow => {
+                continue;
+            }
         };
         let index = rows
             .iter()
@@ -2474,6 +2477,7 @@ fn close_calls(board: &LeaderboardView) -> Vec<CloseCall> {
             let step = match row.metric.trend() {
                 Trend::Rises => 0.1,
                 Trend::Falls => -0.1,
+                Trend::PhaseLattice => return None,
             };
             // The scorer's own comparisons, so rounding and inclusive bounds count as it counts them.
             (1..=CLOSE_CALL_TENTHS).find_map(|tenths| {
@@ -2586,7 +2590,7 @@ mod tests {
             name: None,
             locations: vec!["KPWM".into()],
             scoring_rules: ScoringRules::Fixed,
-            metrics: Metric::ALL.to_vec(),
+            metrics: Metric::DEFAULT.to_vec(),
             window_shape: None,
             refunds: RefundProgress::default(),
             pot_refunded: false,
@@ -3306,6 +3310,7 @@ mod tests {
                     wind_speed: None,
                     temp_high: Some(ValueOptions::Over),
                     temp_low: None,
+                    ..Default::default()
                 })
                 .collect(),
             captain: None,

@@ -101,7 +101,7 @@ impl Day {
         // To the tenth, as the ranges are, so a near miss doesn't read as a hit.
         let observed = match metric {
             Metric::TempHigh | Metric::TempLow => format!("{:.1}°", day.observed),
-            Metric::WindSpeed => metric.short_value(day.observed),
+            _ => metric.short_value(day.observed),
         };
         Some(Self {
             side,
@@ -267,7 +267,7 @@ mod tests {
             station_id: "KORD".into(),
             station_name: None,
             satellite_loop: None,
-            forecasts: Metric::ALL
+            forecasts: Metric::DEFAULT
                 .map(|metric| (metric, Some(40.0), Some(rule)))
                 .to_vec(),
         };
@@ -279,7 +279,7 @@ mod tests {
             station_id: "KORD".into(),
             station_name: None,
             satellite_loop: None,
-            forecasts: Metric::ALL
+            forecasts: Metric::DEFAULT
                 .map(|metric| (metric, Some(40.0), Some(rule)))
                 .to_vec(),
         };

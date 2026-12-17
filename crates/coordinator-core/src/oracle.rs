@@ -14,6 +14,40 @@ pub enum ValueOptions {
     // Par is what was forecasted for this value
     Par,
     Under,
+    /// Categorical precipitation phase (`precip_phase` metric).
+    Dry,
+    Rain,
+    Mix,
+    Snow,
+}
+
+impl ValueOptions {
+    pub fn is_categorical(&self) -> bool {
+        matches!(self, Self::Dry | Self::Rain | Self::Mix | Self::Snow)
+    }
+
+    pub fn as_phase_code(&self) -> Option<f64> {
+        match self {
+            Self::Dry => Some(0.0),
+            Self::Rain => Some(1.0),
+            Self::Mix => Some(2.0),
+            Self::Snow => Some(3.0),
+            Self::Over | Self::Par | Self::Under => None,
+        }
+    }
+
+    pub fn from_phase_code(value: f64) -> Option<Self> {
+        if !value.is_finite() {
+            return None;
+        }
+        match value.round() as i64 {
+            0 if (value - 0.0).abs() < 1e-6 => Some(Self::Dry),
+            1 if (value - 1.0).abs() < 1e-6 => Some(Self::Rain),
+            2 if (value - 2.0).abs() < 1e-6 => Some(Self::Mix),
+            3 if (value - 3.0).abs() < 1e-6 => Some(Self::Snow),
+            _ => None,
+        }
+    }
 }
 
 impl std::fmt::Display for ValueOptions {
@@ -22,6 +56,10 @@ impl std::fmt::Display for ValueOptions {
             Self::Over => write!(f, "over"),
             Self::Par => write!(f, "par"),
             Self::Under => write!(f, "under"),
+            Self::Dry => write!(f, "dry"),
+            Self::Rain => write!(f, "rain"),
+            Self::Mix => write!(f, "mix"),
+            Self::Snow => write!(f, "snow"),
         }
     }
 }
@@ -34,6 +72,10 @@ impl TryFrom<&str> for ValueOptions {
             "over" => Ok(ValueOptions::Over),
             "par" => Ok(ValueOptions::Par),
             "under" => Ok(ValueOptions::Under),
+            "dry" => Ok(ValueOptions::Dry),
+            "rain" => Ok(ValueOptions::Rain),
+            "mix" => Ok(ValueOptions::Mix),
+            "snow" => Ok(ValueOptions::Snow),
             val => Err(InvalidValueOption(val.to_owned())),
         }
     }

@@ -108,7 +108,7 @@ impl Area {
 fn kind(metric: Metric) -> Kind {
     match metric {
         Metric::TempHigh | Metric::TempLow => Kind::Temp,
-        Metric::WindSpeed => Kind::Wind,
+        _ => Kind::Wind,
     }
 }
 
@@ -117,6 +117,11 @@ fn tab(metric: Metric) -> &'static str {
         Metric::TempHigh => "High",
         Metric::TempLow => "Low",
         Metric::WindSpeed => "Wind",
+        Metric::PrecipAmt => "Precip",
+        Metric::RainAmt => "Rain",
+        Metric::MixAmt => "Mix",
+        Metric::SnowAmt => "Snow",
+        Metric::PrecipPhase => "Phase",
     }
 }
 
@@ -305,7 +310,7 @@ impl Chart {
         let first = *points.get(1).and(points.first())?;
         let better = |value: f64, best: f64| match metric {
             Metric::TempLow => value < best,
-            Metric::TempHigh | Metric::WindSpeed => value > best,
+            _ => value > best,
         };
         let (peak, ..) = points.iter().fold(first, |best, point| {
             if better(point.2, best.2) {
@@ -384,6 +389,7 @@ impl Chart {
             Metric::TempHigh => "Warmest",
             Metric::TempLow => "Coldest",
             Metric::WindSpeed => "Windiest",
+            _ => "Peak",
         };
         let peak_text = format!("{peak_word} {}", self.metric.short_value(peak.2));
         // The low's label goes under its point, where the line is not.

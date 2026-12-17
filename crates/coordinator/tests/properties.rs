@@ -255,6 +255,7 @@ proptest! {
         let obs2 = match metric.trend() {
             Trend::Rises => obs1 + delta,
             Trend::Falls => obs1 - delta,
+            Trend::PhaseLattice => obs1,
         };
         let s1 = pick_state(&pick, metric, rule, Some(forecast), Some(obs1));
         let s2 = pick_state(&pick, metric, rule, Some(forecast), Some(obs2));

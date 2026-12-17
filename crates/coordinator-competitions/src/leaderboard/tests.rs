@@ -87,6 +87,7 @@ fn picks(
         temp_high,
         temp_low,
         wind_speed,
+        ..Default::default()
     }
 }
 
@@ -128,6 +129,7 @@ fn weather(scores: HashMap<Uuid, u64>, entries: usize, attested: bool) -> Compet
             temp_high: Some(60.4),
             temp_low: Some(41.0),
             wind_speed: Some(12.0),
+            ..Default::default()
         }]),
         early_forecasts: EarlyForecastsState::Unavailable,
         round: None,

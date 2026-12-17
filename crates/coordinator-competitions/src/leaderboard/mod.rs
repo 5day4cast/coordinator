@@ -934,30 +934,27 @@ fn entry_picks(
         .expected_observations
         .iter()
         .flat_map(|choice| {
-            [
-                (Metric::TempHigh, &choice.temp_high),
-                (Metric::TempLow, &choice.temp_low),
-                (Metric::WindSpeed, &choice.wind_speed),
-            ]
-            .into_iter()
-            .filter_map(|(metric, pick)| Some((metric, pick.as_ref()?)))
-            .map(|(metric, pick)| {
-                let captain = captain_ref
-                    .is_some_and(|cap| cap.target == choice.stations && cap.metric == metric.id());
-                pick_progress(
-                    &choice.stations,
-                    metric,
-                    pick,
-                    captain,
-                    rules,
-                    weather,
-                    window,
-                    start,
-                    end,
-                    hours_total,
-                )
-            })
-            .collect::<Vec<_>>()
+            choice
+                .all_picks()
+                .filter_map(|(metric, pick)| Some((metric, pick?)))
+                .map(|(metric, pick)| {
+                    let captain = captain_ref.is_some_and(|cap| {
+                        cap.target == choice.stations && cap.metric == metric.id()
+                    });
+                    pick_progress(
+                        &choice.stations,
+                        metric,
+                        pick,
+                        captain,
+                        rules,
+                        weather,
+                        window,
+                        start,
+                        end,
+                        hours_total,
+                    )
+                })
+                .collect::<Vec<_>>()
         })
         .collect()
 }

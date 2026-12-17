@@ -123,7 +123,7 @@ impl EventReadings {
 pub use coordinator_core::oracle::{PastDay, Station};
 
 /// The observations at one station over a window so far.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct StationObservations {
     pub station_id: String,
     /// The latest report inside the window.
@@ -131,6 +131,11 @@ pub struct StationObservations {
     pub temp_high: Option<f64>,
     pub temp_low: Option<f64>,
     pub wind_speed: Option<f64>,
+    pub precip_amt: Option<f64>,
+    pub rain_amt: Option<f64>,
+    pub mix_amt: Option<f64>,
+    pub snow_amt: Option<f64>,
+    pub precip_phase: Option<f64>,
 }
 
 impl StationObservations {
@@ -139,9 +144,28 @@ impl StationObservations {
             "temp_high" => self.temp_high,
             "temp_low" => self.temp_low,
             "wind_speed" => self.wind_speed,
+            "precip_amt" => self.precip_amt,
+            "rain_amt" => self.rain_amt,
+            "mix_amt" => self.mix_amt,
+            "snow_amt" => self.snow_amt,
+            "precip_phase" => self.precip_phase,
             _ => None,
         }
     }
+}
+
+/// Station capability report from `GET /stations/window-compatibility`.
+#[derive(Debug, Clone, Deserialize)]
+pub struct WindowCompatibilityReport {
+    pub stations: Vec<WindowCompatibilityStation>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct WindowCompatibilityStation {
+    pub station_id: String,
+    pub compatible: bool,
+    #[serde(default)]
+    pub reasons: Vec<String>,
 }
 
 /// A time for a query string: UTC, so no `+` offset is read back as a space.
@@ -237,6 +261,16 @@ impl OracleWeather {
             temp_high: Option<f64>,
             temp_low: Option<f64>,
             wind_speed: Option<f64>,
+            #[serde(default)]
+            precip_amt: Option<f64>,
+            #[serde(default)]
+            rain_amt: Option<f64>,
+            #[serde(default)]
+            mix_amt: Option<f64>,
+            #[serde(default)]
+            snow_amt: Option<f64>,
+            #[serde(default)]
+            precip_phase: Option<f64>,
         }
         if stations.is_empty() || start >= end {
             return Ok(vec![]);
@@ -261,6 +295,11 @@ impl OracleWeather {
                 temp_high: row.temp_high,
                 temp_low: row.temp_low,
                 wind_speed: row.wind_speed,
+                precip_amt: row.precip_amt,
+                rain_amt: row.rain_amt,
+                mix_amt: row.mix_amt,
+                snow_amt: row.snow_amt,
+                precip_phase: row.precip_phase,
             })
             .collect())
     }
@@ -338,6 +377,16 @@ struct DailyForecast {
     temp_high: Option<f64>,
     temp_low: Option<f64>,
     wind_speed: Option<f64>,
+    #[serde(default)]
+    precip_amt: Option<f64>,
+    #[serde(default)]
+    rain_amt: Option<f64>,
+    #[serde(default)]
+    mix_amt: Option<f64>,
+    #[serde(default)]
+    snow_amt: Option<f64>,
+    #[serde(default)]
+    precip_phase: Option<f64>,
 }
 
 /// The first and last UTC day a window touches.
@@ -404,11 +453,31 @@ fn baselines(
         baseline,
         observed: None,
     };
-    vec![
+    let combine_phase = |a: f64, b: f64| match (a.round() as i64, b.round() as i64) {
+        (0, other) | (other, 0) => other as f64,
+        (x, y) if x == y => x as f64,
+        _ => 2.0, // Rain + Snow (or anything + Mix) -> Mix
+    };
+    let mut out = vec![
         reading("temp_high", aggregate(|row| row.temp_high, f64::max)),
         reading("temp_low", aggregate(|row| row.temp_low, f64::min)),
         reading("wind_speed", aggregate(|row| row.wind_speed, f64::max)),
-    ]
+    ];
+    for (metric, value) in [
+        ("precip_amt", aggregate(|row| row.precip_amt, |a, b| a + b)),
+        ("rain_amt", aggregate(|row| row.rain_amt, |a, b| a + b)),
+        ("mix_amt", aggregate(|row| row.mix_amt, |a, b| a + b)),
+        ("snow_amt", aggregate(|row| row.snow_amt, |a, b| a + b)),
+        (
+            "precip_phase",
+            aggregate(|row| row.precip_phase, combine_phase),
+        ),
+    ] {
+        if value.is_some() {
+            out.push(reading(metric, value));
+        }
+    }
+    out
 }
 
 #[cfg(test)]
@@ -422,6 +491,11 @@ mod tests {
             temp_high: Some(high),
             temp_low: Some(low),
             wind_speed: wind,
+            precip_amt: None,
+            rain_amt: None,
+            mix_amt: None,
+            snow_amt: None,
+            precip_phase: None,
         }
     }
 

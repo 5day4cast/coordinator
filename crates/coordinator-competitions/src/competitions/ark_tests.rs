@@ -2434,6 +2434,7 @@ async fn the_registration_sent_before_paying_is_the_one_the_entry_registers() {
             temp_high: Some(coordinator_infra::oracle::ValueOptions::Par),
             temp_low: Some(coordinator_infra::oracle::ValueOptions::Par),
             wind_speed: Some(coordinator_infra::oracle::ValueOptions::Par),
+            ..Default::default()
         }],
         captain: None,
         encrypted_keymeld_private_key: Some(sealed.into()),
@@ -2503,6 +2504,7 @@ async fn a_paid_ticket_is_entered_with_the_registration_sent_before_paying() {
             temp_high: Some(coordinator_infra::oracle::ValueOptions::Par),
             temp_low: Some(coordinator_infra::oracle::ValueOptions::Par),
             wind_speed: Some(coordinator_infra::oracle::ValueOptions::Par),
+            ..Default::default()
         }],
         captain: None,
         encrypted_keymeld_private_key: None,

@@ -569,7 +569,7 @@ fn conditions(board: &LeaderboardView) -> Markup {
             MapMark::new(pin, |metric| match metric {
                 Metric::TempHigh => station.and_then(|station| station.high),
                 Metric::TempLow => station.and_then(|station| station.low),
-                Metric::WindSpeed => None,
+                _ => None,
             })
         })
         .collect();
@@ -678,6 +678,8 @@ fn ownership_row(row: &Ownership) -> Markup {
         Metric::TempHigh => "Highest",
         Metric::TempLow => "Lowest",
         Metric::WindSpeed => "Peak",
+        Metric::PrecipPhase => "Phase",
+        _ => "Total",
     };
     let label = match (reading, row.right) {
         (Some((value, _)), Some(side)) => format!(
