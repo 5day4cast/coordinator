@@ -1,6 +1,6 @@
 //! Pure Watch party video curation types and helpers shared between server and templates.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 use time::{format_description::well_known::Rfc3339, OffsetDateTime, UtcOffset};
@@ -53,7 +53,18 @@ pub struct ChannelState {
     pub updated_at: Option<String>,
 }
 
-/// One video entry sent to the Watch party page (`data-loops` / `data-highlights` and `/watch/loops`).
+/// What the Watch party's satellite channels play (`data-loops` and `/watch/loops`).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+pub struct WatchLoops {
+    /// "Orbit Today".
+    pub live: Vec<WatchLoopItem>,
+    /// "Satellite Classics".
+    pub highlights: Vec<WatchLoopItem>,
+    /// "Satellite", by the region over the city it is tuned to.
+    pub regions: BTreeMap<&'static str, Vec<WatchLoopItem>>,
+}
+
+/// One video entry sent to the Watch party page.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WatchLoopItem {
     pub url: String,

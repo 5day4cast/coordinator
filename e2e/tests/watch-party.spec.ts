@@ -39,6 +39,61 @@ async function registerWithUsername(
   await expect(page.locator("#logoutContainer")).toBeVisible({ timeout: 10000 });
 }
 
+// What each monitor's plate says: its city, then its channel.
+function plate(page: Page, monitor: number) {
+  const figure = page.locator("#watchRoom .monitor").nth(monitor);
+  return { city: figure.locator(".plate-city"), channel: figure.locator(".plate-channel") };
+}
+
+// Opens a monitor's tuner from its own button and presses a channel.
+async function tune(page: Page, monitor: number, channel: string): Promise<void> {
+  await page.locator("#watchRoom .monitor").nth(monitor).locator(".plate .tune").click();
+  await page.locator(`#tuner [data-channel=${channel}]`).click();
+  await expect(page.locator("#tuner")).toBeHidden();
+}
+
+const hours = (count: number) => new Date(Date.now() + count * 3_600_000).toISOString();
+
+type Contest = { id: string; label: string; mine: string[]; cities: string[]; picked?: number };
+
+// Opens the Watch party with `contests` in place of the seeded one, which has not started and has
+// no entries. `boards` and `progress` answer for their leaderboards and entries, by id.
+async function openWith(
+  page: Page,
+  contests: (Contest & { start?: string })[],
+  boards: Record<string, unknown> = {},
+  progress: Record<string, unknown> = {},
+): Promise<string[]> {
+  const offered = contests.map((contest) => ({
+    queue: null,
+    weekly: false,
+    start: hours(-1),
+    end: hours(23),
+    entries: 3,
+    picked: 0,
+    ...contest,
+    cities: contest.cities.map((name) => ({ name, lat: 40, lon: -90, region: "ne" })),
+  }));
+  const asked: string[] = [];
+  const answer = (pattern: RegExp, known: Record<string, unknown>) =>
+    page.route(pattern, (route) => {
+      const id = route.request().url().split("/").at(-2)!;
+      asked.push(id);
+      return route.fulfill({ json: known[id] ?? { rows: [], cities: [], picks: [] } });
+    });
+  await answer(/\/competitions\/[^/]+\/board$/, boards);
+  await answer(/\/entries\/[^/]+\/progress$/, progress);
+  await page.route("**/watch/contests", (route) => route.fulfill({ json: offered }));
+  await page.route("**/watch", async (route) => {
+    const response = await route.fetch();
+    const data = JSON.stringify(offered).replaceAll("&", "&amp;").replaceAll('"', "&quot;");
+    const body = (await response.text()).replace(/data-contests="[^"]*"/, `data-contests="${data}"`);
+    await route.fulfill({ response, body });
+  });
+  await page.goto("/watch");
+  return asked;
+}
+
 test("a signed-in player opening the Watch party gets the page, not a blank one", async ({
   page,
 }) => {
@@ -58,6 +113,7 @@ test("a signed-in player opening the Watch party gets the page, not a blank one"
 
   // The page itself, not the log-in prompt the signed-out answer renders.
   await expect(page.locator("#watch")).toBeVisible({ timeout: 10000 });
+  await page.getByRole("button", { name: "Chat", exact: true }).click();
   await expect(page.locator("#watchMessages")).toBeVisible();
   await expect(page.locator("#watchForm")).toBeVisible();
   await expect(page.locator(".sign-in-required")).toHaveCount(0);
@@ -78,14 +134,11 @@ test("the Watch party's monitors tune, multiply and keep the player's setup", as
   const first = monitors.first();
   // One WeatherStar to start, this site's own, in kiosk mode for a city the tuner offers.
   await expect(monitors.filter({ visible: true })).toHaveCount(1);
-  const city = await first.locator("select[name=city]").inputValue();
-  await expect(first.locator(".plate-city")).toHaveText(city);
+  await expect(first.locator(".plate-city")).toHaveText(/./);
   await expect(first.locator("iframe")).toHaveAttribute("src", /^\/weatherstar\/\?kiosk=true&/);
   await expect(first.locator("iframe")).toHaveAttribute("src", /scanLines=false/);
 
-  await first.locator(".tune").click();
-  await first.locator("select[name=channel]").selectOption("hourly");
-  await first.getByRole("button", { name: "Tune in" }).click();
+  await tune(page, 0, "hourly");
   await expect(first.locator(".plate-channel")).toHaveText("Hourly forecast");
   await expect(first.locator("iframe")).toHaveAttribute("src", /hourly-graph=true&travel=false/);
 
@@ -112,27 +165,39 @@ test("the tuner searches every city, and the room swaps monitors and goes theate
   const monitors = page.locator("#watchRoom .monitor");
   const first = monitors.first();
   await expect(first).toBeVisible({ timeout: 10000 });
-  await expect(
-    first.locator('select[name=city] optgroup[label="Around the country"] option'),
-  ).toHaveCount(15);
+  const tuner = page.locator("#tuner");
 
-  // A click outside the tuner closes it.
+  // A click outside the tuner closes it, and so does its own Tune button.
   await first.locator(".tune").click();
-  await expect(first.locator(".tuner")).toBeVisible();
+  await expect(tuner).toBeVisible();
   await page.locator(".room-bar").click({ position: { x: 5, y: 5 } });
-  await expect(first.locator(".tuner")).toBeHidden();
-
-  // Typing blanks the City list, suggestions start at three letters, and Enter tunes in to one.
+  await expect(tuner).toBeHidden();
   await first.locator(".tune").click();
-  const search = first.locator("input[name=search]");
-  await search.pressSequentially("Lo");
-  await expect(first.locator("select[name=city]")).toHaveValue("");
-  await expect(first.locator(".tuner-suggestions")).toBeHidden();
-  await search.pressSequentially("s");
-  await expect(first.locator(".tuner-suggestions li").first()).toHaveText(/^Los Angeles/);
+  await first.locator(".tune").click();
+  await expect(tuner).toBeHidden();
+
+  // Change city lists cities across the country, and its search looks through every other one.
+  await first.locator(".tune").click();
+  await tuner.getByRole("button", { name: "Change city" }).click();
+  await expect(tuner.getByRole("heading", { name: "Around the country" })).toBeVisible();
+  await expect(tuner.getByRole("button", { name: "Boston, MA" })).toBeVisible();
+  const search = tuner.getByRole("searchbox");
+  await search.pressSequentially("Los");
+  await expect(tuner.getByRole("button", { name: "Boston, MA" })).toHaveCount(0);
+  await expect(tuner.locator("#tunerFound button").first()).toHaveText(/^Los Angeles/);
+
+  // Enter picks the first, for a channel to be picked next. Esc goes back a step, then closes.
   await search.press("Enter");
-  await expect(first.locator(".tuner")).toBeHidden();
+  await expect(tuner.locator("#tunerCity")).toHaveText(/^Los Angeles/);
+  await tuner.getByRole("button", { name: "Change city" }).click();
+  await page.keyboard.press("Escape");
+  await expect(tuner.locator("#tunerChannels")).toBeVisible();
+  await tuner.getByRole("button", { name: "Hourly forecast" }).click();
   await expect(first.locator(".plate-city")).toHaveText(/^Los Angeles/);
+  await first.locator(".tune").click();
+  await page.keyboard.press("Escape");
+  await expect(tuner).toBeHidden();
+  await expect(first.locator(".tune")).toBeFocused();
 
   // Dragging a plate onto another monitor swaps the two.
   await page.locator("[data-set-screens='2']").click();
@@ -159,9 +224,9 @@ test("the tuner searches every city, and the room swaps monitors and goes theate
   await expect(first.locator(".plate")).toBeHidden();
   const tile = page.locator(".master-tune").first();
   await tile.click();
-  await expect(second.locator(".tuner")).toBeVisible();
+  await expect(second.locator("#tuner")).toBeVisible();
   await tile.click();
-  await expect(second.locator(".tuner")).toBeHidden();
+  await expect(tuner).toBeHidden();
 
   // Dragging a tile onto another swaps their screens.
   const tiles = page.locator(".master-tile");
@@ -194,37 +259,37 @@ test("the tuner searches every city, and the room swaps monitors and goes theate
 test("Street Level opens a list of the cities with cameras, and plays the one picked", async ({
   page,
 }) => {
+  // Held back, so the cameras stay black until the test says a picture has come.
+  await page.route(/\.m3u8/, () => {});
   await page.goto("/");
   await page.locator("#watchPartyNavClick").click();
   const first = page.locator("#watchRoom .monitor").first();
   await expect(first).toBeVisible({ timeout: 10000 });
 
-  // The Showing list says there are cameras to browse, whichever city the tuner shows.
-  await first.locator(".tune").click();
-  const showing = first.locator("select[name=channel]");
-  const city = first.locator("select[name=city]");
-  const camera = first.locator("select[name=cam]");
-  await city.selectOption("San Francisco, CA");
-  await expect(showing.locator("option[value=cam]")).toHaveText(/^Street Level · \d+ cams$/);
+  // Only a city with its own camera offers Street Level.
+  const tuner = page.locator("#tuner");
+  const streetLevel = tuner.locator("[data-channel=cam]");
+  const pick = async (city: string) => {
+    await first.locator(".tune").click();
+    await tuner.getByRole("button", { name: "Change city" }).click();
+    await tuner.getByRole("searchbox").fill(city);
+    await tuner.getByRole("button", { name: city }).click();
+  };
+  await pick("Kansas City, MO");
+  await expect(tuner.locator("[data-channel=city]")).toBeVisible();
+  await expect(streetLevel).toBeHidden();
 
-  // Picking it swaps the city search for the list of cities, which waits for a pick.
-  await showing.selectOption("cam");
-  await expect(first.locator(".tuner-city")).toBeHidden();
-  await expect(first.locator(".tuner-cam")).toBeVisible();
-  await expect(camera.locator("option:checked")).toHaveText("Pick a city");
-  await first.getByRole("button", { name: "Tune in" }).click();
-  await expect(first.locator(".tuner")).toBeVisible();
+  // Change city lists every city that has one, and picking it there plays it.
+  await tuner.getByRole("button", { name: "Change city" }).click();
+  await tuner.getByRole("button", { name: /^Only the \d+ cities with Street Level$/ }).click();
+  await expect(tuner.getByRole("heading", { name: "Cities with Street Level" })).toBeVisible();
+  expect(await tuner.locator("#tunerFound button").count()).toBeGreaterThan(100);
+  await tuner.getByRole("button", { name: "Savannah, GA" }).click();
+  await expect(first.locator(".plate-city")).toHaveText("Savannah, GA");
 
-  // Picking a city there leaves no trace of the first one in the tuner.
-  await camera.selectOption("Savannah, GA");
-  await expect(showing.locator("option:checked")).toHaveText(/^Street Level · \d+ cams$/);
-  await showing.selectOption("current");
-  await expect(city).toHaveValue("Savannah, GA");
-
-  await showing.selectOption("cam");
-  await expect(camera).toHaveValue("");
-  await camera.selectOption("Seattle, WA");
-  await first.getByRole("button", { name: "Tune in" }).click();
+  // From the city itself it plays at once.
+  await pick("Seattle, WA");
+  await streetLevel.click();
 
   await expect(first.locator(".plate-city")).toHaveText("Seattle, WA");
   await expect(first.locator(".plate-channel")).toHaveText("Street Level");
@@ -233,10 +298,14 @@ test("Street Level opens a list of the cities with cameras, and plays the one pi
   await expect(first.locator(".cam .loop-title")).toHaveText("3rd Ave & Columbia St");
   await expect(first.locator(".cam .loop-about")).toHaveText("Live · Seattle DOT");
 
+  // It says it is loading until the first picture.
+  const loading = first.locator(".cam .cam-loading");
+  await expect(loading).toHaveText("Tuning in to the camera…");
+  await first.locator(".cam video").dispatchEvent("loadeddata");
+  await expect(loading).toBeHidden();
+
   // Tuning back to WeatherStar stops the camera.
-  await first.locator(".tune").click();
-  await first.locator("select[name=channel]").selectOption("current");
-  await first.getByRole("button", { name: "Tune in" }).click();
+  await tune(page, 0, "current");
   await expect(first.locator(".cam")).toBeHidden();
   await expect(first.locator(".cam video")).not.toHaveAttribute("src", /./);
   await expect(first.locator("iframe")).toHaveAttribute("src", /^\/weatherstar\//);
@@ -259,6 +328,7 @@ test("a signed-out visitor watches and is asked to log in to chat", async ({ pag
   await page.goto("/");
   await page.locator("#watchPartyNavClick").click();
   await expect(page.locator("#watchRoom .monitor").first()).toBeVisible({ timeout: 10000 });
+  await page.getByRole("button", { name: "Chat", exact: true }).click();
   await expect(page.locator("#watchMessages")).toBeVisible();
   await expect(page.locator("#watchForm")).toBeHidden();
   await expect(page.locator("#loginModal")).not.toHaveClass(/is-active/);
@@ -278,31 +348,242 @@ test("a page opened from far down another starts at its top", async ({ page }) =
   await expect.poll(() => page.evaluate(() => window.scrollY)).toBe(0);
 });
 
-test("a tuner keeps a long choice inside its edges", async ({ page }) => {
-  await page.setViewportSize({ width: 412, height: 800 });
-  await page.goto("/watch");
-  const first = page.locator("#watchRoom .monitor").first();
-  await first.locator(".tune").click();
-  // Every channel's name fits, arrow and padding included.
-  const cut = await first.locator("select[name=channel]").evaluate((select: HTMLSelectElement) => {
-    const natural = select.cloneNode(true) as HTMLSelectElement;
-    natural.style.cssText = "position: absolute; width: auto";
-    select.after(natural);
-    const over = natural.offsetWidth - select.offsetWidth;
-    natural.remove();
-    return over;
+test("the tuner stays whole in the window, whatever monitor it opens on", async ({ page }) => {
+  const label = "A contest with a name too long for any tuner to show on one line";
+  const cities = ["A contest city with a name too long for any tuner, TX"];
+  await openWith(page, [{ id: "long", label, mine: [], cities }]);
+  const tuner = page.locator("#tuner");
+  for (const [width, height, screens] of [
+    [412, 800, 1],
+    [360, 640, 1],
+    [1440, 900, 4],
+    [1024, 768, 4],
+  ]) {
+    await page.setViewportSize({ width, height });
+    await page.locator(`[data-set-screens="${screens}"]`).click();
+    for (let monitor = 0; monitor < screens; monitor++) {
+      await page.locator("#watchRoom .monitor").nth(monitor).locator(".plate .tune").click();
+      for (const view of ["channels", "cities"]) {
+        if (view === "cities") await tuner.getByRole("button", { name: "Change city" }).click();
+        const past = await tuner.evaluate((element) => {
+          const box = element.getBoundingClientRect();
+          const fields = [...element.querySelectorAll("button, select, input")];
+          return [
+            box.left < 0 || box.top < 0,
+            box.right > window.innerWidth || box.bottom > window.innerHeight,
+            fields.some((field) => field.getBoundingClientRect().right > box.right),
+          ];
+        });
+        expect(past, `${width}x${height}, screen ${monitor + 1}, ${view}`).toEqual([false, false, false]);
+      }
+      await tuner.getByRole("button", { name: "Close" }).click();
+    }
+  }
+});
+
+test("the Cities panel shows any entry's cities, and puts one on the screen the player picks", async ({
+  page,
+}) => {
+  const pick = (city: string, mark: string, standing: string) => ({
+    city,
+    stat: "temp_high",
+    call: "Over 42.0°F",
+    forecast: "40°",
+    now: "41°",
+    mark,
+    standing,
   });
-  expect(cut).toBeLessThanOrEqual(0);
-  await first.locator("select[name=city] option").first().evaluate((option) => {
-    option.textContent = "A contest city with a name too long for any tuner, TX";
+  const row = (entry: string, player: string, place: string, lines: unknown[] = []) => ({
+    entry,
+    player,
+    place,
+    score: "48.2 pts",
+    sats: place === "1st" ? 35000 : null,
+    picks: ["is-right"],
+    lines,
   });
-  const past = await first.locator(".tuner").evaluate((tuner) => {
-    const edge = tuner.getBoundingClientRect().right;
-    return [...tuner.querySelectorAll("input, select, button")]
-      .filter((field) => field.getBoundingClientRect().right > edge)
-      .map((field) => field.textContent);
-  });
-  expect(past).toEqual([]);
+  const board = {
+    rows: [
+      row("theirs", "NorEasterNed", "1st", [pick("Elmira, NY", "is-leaning-right", "Right so far")]),
+      row("m1", "Me", "2nd", [pick("Berlin, NH", "is-wrong", "Out")]),
+      row("m2", "Me", "3rd"),
+    ],
+    cities: [{ city: "Berlin, NH", stat: "temp_high", now: "41°" }],
+  };
+  const entry = (place: string, ...picks: unknown[]) => ({ place, score: "48.2 pts", picks });
+  const open = { mine: ["m1", "m2"], cities: ["Berlin, NH", "Elmira, NY"] };
+  const asked = await openWith(
+    page,
+    [
+      { id: "live", label: "Chowda Fest", ...open },
+      { id: "other", label: "Thin Air", mine: [], cities: ["Elmira, NY", "Albany, NY"] },
+      { id: "soon", label: "Lake Effect", mine: ["m3"], cities: ["Elmira, NY"], start: hours(5) },
+    ],
+    {
+      live: board,
+      other: { rows: [row("their-other", "DewPointDot", "1st")], cities: [] },
+      soon: { rows: [row("m3", "Me", ""), row("hidden", "GustyGus", "")], cities: [] },
+    },
+    {
+      m1: entry("2nd of 3", pick("Berlin, NH", "is-leaning-wrong", "Wrong so far")),
+      m2: entry("3rd of 3", pick("Elmira, NY", "is-right", "Locked in")),
+      theirs: entry("1st of 3", pick("Elmira, NY", "is-leaning-right", "Right so far")),
+    },
+  );
+  const panel = page.locator("#watchCities");
+  const choose = async (menu: string, choice: string | RegExp) => {
+    await panel.getByRole("button", { name: new RegExp(`^${menu}:`) }).click();
+    await panel.getByRole("button", { name: choice }).click();
+  };
+  const card = (city: string) => panel.locator(".city-card", { hasText: city });
+
+  // The panel opens on the chat, and the cities on the player's first entry. Each number says what
+  // it is, and a pick is only won or lost once its reading cannot turn it.
+  await expect(page.locator("#watchChat")).toBeVisible();
+  await page.getByRole("button", { name: "Cities", exact: true }).click();
+  await expect(panel.locator(".cities-rank")).toHaveText("2nd of 3");
+  await expect(card("Berlin, NH").locator("thead")).toHaveText("ForecastPickSo far");
+  await expect(card("Berlin, NH").locator("tbody :is(th, td)")).toHaveText([
+    "High",
+    "40°",
+    "Over 42°",
+    "41°",
+    "Losing",
+  ]);
+
+  // A city already on a screen opens the tuner there. It goes on the screen picked, and the
+  // others stay as they were.
+  await page.locator("[data-set-screens='4']").click();
+  const before = await plate(page, 3).channel.textContent();
+  await card("Berlin, NH").getByRole("button", { name: "Put Berlin, NH on a screen" }).click();
+  await expect(page.locator("#watchRoom .monitor").first().locator("#tuner")).toBeVisible();
+  await page.getByRole("button", { name: "Screen 2", exact: true }).click();
+  await expect(page.locator("#watchRoom .monitor").nth(1).locator("#tuner")).toBeVisible();
+  await page.locator("#tuner [data-channel=city]").click();
+  await expect(plate(page, 1).city).toHaveText("Berlin, NH");
+  await expect(plate(page, 1).channel).toHaveText("Nowcast");
+  await expect(plate(page, 3).channel).toHaveText(before!);
+  await expect(card("Berlin, NH")).toContainText("On screens 1 and 2");
+
+  // The player's other entry, then another player's, which the Pick tracker follows too.
+  await choose("Entry", /Your entry 2/);
+  await expect(card("Elmira, NY").locator(".pick-standing")).toHaveText("Won");
+  await card("Elmira, NY").getByRole("button", { name: "Add to favorites" }).click();
+  await choose("Entry", /NorEasterNed/);
+  await expect(card("Elmira, NY").locator(".pick-standing")).toHaveText("Winning");
+  await expect(card("Elmira, NY").getByRole("button", { name: "In favorites" })).toBeVisible();
+  await card("Elmira, NY").getByRole("button", { name: /^Put/ }).click();
+  await page.locator("#tuner [data-channel=entry]").click();
+  await expect(plate(page, 1).city).toHaveText("NorEasterNed");
+  await expect(plate(page, 1).channel).toHaveText("Pick tracker");
+
+  // A contest the player is not in shows every city, and one that has not started keeps the
+  // others' entries shut.
+  await choose("Contest", /Thin Air/);
+  await expect(panel.locator("h2")).toHaveText("Every city");
+  await expect(panel.locator(".city-card")).toHaveCount(2);
+  await choose("Contest", /Lake Effect/);
+  await panel.getByRole("button", { name: /^Entry:/ }).click();
+  await expect(panel).toContainText("1 other entry. You can open it when the contest starts");
+  await expect(panel).not.toContainText("GustyGus");
+  expect(asked).not.toContain("hidden");
+
+  // The contest's leaderboard marks the entry shown, says what each prize is worth and what is
+  // behind each pick's box, and opens the entry pressed.
+  await choose("Contest", /Chowda Fest/);
+  await panel.getByRole("button", { name: "Leaderboard" }).click();
+  const leaderboard = page.getByRole("dialog", { name: "Chowda Fest leaderboard" });
+  await expect(leaderboard.locator("tr[aria-current]")).toContainText("Your entry 1");
+  await expect(leaderboard.locator("tbody tr").first()).toContainText("35,000 sats");
+  await expect(leaderboard.locator("tbody tr").first()).toContainText("48.2 pts");
+  await leaderboard.locator("tr[aria-current] .board-box").hover();
+  await expect(leaderboard.locator(".board-note span")).toHaveText([
+    "Berlin, NH high",
+    "Forecast 40° · Pick Over 42° · So far 41°",
+    "Lost, and it can't change",
+  ]);
+  await page.keyboard.press("Escape");
+  await expect(leaderboard).toBeHidden();
+  await panel.getByRole("button", { name: "Leaderboard" }).click();
+  await leaderboard.getByRole("button", { name: "NorEasterNed" }).click();
+  await expect(leaderboard).toBeHidden();
+  await expect(panel.locator(".cities-rank")).toHaveText("1st of 3");
+  await expect(panel.locator("h2")).toHaveText("NorEasterNed");
+
+  // Only favorites hides the entry's other cities, through a reload, and a favorite city is one
+  // in every entry.
+  await panel.getByRole("button", { name: "★ Only favorites (1)" }).click();
+  await page.reload();
+  await expect(panel.locator(".city-card .city-name")).toHaveText(["Elmira, NY"]);
+  await choose("Entry", /Your entry 1/);
+  await expect(panel.locator(".city-card")).toHaveCount(0);
+  await expect(panel).toContainText("None of these cities is a favorite.");
+  await panel.getByRole("button", { name: "★ Only favorites (0)" }).click();
+  await expect(panel.locator(".city-card .city-name")).toHaveText(["Berlin, NH"]);
+
+  // The bar's contest turns the panel to it.
+  await page.locator("#roomContest").selectOption("Chowda Fest");
+  await expect(panel.locator(".cities-rank")).toHaveText("2nd of 3");
+});
+
+test("the chat's tab counts the messages missed while the cities are open", async ({ browser }) => {
+  // One relay for both players.
+  const events: unknown[] = [];
+  const open = new Map<(message: string) => void, string>();
+  const join = async () => {
+    const context = await browser.newContext();
+    await context.routeWebSocket(/^ws:\/\/127\.0\.0\.1:7448/, (socket) => {
+      const send = (message: string) => socket.send(message);
+      socket.onClose(() => open.delete(send));
+      socket.onMessage((raw) => {
+        const [verb, body] = JSON.parse(String(raw));
+        if (verb === "REQ") {
+          open.set(send, body);
+          for (const event of events) send(JSON.stringify(["EVENT", body, event]));
+          send(JSON.stringify(["EOSE", body]));
+        } else if (verb === "EVENT") {
+          events.push(body);
+          for (const [to, id] of open) to(JSON.stringify(["EVENT", id, body]));
+        }
+      });
+    });
+    const page = await context.newPage();
+    await page.goto("/");
+    await registerWithUsername(page, uniqueUsername(), "testPassword123!");
+    await page.locator("#watchPartyNavClick").click();
+    await page.locator('[data-side-tab="chat"]').click();
+    await expect(page.locator("#watchSend")).toBeEnabled({ timeout: 10000 });
+    return page;
+  };
+  const [reader, writer] = [await join(), await join()];
+  const say = async (text: string) => {
+    await writer.locator("#watchMessage").fill(text);
+    await writer.locator("#watchSend").click();
+    await expect(writer.locator("#watchMessages")).toContainText(text);
+  };
+  const tab = reader.locator('[data-side-tab="chat"]');
+  const badge = tab.locator(".chat-unread");
+
+  await say("Berlin is getting buried");
+  await expect(reader.locator("#watchMessages")).toContainText("Berlin is getting buried");
+  await reader.locator('[data-side-tab="cities"]').click();
+  await expect(badge).toBeHidden();
+
+  // Messages are timed to the second.
+  await reader.waitForTimeout(1_100);
+  await say("That wind better hold");
+  await say("Put it on screen 4");
+  await expect(badge).toHaveText("2");
+  await expect(tab).toHaveAccessibleName("Chat, 2 new");
+
+  await tab.click();
+  await expect(badge).toBeHidden();
+  await expect(reader.locator("#watchMessages li")).toHaveText([
+    /Berlin is getting buried/,
+    "New since you left",
+    /That wind better hold/,
+    /Put it on screen 4/,
+  ]);
 });
 
 test("a contest's fourth screen skips cameras that do not start, and leaves the player's own alone", async ({
@@ -310,17 +591,8 @@ test("a contest's fourth screen skips cameras that do not start, and leaves the 
 }) => {
   await page.clock.install();
   await page.route(/\.m3u8/, (route) => route.abort());
-  // The seeded contest is not live, so the page gets the list it has once one is.
-  await page.route("**/watch", async (route) => {
-    const response = await route.fetch();
-    const html = await response.text();
-    const id = html.match(/data-contest="([^"]+)"/)![1];
-    const cities = ["Boise, ID", "Seattle-Tacoma, WA", "Savannah, GA"].map((name) => ({ name, lat: 40, lon: -90 }));
-    const list = `<select id="roomContest"><option value="">Pick a contest</option><option value="${id}"
-      data-picked="1" data-cities='${JSON.stringify(cities)}'>Lake Effect</option></select>`;
-    await route.fulfill({ response, body: html.replace('<label class="switch">', `${list}$&`) });
-  });
-  await page.goto("/watch");
+  const cities = ["Boise, ID", "Seattle-Tacoma, WA", "Savannah, GA"];
+  await openWith(page, [{ id: "live", label: "Lake Effect", mine: ["m1"], cities, picked: 1 }]);
   const room = page.locator("#watchRoom");
   const fourth = room.locator(".monitor").nth(3);
   const plate = async () => [
@@ -333,25 +605,27 @@ test("a contest's fourth screen skips cameras that do not start, and leaves the 
   expect(["Seattle, WA", "Savannah, GA"]).toContain(first);
   expect(firstChannel).toBe("Street Level");
 
-  // Another screen's tuner, open meanwhile, keeps what the player picked in it.
+  // Another screen's tuner, open meanwhile, stays where the player has got to in it.
   const third = room.locator(".monitor").nth(2);
   await third.locator(".tune").click();
-  await third.locator("select[name=channel]").selectOption("regional");
+  await page.getByRole("button", { name: "Change city" }).click();
+  await page.getByRole("searchbox").fill("den");
   await page.clock.runFor(10_500);
   const [second, secondChannel] = await plate();
   expect([first, second].sort()).toEqual(["Savannah, GA", "Seattle, WA"]);
   expect(secondChannel).toBe("Street Level");
-  await expect(third.locator("select[name=channel]")).toHaveValue("regional");
+  await expect(page.getByRole("searchbox")).toHaveValue("den");
   await page.clock.runFor(10_500);
   expect((await plate())[1]).toBe("Nowcast");
+  await page.getByRole("button", { name: "Close" }).click();
 
   // A camera the player tunes to stays, started or not.
   await fourth.locator(".tune").click();
-  await fourth.locator("select[name=channel]").selectOption("cam");
-  await fourth.locator("select[name=cam]").selectOption("Denver, CO");
-  await fourth.getByRole("button", { name: "Tune in" }).click();
+  await page.locator("#tuner [data-channel=cam]").click();
+  const tuned = await plate();
+  expect(tuned[1]).toBe("Street Level");
   await page.clock.runFor(31_000);
-  expect(await plate()).toEqual(["Denver, CO", "Street Level"]);
+  expect(await plate()).toEqual(tuned);
 
   // A contest's camera that started stays too.
   await page.evaluate(() =>

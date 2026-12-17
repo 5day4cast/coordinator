@@ -6,7 +6,7 @@
 //! media folder for "Satellite Classics". Operators can switch either channel to a curated subset from
 //! `/admin/watch-videos`, persisted in the users SQLite database.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use sqlx::Row;
 use time::{format_description::well_known::Rfc3339, OffsetDateTime, UtcOffset};
@@ -15,7 +15,7 @@ use coordinator_core::satellite::{live_loop_options, loop_hours, LiveLoopOption}
 use coordinator_core::watch_videos::format_utc_hhmm;
 pub use coordinator_core::watch_videos::{
     parse_highlight_option, ChannelSelection, ChannelState, HighlightOption, WatchLoopItem,
-    WatchVideoChannel,
+    WatchLoops, WatchVideoChannel,
 };
 use coordinator_infra::{db::DBConnection, satellite_manifest::SatelliteManifest};
 
@@ -56,6 +56,20 @@ pub fn resolve_live_loops(
         .filter(|option| selection.is_selected(&option.key, option.default_enabled))
         .map(|option| resolve_live_option(&option, manifest))
         .collect()
+}
+
+/// Each region's own loops, for the "Satellite" channel, whichever ones "Orbit Today" plays.
+pub fn resolve_region_loops(
+    manifest: Option<&SatelliteManifest>,
+) -> BTreeMap<&'static str, Vec<WatchLoopItem>> {
+    let mut regions: BTreeMap<_, Vec<_>> = BTreeMap::new();
+    for option in live_loop_options().iter().filter(|o| o.default_enabled) {
+        regions
+            .entry(option.sector)
+            .or_default()
+            .push(resolve_live_option(option, manifest));
+    }
+    regions
 }
 
 /// Resolve the active "Satellite Classics" playlist from discovered media-folder URLs.
@@ -259,6 +273,23 @@ mod tests {
         assert_eq!(curated[0].url, "/satellite/eus/geocolor");
         assert_eq!(curated[1].url, "/satellite/ak/vapor");
         assert_eq!(curated[1].about, "GOES-18 · NOAA/NESDIS · Last 8 hours");
+    }
+
+    #[test]
+    fn every_region_has_its_own_loops() {
+        let regions = resolve_region_loops(None);
+        for (sector, ..) in coordinator_core::satellite::SECTORS {
+            let urls: Vec<_> = regions[sector].iter().map(|item| &item.url).collect();
+            assert_eq!(
+                urls,
+                [
+                    &format!("/satellite/{sector}/geocolor"),
+                    &format!("/satellite/{sector}/lightning")
+                ]
+            );
+        }
+        // A city outside every region gets the whole country.
+        assert_eq!(regions["conus"][0].title, "Continental US — GeoColor");
     }
 
     #[test]

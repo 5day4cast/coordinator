@@ -38,12 +38,16 @@ use crate::{
             progress::{pick_state, Trend},
             Leaderboard, Metric, Phase, PickProgress, PickState, FIRST_READ_WAIT,
         },
+        watch_videos::WatchLoops,
         Competition, Error, LedgerTotals, RefundProgress, Returned, SearchBy, UnenteredTickets,
         UnpaidTicket,
     },
     infra::{
         ndfd,
-        oracle::{AddEventEntry, ValueOptions},
+        oracle::{
+            AddEventEntry, EventRoundsResponse, ScoringRules, StreakPickOutcome, StreakPrediction,
+            StreakReading, ValueOptions,
+        },
         refresh_cache::Cached,
     },
     startup::AppState,
@@ -81,7 +85,7 @@ use crate::{
             },
             help::{help_page, help_page_with_terms},
             payouts::{payouts_page, RecoveryBackupNotice},
-            watch::{watch_page, Contests, TrackedEntry, TuningCity, TuningGroup, Viewer},
+            watch::{watch_page, TuningCity, Viewer, WatchContest},
         },
     },
 };
@@ -143,16 +147,11 @@ fn songs(state: &AppState) -> Vec<String> {
         .unwrap_or_default()
 }
 
-/// NOAA GOES loops ("Orbit Today") and curated highlight clips ("Satellite Classics") for the
-/// Watch party's satellite monitors.
-async fn watch_video_playlists(
-    state: &AppState,
-) -> (
-    Vec<crate::domain::watch_videos::WatchLoopItem>,
-    Vec<crate::domain::watch_videos::WatchLoopItem>,
-) {
+/// What the Watch party's satellite channels play.
+async fn watch_video_playlists(state: &AppState) -> WatchLoops {
     use crate::domain::watch_videos::{
-        resolve_highlight_loops, resolve_live_loops, ChannelSelection, WatchVideoChannel,
+        resolve_highlight_loops, resolve_live_loops, resolve_region_loops, ChannelSelection,
+        WatchVideoChannel,
     };
 
     let (live_state, highlights_state) = tokio::join!(
@@ -168,14 +167,17 @@ async fn watch_video_playlists(
         .map(|s| s.selection)
         .unwrap_or(ChannelSelection::Default);
 
-    let live = resolve_live_loops(state.satellite_manifest.as_ref(), &live_selection);
+    let manifest = state.satellite_manifest.as_ref();
     let folder_urls = state
         .loops
         .as_ref()
         .map(|loops| loops.files())
         .unwrap_or_default();
-    let highlights = resolve_highlight_loops(&folder_urls, &highlights_selection);
-    (live, highlights)
+    WatchLoops {
+        live: resolve_live_loops(manifest, &live_selection),
+        highlights: resolve_highlight_loops(&folder_urls, &highlights_selection),
+        regions: resolve_region_loops(manifest),
+    }
 }
 
 /// Content for htmx, or the whole page for a direct visit.
@@ -749,7 +751,7 @@ pub async fn watch_fragment(
 ) -> Response {
     let title = "Watch party · 5day4cast";
     let player = auth.as_ref().map(|auth| auth.pubkey);
-    let (viewer, (cities, contests, entries), (live_loops, highlights)) = tokio::join!(
+    let (viewer, contests, loops) = tokio::join!(
         watch_viewer(&state, auth),
         watch_lineup(&state, player),
         watch_video_playlists(&state),
@@ -758,34 +760,29 @@ pub async fn watch_fragment(
         &headers,
         &state,
         title,
-        watch_page(
-            WATCH_ROOM,
-            viewer,
-            &cities,
-            &contests,
-            &live_loops,
-            &highlights,
-            &entries,
-        ),
+        watch_page(WATCH_ROOM, viewer, &contests, &loops),
         Caching::Private,
     )
-}
-
-#[derive(serde::Serialize)]
-struct WatchLoopsResponse {
-    live: Vec<crate::domain::watch_videos::WatchLoopItem>,
-    highlights: Vec<crate::domain::watch_videos::WatchLoopItem>,
 }
 
 /// Live NOAA GOES loops and curated highlight clips as JSON, polled by open Watch party tabs so
 /// they pick up newly synced weather hashes and admin curation changes without reloading.
 pub async fn watch_loops_handler(State(state): State<Arc<AppState>>) -> Response {
-    let (live, highlights) = watch_video_playlists(&state).await;
     (
         [(header::CACHE_CONTROL, "public, max-age=30")],
-        Json(WatchLoopsResponse { live, highlights }),
+        Json(watch_video_playlists(&state).await),
     )
         .into_response()
+}
+
+/// The running contests as JSON, which an open Watch party reads again when one starts or ends,
+/// and when the player logs in.
+pub async fn watch_contests(
+    State(state): State<Arc<AppState>>,
+    MaybeAuth(auth): MaybeAuth,
+) -> Response {
+    let contests = watch_lineup(&state, auth.map(|auth| auth.pubkey)).await;
+    ([(header::CACHE_CONTROL, "no-store")], Json(contests)).into_response()
 }
 
 /// A player is known by their leaderboard name, else their username. A Nostr-extension account
@@ -828,12 +825,8 @@ pub async fn watch_search_cities(State(state): State<Arc<AppState>>) -> Response
     }
 }
 
-/// The cities the Watch party's monitors tune to, when the oracle's stations are cached in time,
-/// its contest list, and the player's entries the Pick tracker follows.
-async fn watch_lineup(
-    state: &AppState,
-    player: Option<PublicKey>,
-) -> (Vec<TuningGroup>, Contests, Vec<TrackedEntry>) {
+/// The contests the Watch party offers `player`, when the oracle's stations are cached in time.
+async fn watch_lineup(state: &AppState, player: Option<PublicKey>) -> Vec<WatchContest> {
     let now = now();
     let entries = async {
         let Some(player) = player else {
@@ -868,99 +861,87 @@ async fn watch_lineup(
     lineup(&competitions, &entries, &stations)
 }
 
-/// Each tuner lists the listed competitions still running, and the player's own running ones,
-/// which may be unlisted or a pool. The contest list offers the player's running contests with
-/// the cities they picked first, so screens their picks leave over show the contest's others,
-/// else every listed one being played. The Pick tracker offers each of the player's running
-/// entries, numbered when a contest has more than one.
+/// The listed competitions still running, and the player's own, which may be unlisted. A queue
+/// split into pools has no board of its own, so its pools stand in for it, and a competition that
+/// started without any players has nothing to watch.
 fn lineup(
     competitions: &[CompetitionView],
     entries: &[AddEventEntry],
     stations: &StationsById,
-) -> (Vec<TuningGroup>, Contests, Vec<TrackedEntry>) {
-    let running = |phase| matches!(phase, Phase::Upcoming | Phase::Live | Phase::AwaitingResult);
-    let listed = listed(competitions);
-    let mut groups: Vec<TuningGroup> = listed
-        .iter()
-        .filter(|competition| running(competition.phase))
-        .filter_map(|competition| tuning_group(competition, &competition.locations, stations))
-        .collect();
-
-    let mut picks: HashMap<String, HashSet<&str>> = HashMap::new();
-    for entry in entries {
-        picks
-            .entry(entry.event_id.to_string())
-            .or_default()
-            .extend(picked_stations(entry));
-    }
-    let mut picked = vec![];
-    let mut tracked = vec![];
-    for competition in competitions
-        .iter()
-        .filter(|competition| running(competition.phase))
-    {
-        let Some(picks) = picks.get(&competition.id) else {
-            continue;
-        };
-        let Some(group) = tuning_group(competition, &competition.locations, stations) else {
-            continue;
-        };
-        let (mut locations, others): (Vec<String>, Vec<String>) = competition
-            .locations
+) -> Vec<WatchContest> {
+    let listed: HashSet<String> = listed(competitions).into_iter().map(|c| c.id).collect();
+    let pools_of = |id: &str| {
+        competitions
             .iter()
-            .cloned()
-            .partition(|id| picks.contains(id.as_str()));
-        let picked_cities =
-            tuning_group(competition, &locations, stations).map_or(0, |yours| yours.cities.len());
-        locations.extend(others);
-        if let Some(yours) = tuning_group(competition, &locations, stations) {
-            picked.push(TuningGroup {
-                label: group.label.clone(),
-                picked: picked_cities,
-                ..yours
-            });
-        }
-        let theirs: Vec<&AddEventEntry> = entries
-            .iter()
-            .filter(|entry| entry.event_id.to_string() == competition.id)
-            .collect();
-        for (number, entry) in theirs.iter().enumerate() {
-            let locations: Vec<String> = picked_stations(entry).map(String::from).collect();
-            let Some(city) = tuning_group(competition, &locations, stations)
-                .and_then(|group| group.cities.into_iter().next())
-            else {
-                continue;
-            };
-            let label = if theirs.len() > 1 {
-                format!("{} · entry {}", group.label, number + 1)
-            } else {
-                group.label.clone()
-            };
-            tracked.push(TrackedEntry {
-                id: entry.id.to_string(),
-                label,
-                city,
-            });
-        }
-        if !groups.iter().any(|shown| shown.id == group.id) {
-            groups.push(group);
-        }
-    }
-
-    let contests = if picked.is_empty() {
-        Contests::Live(
-            listed
-                .iter()
-                .filter(|competition| competition.phase == Phase::Live)
-                .filter_map(|competition| {
-                    tuning_group(competition, &competition.locations, stations)
-                })
-                .collect(),
-        )
-    } else {
-        Contests::Picked(picked)
+            .filter(|c| matches!(&c.queue, Queue::Pool(pool) if pool.parent_id == id))
+            .count()
     };
-    (groups, contests, tracked)
+    competitions
+        .iter()
+        .filter(|competition| match competition.phase {
+            Phase::Upcoming => true,
+            Phase::Live | Phase::AwaitingResult => competition.total_entries > 0,
+            _ => false,
+        })
+        .filter(|competition| pools_of(&competition.id) == 0)
+        .filter_map(|competition| {
+            let mut mine: Vec<&AddEventEntry> = entries
+                .iter()
+                .filter(|entry| entry.event_id.to_string() == competition.id)
+                .collect();
+            // Ids are in the order the entries were made.
+            mine.sort_by_key(|entry| entry.id);
+            let (queue, pool) = match &competition.queue {
+                Queue::Pool(pool) if pools_of(&pool.parent_id) > 1 => {
+                    (Some(&pool.parent_id), Some(pool.label()))
+                }
+                Queue::Pool(pool) => (Some(&pool.parent_id), None),
+                _ => (None, None),
+            };
+            let public = [Some(&competition.id), queue]
+                .into_iter()
+                .flatten()
+                .any(|id| listed.contains(id));
+            if mine.is_empty() && !public {
+                return None;
+            }
+            let picks: HashSet<&str> = mine.iter().flat_map(|e| picked_stations(e)).collect();
+            let (picked, others): (Vec<&String>, Vec<&String>) = competition
+                .locations
+                .iter()
+                .partition(|id| picks.contains(id.as_str()));
+            let mut cities = tuning_cities(&picked, stations);
+            let picked = cities.len();
+            cities.extend(tuning_cities(&others, stations));
+            if cities.is_empty() {
+                return None;
+            }
+            // One with no name is labelled by its cities, as the lobby shows it.
+            let mut label = competition.name.clone().unwrap_or_else(|| {
+                let names: Vec<&str> = cities.iter().map(|city| city.name.as_str()).collect();
+                names.join(" · ")
+            });
+            let weekly = competition.streak.is_some();
+            for part in [weekly.then(|| "Survivor".to_owned()), pool]
+                .into_iter()
+                .flatten()
+            {
+                label = format!("{label} · {part}");
+            }
+            Some(WatchContest {
+                id: competition.id.clone(),
+                queue: queue.cloned(),
+                label,
+                weekly,
+                start: competition.start,
+                end: competition.end,
+                entries: competition.total_entries,
+                cities,
+                picked,
+                mine: mine.iter().map(|entry| entry.id.to_string()).collect(),
+            })
+        })
+        .collect()
 }
 
 /// The stations `entry` has a pick at.
@@ -974,41 +955,19 @@ fn picked_stations(entry: &AddEventEntry) -> impl Iterator<Item = &str> {
         .map(|choice| choice.stations.as_str())
 }
 
-/// The cities of `competition` at `locations`, which the oracle has stations for. One with no
-/// name is labelled by those cities, as the lobby shows it.
-fn tuning_group(
-    competition: &CompetitionView,
-    locations: &[String],
-    stations: &StationsById,
-) -> Option<TuningGroup> {
-    let cities: Vec<TuningCity> = locations
+/// The cities at `locations`, which the oracle has stations for.
+fn tuning_cities(locations: &[&String], stations: &StationsById) -> Vec<TuningCity> {
+    locations
         .iter()
         .filter_map(|id| {
-            let station = stations.get(id)?;
+            let station = stations.get(id.as_str())?;
+            let name = city_name(&station_name(stations, id)?);
             Some(TuningCity {
-                name: city_name(&station_name(stations, id)?),
-                lat: station.latitude,
-                lon: station.longitude,
+                station: Some((*id).clone()),
+                ..TuningCity::new(name, station.latitude, station.longitude)
             })
         })
-        .collect();
-    if cities.is_empty() {
-        return None;
-    }
-    let mut label = competition.name.clone().unwrap_or_else(|| {
-        let names: Vec<&str> = cities.iter().map(|city| city.name.as_str()).collect();
-        names.join(" · ")
-    });
-    // A pool has its queue's name and cities, and both can be in the tuners.
-    if let Queue::Pool(pool) = &competition.queue {
-        label = format!("{label} · {}", pool.label());
-    }
-    Some(TuningGroup {
-        id: competition.id.clone(),
-        label,
-        cities,
-        picked: 0,
-    })
+        .collect()
 }
 
 /// How it works: the rules and scoring the competition pages leave out.
@@ -2003,12 +1962,13 @@ pub async fn own_entry_detail_fragment(
     fragment(own_picks_detail(&id, &views, now), Caching::Private)
 }
 
-/// An entry's picks as the Watch party's Pick tracker channel shows them, on our WeatherStar's
+/// An entry's picks as the Watch party shows them, in its Cities panel and on our WeatherStar's
 /// `pick-tracker` screen, in the picks dialog's words. Public like the dialog, and like it
-/// without picks until the window opens.
+/// without picks until the window opens, except to the player who made them.
 pub async fn entry_progress(
     State(state): State<Arc<AppState>>,
     Path(entry_id): Path<Uuid>,
+    MaybeAuth(auth): MaybeAuth,
 ) -> Response {
     let entry = match state.coordinator.get_entry_by_id(entry_id).await {
         Ok(Some(entry)) => entry,
@@ -2044,13 +2004,110 @@ pub async fn entry_progress(
         board.phase,
         board.rows.iter().any(|row| row.standing.score > 0),
     );
-    (
-        [(header::CACHE_CONTROL, "no-store")],
-        Json(entry_progress_view(
-            &board, entry_id, opens_at, &prizes, &stations,
-        )),
-    )
-        .into_response()
+    let rules = competition.event_submission.scoring_rules();
+    let mut progress = entry_progress_view(&board, entry_id, opens_at, rules, &prizes, &stations);
+    let owner = auth.is_some_and(|auth| auth.pubkey.to_hex() == entry.pubkey);
+    if rules.is_streak() {
+        let season = state.coordinator.get_streak_rounds(competition.id).await;
+        let week = season
+            .inspect_err(|error| warn!("rounds of {}: {error}", competition.id))
+            .ok()
+            .and_then(|season| week_pick(&season, entry_id, owner, &stations));
+        let opening = || {
+            let pick = entry.entry_submission.opening_pick.as_ref()?;
+            let pick = pick.for_entry(entry_id);
+            survivor_line(
+                &pick.target,
+                &pick.metric,
+                pick.prediction,
+                None,
+                None,
+                &stations,
+            )
+        };
+        progress.picks = week
+            .or_else(|| owner.then(opening).flatten())
+            .into_iter()
+            .collect();
+    } else if owner && board.phase == Phase::Upcoming {
+        progress.picks = state
+            .leaderboards
+            .own_picks(&competition, &entry, FIRST_READ_WAIT)
+            .await
+            .iter()
+            .map(|pick| pick_line(pick, board.phase, &stations))
+            .collect();
+    }
+    ([(header::CACHE_CONTROL, "no-store")], Json(progress)).into_response()
+}
+
+/// A Survivor entry's pick of the week: the newest one whose round is closed, or that its player
+/// may see.
+fn week_pick(
+    season: &EventRoundsResponse,
+    entry_id: Uuid,
+    owner: bool,
+    stations: &StationsById,
+) -> Option<PickLine> {
+    season
+        .rounds
+        .iter()
+        .rev()
+        .filter(|round| owner || !round.status.private_picks())
+        .find_map(|round| {
+            let pick = round.picks.iter().find(|pick| pick.entry_id == entry_id)?;
+            let reading = round
+                .readings
+                .iter()
+                .find(|reading| reading.target == pick.target && reading.metric == pick.metric);
+            survivor_line(
+                &pick.target,
+                &pick.metric,
+                pick.prediction,
+                reading,
+                Some(pick.outcome),
+                stations,
+            )
+        })
+}
+
+/// A Survivor pick in the season page's words.
+fn survivor_line(
+    station_id: &str,
+    metric: &str,
+    prediction: StreakPrediction,
+    reading: Option<&StreakReading>,
+    outcome: Option<StreakPickOutcome>,
+    stations: &StationsById,
+) -> Option<PickLine> {
+    let metric = [Metric::TempHigh, Metric::TempLow, Metric::WindSpeed]
+        .into_iter()
+        .find(|known| known.id() == metric)?;
+    let side = match (metric, prediction) {
+        (Metric::WindSpeed, StreakPrediction::NotUnder) => "Windier",
+        (Metric::WindSpeed, StreakPrediction::NotOver) => "Calmer",
+        (_, StreakPrediction::NotUnder) => "Warmer",
+        (_, StreakPrediction::NotOver) => "Cooler",
+    };
+    let (standing, mark) = match outcome {
+        Some(StreakPickOutcome::Win) => ("Hit", PickMark::Right),
+        Some(StreakPickOutcome::Loss) => ("Miss", PickMark::Wrong),
+        Some(StreakPickOutcome::Push) => ("Didn't count", PickMark::Void),
+        Some(StreakPickOutcome::Pending) | None => ("Waiting for the result", PickMark::Open),
+    };
+    Some(PickLine {
+        city: line_city(stations, station_id),
+        stat: metric.id(),
+        call: format!("{side} than forecast"),
+        forecast: reading
+            .and_then(|reading| reading.baseline)
+            .map(|value| metric.short_value(value)),
+        now: reading
+            .and_then(|reading| reading.observed)
+            .map(|value| metric.short_value(value)),
+        standing,
+        mark: mark.class(),
+    })
 }
 
 #[derive(Debug, PartialEq, Serialize)]
@@ -2061,13 +2118,17 @@ struct EntryProgress {
     /// `3rd of 12`, and the points, once there are picks.
     place: Option<String>,
     points: Option<u64>,
+    /// The points as the leaderboard shows them: `53.5 pts`.
+    score: Option<String>,
     /// The sats the entry's place would win if the result were the scores now, once a prize
     /// is won by rank and anyone has scored.
     winnings: Option<u64>,
     /// The nearest place above that would win more, when there is one.
     next_prize: Option<NextPrize>,
-    /// The points the entry leads the next one by, when its place would win the most.
+    /// The points the entry leads the next one by, when its place would win the most, and as the
+    /// leaderboard shows them.
     lead: Option<u64>,
+    lead_score: Option<String>,
     picks: Vec<PickLine>,
 }
 
@@ -2075,6 +2136,8 @@ struct EntryProgress {
 struct NextPrize {
     /// How far behind that place the entry is, 0 when only the tiebreak separates them.
     points: u64,
+    /// The points as the leaderboard shows them: `36.8 pts`.
+    score: String,
     sats: u64,
 }
 
@@ -2085,6 +2148,8 @@ struct PickLine {
     stat: &'static str,
     /// `Over 52°F`
     call: String,
+    /// The forecast the pick was made against: `52°`.
+    forecast: Option<String>,
     /// The reading so far: `54°`.
     now: Option<String>,
     /// `Locked in`
@@ -2093,11 +2158,39 @@ struct PickLine {
     mark: &'static str,
 }
 
+fn line_city(stations: &StationsById, station_id: &str) -> String {
+    station_name(stations, station_id)
+        .map(|name| city_name(&name))
+        .unwrap_or_else(|| station_id.to_owned())
+}
+
+fn pick_line(pick: &PickProgress, phase: Phase, stations: &StationsById) -> PickLine {
+    PickLine {
+        city: line_city(stations, &pick.station_id),
+        stat: pick.metric.id(),
+        call: pick_text(pick.metric, pick.forecast, pick.rule, &pick.pick),
+        forecast: pick.forecast.map(|value| pick.metric.short_value(value)),
+        now: pick.observed.map(|value| pick.metric.short_value(value)),
+        standing: mark_word(mark(pick), phase),
+        mark: mark(pick).class(),
+    }
+}
+
+/// An entry's score as the leaderboard shows it; a Survivor's is its weeks.
+fn score_text(rules: ScoringRules, score: u64) -> String {
+    if rules.is_streak() {
+        rules.format_points(score)
+    } else {
+        rules.format_score(score)
+    }
+}
+
 /// `prizes` are what each place would win now, in payout order, as the leaderboard's rows are.
 fn entry_progress_view(
     board: &Leaderboard,
     entry_id: Uuid,
     opens_at: OffsetDateTime,
+    rules: ScoringRules,
     prizes: &[u64],
     stations: &StationsById,
 ) -> EntryProgress {
@@ -2109,38 +2202,34 @@ fn entry_progress_view(
     let prize = |place: usize| prizes.get(place).copied().unwrap_or(0);
     let score = |place: usize| board.rows[place].standing.score;
     let paying = place.filter(|_| !prizes.is_empty());
+    let lead = paying
+        .filter(|&place| place == 0)
+        .and_then(|_| board.rows.get(1))
+        .map(|next| score(0).saturating_sub(next.standing.score));
     EntryProgress {
         opens_at,
         place: row.map(|row| format!("{} of {}", ordinal(row.standing.rank), board.rows.len())),
         points: row.map(|row| row.standing.score),
+        score: row.map(|row| score_text(rules, row.standing.score)),
         winnings: paying.map(prize),
         next_prize: paying.and_then(|place| {
             let above = (0..place)
                 .rev()
                 .find(|&above| prize(above) > prize(place))?;
+            let points = score(above).saturating_sub(score(place));
             Some(NextPrize {
-                points: score(above).saturating_sub(score(place)),
+                points,
+                score: score_text(rules, points),
                 sats: prize(above),
             })
         }),
-        lead: paying
-            .filter(|&place| place == 0)
-            .and_then(|_| board.rows.get(1))
-            .map(|next| score(0).saturating_sub(next.standing.score)),
+        lead,
+        lead_score: lead.map(|lead| score_text(rules, lead)),
         picks: row
             .map(|row| row.picks.as_slice())
             .unwrap_or_default()
             .iter()
-            .map(|pick| PickLine {
-                city: station_name(stations, &pick.station_id)
-                    .map(|name| city_name(&name))
-                    .unwrap_or_else(|| pick.station_id.clone()),
-                stat: pick.metric.id(),
-                call: pick_text(pick.metric, pick.forecast, pick.rule, &pick.pick),
-                now: pick.observed.map(|value| pick.metric.short_value(value)),
-                standing: mark_word(mark(pick), board.phase),
-                mark: mark(pick).class(),
-            })
+            .map(|pick| pick_line(pick, board.phase, stations))
             .collect(),
     }
 }
@@ -2173,6 +2262,16 @@ pub async fn contest_board(
     };
     let stations = stations_by_id(stations.value().map(Vec::as_slice).unwrap_or_default());
     let view = super::views::competition_view(&competition, now());
+    let lines: Vec<Vec<PickLine>> = board
+        .rows
+        .iter()
+        .map(|row| {
+            let picks = row.picks.iter();
+            picks
+                .map(|pick| pick_line(pick, board.phase, &stations))
+                .collect()
+        })
+        .collect();
     let board = leaderboard_view(&board, &competition.event_submission.locations, &stations);
     let scored = ran(board.phase) && view.has_ranked_prizes();
     let prizes: Vec<u64> = if scored {
@@ -2191,7 +2290,13 @@ pub async fn contest_board(
     (
         [(header::CACHE_CONTROL, "no-store")],
         Json(contest_board_view(
-            &board, view.start, scored, &prizes, &money,
+            &board,
+            view.start,
+            scored,
+            view.scoring_rules,
+            &prizes,
+            &money,
+            lines,
         )),
     )
         .into_response()
@@ -2222,10 +2327,14 @@ struct StandingsRow {
     place: Option<String>,
     player: String,
     points: Option<i32>,
+    /// The points as the leaderboard shows them: `91.9 pts`.
+    score: Option<String>,
     /// What the row's place would win if the result were the scores now.
     sats: Option<u64>,
     /// Each pick's class, as the leaderboard colours it: `is-right`.
     picks: Vec<&'static str>,
+    /// The same picks in full, for the Watch party's leaderboard.
+    lines: Vec<PickLine>,
 }
 
 #[derive(Debug, PartialEq, Serialize)]
@@ -2268,16 +2377,19 @@ struct Side {
 }
 
 /// `scored`: the entries have scores, as the leaderboard shows them; `money`: what each place
-/// would win now, in the rows' order.
+/// would win now, and `lines` each entry's picks, both in the rows' order.
 fn contest_board_view(
     board: &LeaderboardView,
     opens_at: OffsetDateTime,
     scored: bool,
+    rules: ScoringRules,
     prizes: &[u64],
     money: &[u64],
+    lines: Vec<Vec<PickLine>>,
 ) -> ContestBoard {
     // Until someone scores, everyone would share first place: no places yet.
     let ranked = scored && board.rows.iter().any(|row| row.score != 0);
+    let mut lines = lines.into_iter();
     ContestBoard {
         opens_at,
         status: match board.phase {
@@ -2297,8 +2409,10 @@ fn contest_board_view(
                 place: ranked.then(|| ordinal(row.rank)),
                 player: row.player.clone(),
                 points: scored.then_some(row.score),
+                score: scored.then(|| score_text(rules, row.score.max(0).unsigned_abs().into())),
                 sats: money.get(position).copied(),
                 picks: row.picks.iter().map(|square| square.mark.class()).collect(),
+                lines: lines.next().unwrap_or_default(),
             })
             .collect(),
         cities: board
@@ -2466,35 +2580,131 @@ mod tests {
         }
     }
 
+    fn season_rules() -> serde_json::Value {
+        serde_json::json!({
+            "total_rounds": 12, "round_interval_secs": 604_800, "observation_window_secs": 86_400
+        })
+    }
+
+    /// Each contest's label, cities, how many of them the player picked, and the player's entries.
+    fn watched(contests: &[WatchContest]) -> Vec<(&str, Vec<&str>, usize, usize)> {
+        contests
+            .iter()
+            .map(|contest| {
+                let cities = contest.cities.iter().map(|city| city.name.as_str());
+                (
+                    contest.label.as_str(),
+                    cities.collect(),
+                    contest.picked,
+                    contest.mine.len(),
+                )
+            })
+            .collect()
+    }
+
     #[test]
-    fn the_watch_party_tunes_to_the_cities_of_competitions_still_running() {
+    fn the_watch_party_offers_the_listed_competitions_still_running() {
         let mut named = view("a", Phase::Live, -5);
         named.name = Some("Lake Effect".into());
         // The oracle doesn't list KXXX, so it is left out.
         named.locations = vec!["KBUF".into(), "KXXX".into()];
         let mut unnamed = view("b", Phase::Upcoming, 60);
         unnamed.locations = vec!["KBUF".into(), "KSYR".into()];
+        unnamed.total_entries = 0;
         let mut scored = view("c", Phase::Scored, -60);
-        scored.name = Some("Over".into());
         scored.locations = vec!["KSYR".into()];
+        let mut unlisted = named.clone();
+        (unlisted.id, unlisted.unlisted) = ("d".into(), true);
+        let mut empty = named.clone();
+        empty.id = "e".into();
+        empty.total_entries = 0;
 
-        let (groups, contests, _) = lineup(&[named, unnamed, scored], &[], &upstate());
-        let labels: Vec<&str> = groups.iter().map(|group| group.label.as_str()).collect();
-        assert_eq!(labels, ["Lake Effect", "Buffalo, NY · Syracuse, NY"]);
+        let contests = lineup(&[named, unnamed, scored, unlisted, empty], &[], &upstate());
         assert_eq!(
-            groups[0].cities,
-            [TuningCity {
-                name: "Buffalo, NY".into(),
-                lat: 42.94,
-                lon: -78.73,
-            }]
+            watched(&contests),
+            [
+                ("Lake Effect", vec!["Buffalo, NY"], 0, 0),
+                (
+                    "Buffalo, NY · Syracuse, NY",
+                    vec!["Buffalo, NY", "Syracuse, NY"],
+                    0,
+                    0
+                ),
+            ]
         );
-        // Without a running entry, the contest list is what is being played.
-        assert_eq!(contests, Contests::Live(vec![groups[0].clone()]));
+        assert_eq!(contests[0].cities[0].station.as_deref(), Some("KBUF"));
+        assert_eq!(contests[0].cities[0].region, Some("ne"));
+    }
+
+    /// A queue split into pools has an empty board, so its pools are what there is to watch.
+    #[test]
+    fn a_queues_pools_stand_in_for_it() {
+        use crate::templates::pages::competitions::{PoolOf, QueueView};
+
+        let contest = |id: &str, queue| {
+            let mut contest = view(id, Phase::Live, -5);
+            contest.name = Some("Chowda Fest".into());
+            contest.locations = vec!["KBUF".into()];
+            contest.queue = queue;
+            contest
+        };
+        let pool = |id: &str, parent: &str, index| {
+            let parent_id = parent.to_owned();
+            contest(
+                id,
+                Queue::Pool(PoolOf {
+                    parent_id,
+                    index: Some(index),
+                }),
+            )
+        };
+        let queued = |id: &str| {
+            contest(
+                id,
+                Queue::Queued(QueueView {
+                    min_players: None,
+                    max_players: 20,
+                    entries: None,
+                    max_entries: None,
+                    held: None,
+                    pools: vec![],
+                }),
+            )
+        };
+        let mut hidden = queued("hidden");
+        hidden.unlisted = true;
+        let competitions = [
+            queued("one"),
+            pool("one-1", "one", 0),
+            queued("two"),
+            pool("two-1", "two", 0),
+            pool("two-2", "two", 1),
+            hidden,
+            pool("hidden-1", "hidden", 0),
+        ];
+        let contests = lineup(&competitions, &[], &upstate());
+        let shown: Vec<_> = contests
+            .iter()
+            .map(|contest| {
+                (
+                    contest.id.as_str(),
+                    contest.queue.as_deref(),
+                    &*contest.label,
+                )
+            })
+            .collect();
+        assert_eq!(
+            shown,
+            [
+                ("one-1", Some("one"), "Chowda Fest"),
+                ("two-1", Some("two"), "Chowda Fest · Pool 1"),
+                ("two-2", Some("two"), "Chowda Fest · Pool 2"),
+            ]
+        );
     }
 
     #[test]
-    fn the_watch_partys_contests_are_the_cities_a_player_picked() {
+    fn the_watch_party_puts_a_players_own_cities_first() {
         let lake = "0193f3a0-0000-7000-8000-000000000001";
         let unlisted = "0193f3a0-0000-7000-8000-000000000002";
         let scored = "0193f3a0-0000-7000-8000-000000000003";
@@ -2504,55 +2714,47 @@ mod tests {
             view(scored, Phase::Scored, -60),
         ];
         competitions[0].name = Some("Lake Effect".into());
+        competitions[0].streak = serde_json::from_value(season_rules()).unwrap();
         for competition in &mut competitions {
             competition.locations = vec!["KBUF".into(), "KSYR".into()];
         }
         competitions[1].unlisted = true;
+        let second = AddEventEntry {
+            id: Uuid::from_u128(2),
+            ..submission(lake, &["KSYR"])
+        };
+        let first = AddEventEntry {
+            id: Uuid::from_u128(1),
+            ..submission(lake, &["KSYR"])
+        };
         let entries = [
-            submission(lake, &["KSYR"]),
+            second,
+            first,
             submission(unlisted, &["KBUF", "KSYR"]),
             submission(scored, &["KBUF"]),
         ];
 
-        let (groups, contests, tracked) = lineup(&competitions, &entries, &upstate());
-        let Contests::Picked(picked) = contests else {
-            panic!("a player with running entries watches their picks");
-        };
-        let shown: Vec<(&str, Vec<&str>, usize)> = picked
-            .iter()
-            .map(|contest| {
-                let cities = contest.cities.iter().map(|city| city.name.as_str());
-                (contest.label.as_str(), cities.collect(), contest.picked)
-            })
-            .collect();
+        let contests = lineup(&competitions, &entries, &upstate());
         assert_eq!(
-            shown,
+            watched(&contests),
             [
-                ("Lake Effect", vec!["Syracuse, NY", "Buffalo, NY"], 1),
+                (
+                    "Lake Effect · Survivor",
+                    vec!["Syracuse, NY", "Buffalo, NY"],
+                    1,
+                    2
+                ),
                 (
                     "Buffalo, NY · Syracuse, NY",
                     vec!["Buffalo, NY", "Syracuse, NY"],
-                    2
+                    2,
+                    1
                 ),
             ]
         );
-        // Each tuner has every city of the player's contests, the unlisted one too.
-        let tuned: Vec<(&str, usize)> = groups
-            .iter()
-            .map(|group| (group.id.as_str(), group.cities.len()))
-            .collect();
-        assert_eq!(tuned, [(lake, 2), (unlisted, 2)]);
-        // The Pick tracker follows the running entries, at the first city each picked.
-        let followed: Vec<(&str, &str)> = tracked
-            .iter()
-            .map(|entry| (entry.label.as_str(), entry.city.name.as_str()))
-            .collect();
         assert_eq!(
-            followed,
-            [
-                ("Lake Effect", "Syracuse, NY"),
-                ("Buffalo, NY · Syracuse, NY", "Buffalo, NY")
-            ]
+            contests[0].mine,
+            [Uuid::from_u128(1), Uuid::from_u128(2)].map(|id| id.to_string())
         );
     }
 
@@ -2720,9 +2922,17 @@ mod tests {
         };
         let opens_at = OffsetDateTime::UNIX_EPOCH;
 
-        let progress = entry_progress_view(&board, entry_id, opens_at, &[700, 300], &upstate());
+        let progress = entry_progress_view(
+            &board,
+            entry_id,
+            opens_at,
+            ScoringRules::Showdown,
+            &[700, 300],
+            &upstate(),
+        );
         assert_eq!(progress.place.as_deref(), Some("2nd of 2"));
         assert_eq!(progress.points, Some(10));
+        assert_eq!(progress.score.as_deref(), Some("1.0 pts"));
         // Second place's prize, or nothing at a place no prize pays, and how far behind the
         // place above it is, which first place leads by.
         assert_eq!(progress.winnings, Some(300));
@@ -2730,21 +2940,38 @@ mod tests {
             progress.next_prize,
             Some(NextPrize {
                 points: 10,
+                score: "1.0 pts".into(),
                 sats: 700
             })
         );
         assert_eq!(progress.lead, None);
-        let out = entry_progress_view(&board, entry_id, opens_at, &[1000], &upstate());
+        let out = entry_progress_view(
+            &board,
+            entry_id,
+            opens_at,
+            ScoringRules::Showdown,
+            &[1000],
+            &upstate(),
+        );
         assert_eq!(out.winnings, Some(0));
         assert_eq!(
             out.next_prize,
             Some(NextPrize {
                 points: 10,
+                score: "1.0 pts".into(),
                 sats: 1000
             })
         );
-        let first = entry_progress_view(&board, leader, opens_at, &[700, 300], &upstate());
+        let first = entry_progress_view(
+            &board,
+            leader,
+            opens_at,
+            ScoringRules::Showdown,
+            &[700, 300],
+            &upstate(),
+        );
         assert_eq!((first.next_prize, first.lead), (None, Some(10)));
+        assert_eq!(first.lead_score.as_deref(), Some("1.0 pts"));
         assert_eq!(
             progress.picks,
             [
@@ -2752,6 +2979,7 @@ mod tests {
                     city: "Buffalo, NY".into(),
                     stat: "temp_high",
                     call: "Over 52°F".into(),
+                    forecast: Some("52°".into()),
                     now: Some("54°".into()),
                     standing: "Locked in",
                     mark: "is-right",
@@ -2760,6 +2988,7 @@ mod tests {
                     city: "Syracuse, NY".into(),
                     stat: "wind_speed",
                     call: "Exactly 52 knots".into(),
+                    forecast: Some("52 kt".into()),
                     now: None,
                     standing: "No reading yet",
                     mark: "is-open",
@@ -2770,19 +2999,81 @@ mod tests {
         board.phase = Phase::Upcoming;
         board.rows[0].picks.clear();
         board.rows[1].picks.clear();
-        let progress = entry_progress_view(&board, entry_id, opens_at, &[], &upstate());
+        let progress = entry_progress_view(
+            &board,
+            entry_id,
+            opens_at,
+            ScoringRules::Showdown,
+            &[],
+            &upstate(),
+        );
         assert_eq!(
             progress,
             EntryProgress {
                 opens_at,
                 place: None,
                 points: None,
+                score: None,
                 winnings: None,
                 next_prize: None,
                 lead: None,
+                lead_score: None,
                 picks: vec![],
             }
         );
+    }
+
+    /// A Survivor entry's picks are the season's, and an open week's shows to its player alone.
+    #[test]
+    fn a_survivor_entry_shows_its_pick_of_the_week() {
+        let entry_id = Uuid::from_u128(7);
+        let round = |number: u32, status: &str, outcome: &str, observed: Option<f64>| {
+            serde_json::json!({
+                "round_number": number,
+                "status": status,
+                "open_at": "2026-12-14T00:00:00Z",
+                "start_observation_date": "2026-12-20T00:00:00Z",
+                "end_observation_date": "2026-12-21T00:00:00Z",
+                "readings": [{
+                    "target": "KBUF", "metric": "temp_low", "baseline": 20.0, "observed": observed
+                }],
+                "picks": [{
+                    "round_number": number, "entry_id": entry_id, "target": "KBUF",
+                    "metric": "temp_low", "prediction": "not_over",
+                    "submitted_at": "2026-12-15T00:00:00Z", "outcome": outcome,
+                    "margin_tenths": 0
+                }],
+            })
+        };
+        let season = |rounds: Vec<serde_json::Value>| -> EventRoundsResponse {
+            serde_json::from_value(serde_json::json!({
+                "event_id": entry_id,
+                "streak": season_rules(),
+                "standings": [],
+                "rounds": rounds,
+            }))
+            .unwrap()
+        };
+        let settled = round(1, "settled", "win", Some(18.0));
+        let weeks = season(vec![settled, round(2, "open", "pending", None)]);
+
+        let theirs = week_pick(&weeks, entry_id, false, &upstate()).unwrap();
+        assert_eq!(
+            theirs,
+            PickLine {
+                city: "Buffalo, NY".into(),
+                stat: "temp_low",
+                call: "Cooler than forecast".into(),
+                forecast: Some("20°".into()),
+                now: Some("18°".into()),
+                standing: "Hit",
+                mark: "is-right",
+            }
+        );
+        let mine = week_pick(&weeks, entry_id, true, &upstate()).unwrap();
+        assert_eq!((mine.standing, mine.now), ("Waiting for the result", None));
+        let open = season(vec![round(1, "open", "pending", None)]);
+        assert_eq!(week_pick(&open, entry_id, false, &upstate()), None);
     }
 
     /// The Standings screen places the rows once anyone has scored, ties sharing a place, with
@@ -2817,19 +3108,27 @@ mod tests {
         };
         let opens_at = OffsetDateTime::UNIX_EPOCH;
 
-        let standings = contest_board_view(&board, opens_at, true, &[700, 300], &[700, 300]);
+        let standings = contest_board_view(
+            &board,
+            opens_at,
+            true,
+            ScoringRules::Showdown,
+            &[700, 300],
+            &[700, 300],
+            vec![],
+        );
         assert_eq!(standings.status, Some("Live"));
         let places: Vec<_> = standings
             .rows
             .iter()
-            .map(|row| (row.place.as_deref(), row.points, row.sats))
+            .map(|row| (row.place.as_deref(), row.score.as_deref(), row.sats))
             .collect();
         assert_eq!(
             places,
             [
-                (Some("1st"), Some(20), Some(700)),
-                (Some("2nd"), Some(10), Some(300)),
-                (Some("2nd"), Some(10), None),
+                (Some("1st"), Some("2.0 pts"), Some(700)),
+                (Some("2nd"), Some("1.0 pts"), Some(300)),
+                (Some("2nd"), Some("1.0 pts"), None),
             ]
         );
         assert_eq!(standings.rows[0].picks, ["is-right"]);
@@ -2868,7 +3167,16 @@ mod tests {
                 Some(1),
             ),
         ];
-        let cities = contest_board_view(&board, opens_at, true, &[], &[]).cities;
+        let cities = contest_board_view(
+            &board,
+            opens_at,
+            true,
+            ScoringRules::Showdown,
+            &[],
+            &[],
+            vec![],
+        )
+        .cities;
         let covers = |line: &CityLine| {
             line.sides
                 .iter()
@@ -2891,7 +3199,16 @@ mod tests {
 
         // The low has 0.4° to fall before Under is right, and the high 1.4° to rise before Over
         // is; a row without a reading is no close call.
-        let calls = contest_board_view(&board, opens_at, true, &[], &[]).close_calls;
+        let calls = contest_board_view(
+            &board,
+            opens_at,
+            true,
+            ScoringRules::Showdown,
+            &[],
+            &[],
+            vec![],
+        )
+        .close_calls;
         let call = |call: &CloseCall| {
             format!(
                 "{} {} {} from {}: {} gain, {} lose",
@@ -2908,7 +3225,15 @@ mod tests {
 
         // Once the result is final, no reading can leave its side.
         board.phase = Phase::Scored;
-        let final_board = contest_board_view(&board, opens_at, true, &[], &[]);
+        let final_board = contest_board_view(
+            &board,
+            opens_at,
+            true,
+            ScoringRules::Showdown,
+            &[],
+            &[],
+            vec![],
+        );
         assert!(final_board.cities.iter().all(|line| line.locked));
         assert!(final_board.close_calls.is_empty());
 
@@ -2917,7 +3242,15 @@ mod tests {
             row.score = 0;
         }
         board.phase = Phase::Upcoming;
-        let standings = contest_board_view(&board, opens_at, true, &[700, 300], &[]);
+        let standings = contest_board_view(
+            &board,
+            opens_at,
+            true,
+            ScoringRules::Showdown,
+            &[700, 300],
+            &[],
+            vec![],
+        );
         assert_eq!(standings.status, None);
         assert!(standings
             .rows

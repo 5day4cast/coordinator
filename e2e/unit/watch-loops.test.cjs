@@ -106,112 +106,40 @@ test("Orbit Today and Satellite Classics offer independently and refresh live UR
   assert.equal(bundle.roomOffered("highlights"), true);
 });
 
-test("roomSyncChannels adds newly available channels and falls back emptied monitors to hourly", async () => {
-  class FakeOption {
-    constructor(text, value) {
-      this.text = text;
-      this.value = value;
-    }
-  }
-  const select = {
-    value: "highlights",
-    options: [],
-    replaceChildren(...items) {
-      this.options = items;
-    },
-  };
-  const fakeMonitor = {
-    querySelector: (sel) => (sel === "select[name=channel]" ? select : null),
-  };
-  const fakeRoom = {
-    isConnected: true,
-    querySelectorAll: (sel) => (sel === ".monitor" ? [fakeMonitor] : []),
-  };
-  const state = {
-    screens: 1,
-    order: [0],
-    monitors: [{ channel: "highlights", city: "Chicago, IL", lat: 41.96, lon: -87.93 }],
-  };
-
-  let payload = {
-    live: [{ url: "/satellite/conus/geocolor", title: "CONUS", about: "Live" }],
-    highlights: [{ url: "https://media.example/a.mp4", title: "A", about: "2020" }],
-  };
-  const bundle = loadBundle(
+test("a monitor leaves a loop channel that a refresh empties, rather than sit on a blank screen", async () => {
+  const clip = { url: "/satellite/conus/geocolor", title: "CONUS", about: "Live" };
+  let payload = { live: [clip], highlights: [clip], regions: { conus: [clip] } };
+  const { roomRefreshLoops, roomLeaveEmptied } = loadBundle(
     ["pages/watch/watch.js"],
-    {
-      Option: FakeOption,
-      fetch: async () => ({ ok: true, json: async () => payload }),
-    },
-    ["roomRefreshLoops", "roomSyncChannels"],
+    { fetch: async () => ({ ok: true, json: async () => payload }) },
+    ["roomRefreshLoops", "roomLeaveEmptied"],
   );
+  const room = { isConnected: true, querySelectorAll: () => [] };
+  const state = { monitors: ["highlights", "loops", "satellite", "city"].map((channel) => ({ channel })) };
 
-  // When highlights are present, both loops and highlights appear in the dropdown.
-  await bundle.roomRefreshLoops(fakeRoom, { force: true });
-  bundle.roomSyncChannels(fakeRoom, state);
-  const values = select.options.map((opt) => opt.value);
-  assert.equal(values.includes("loops"), true);
-  assert.equal(values.includes("highlights"), true);
-  assert.equal(state.monitors[0].channel, "highlights");
+  await roomRefreshLoops(room, { force: true });
+  assert.equal(roomLeaveEmptied(state), false);
 
-  // If highlights are cleared, the option disappears and the monitor falls back to hourly
-  // instead of sitting on a blank screen.
   payload = { ...payload, highlights: [] };
-  await bundle.roomRefreshLoops(fakeRoom, { force: true });
-  // Stub roomRender/roomSave inside a fresh load isn't needed if we test the state transition via
-  // roomSyncChannels when roomRender is guarded; verify the dropdown & channel fallback directly.
-  let rendered = false;
-  const bundle2 = loadBundle(
-    ["pages/watch/watch.js"],
-    {
-      Option: FakeOption,
-      URLSearchParams,
-      localStorage: { setItem() {} },
-      fetch: async () => ({ ok: true, json: async () => payload }),
-    },
-    ["roomRefreshLoops", "roomSyncChannels"],
+  await roomRefreshLoops(room, { force: true });
+  assert.equal(roomLeaveEmptied(state), true);
+  assert.deepEqual(
+    state.monitors.map(({ channel }) => channel),
+    ["hourly", "loops", "satellite", "city"],
   );
-  // Make fakeRoom support roomRender queries minimally:
-  const noopEl = () => ({
-    dataset: {},
-    classList: { toggle() {} },
-    querySelectorAll: () => [],
-    querySelector: () => noopEl(),
-    style: {},
-    options: [{ value: "Chicago, IL" }],
-    setAttribute() {},
-    removeAttribute() {},
-    addEventListener() {},
-    removeEventListener() {},
-    pause() {},
-    load() {},
-    append() {},
-    replaceChildren() {},
-  });
-  const renderRoom = {
-    isConnected: true,
-    classList: { toggle() {} },
-    querySelector: (sel) => {
-      if (sel === ".wall") return { dataset: {} };
-      return noopEl();
-    },
-    querySelectorAll: (sel) => {
-      if (sel === ".master-tile") return [noopEl()];
-      if (sel === ".monitor") {
-        rendered = true;
-        return [
-          {
-            ...noopEl(),
-            querySelector: (s) => (s === "select[name=channel]" ? select : noopEl()),
-          },
-        ];
-      }
-      return [];
-    },
-  };
-  await bundle2.roomRefreshLoops(renderRoom, { force: true });
-  bundle2.roomSyncChannels(renderRoom, state);
-  assert.equal(rendered, true);
-  assert.equal(state.monitors[0].channel, "hourly");
-  assert.equal(select.options.some((opt) => opt.value === "highlights"), false);
+});
+
+test("Satellite plays the loops of the region around its city, or of the whole country", async () => {
+  const { roomRefreshLoops, roomLoopKind, roomPlateText } = loadBundle(
+    ["pages/watch/watch.js"],
+    { fetch: async () => ({ ok: true, json: async () => ({ regions: { ne: [{}], conus: [{}] } }) }) },
+    ["roomRefreshLoops", "roomLoopKind", "roomPlateText"],
+  );
+  await roomRefreshLoops({ isConnected: true, querySelectorAll: () => [] }, { force: true });
+  const berlin = { city: "Berlin, NH", region: "ne", channel: "satellite" };
+  assert.equal(roomLoopKind(berlin), "ne");
+  assert.equal(roomLoopKind({ ...berlin, region: null }), "conus");
+  assert.equal(roomLoopKind({ ...berlin, channel: "loops" }), "live");
+  assert.equal(roomLoopKind({ ...berlin, channel: "city" }), null);
+  assert.deepEqual([...roomPlateText(berlin)], ["Berlin, NH", "Satellite"]);
 });
