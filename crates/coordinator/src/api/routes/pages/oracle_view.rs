@@ -135,11 +135,7 @@ pub fn station_cities(stations: &[Station]) -> Vec<TuningCity> {
     cities.dedup_by(|later, first| later.0 == first.0);
     cities
         .into_iter()
-        .map(|(name, _, station)| TuningCity {
-            name,
-            lat: station.latitude,
-            lon: station.longitude,
-        })
+        .map(|(name, _, station)| TuningCity::new(name, station.latitude, station.longitude))
         .collect()
 }
 

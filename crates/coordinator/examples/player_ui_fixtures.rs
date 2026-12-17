@@ -8,6 +8,7 @@ use coordinator::{
     api::satellite::sector_loop,
     domain::{
         leaderboard::{Metric, Phase, PickProgress, PickState, Rule},
+        watch_videos::WatchLoops,
         ContractFunding, EntryPayment, LedgerEntry, LedgerEscrow, LedgerPayout, LedgerTotals,
         PayoutState, RefundProgress, Returned,
     },
@@ -32,7 +33,7 @@ use coordinator::{
             },
             entries::EntryRow,
             entries_page, help_page,
-            watch::{Contests, Viewer},
+            watch::Viewer,
             watch_page,
         },
         shared_map::{lat_lon_to_svg, StationPin},
@@ -419,15 +420,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         ("entries", entries),
         (
             "watch",
-            watch_page(
-                "lobby",
-                Viewer::Unnamed,
-                &[],
-                &Contests::Live(vec![]),
-                &[],
-                &[],
-                &[],
-            ),
+            watch_page("lobby", Viewer::Unnamed, &[], &WatchLoops::default()),
         ),
     ];
     let config = PageConfig {

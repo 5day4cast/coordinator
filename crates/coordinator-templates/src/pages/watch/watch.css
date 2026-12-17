@@ -455,6 +455,33 @@ html.site .watch-compose .watch-input {
   object-fit: contain;
 }
 
+/* Over a camera's black screen until its first picture. */
+.cam-loading {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 0.8em;
+  margin: 0;
+  padding: 0 6cqi;
+  color: #fff;
+  font-size: clamp(13px, 4cqi, 24px);
+  text-align: center;
+}
+
+.cam-loading[hidden] {
+  display: none;
+}
+
+.cam-loading .spinner {
+  width: 2.2em;
+  height: 2.2em;
+  margin: 0;
+  border-width: 0.25em;
+}
+
 .loop-caption {
   position: absolute;
   inset: auto 0 0;
@@ -659,99 +686,264 @@ html.site .watch-compose .watch-input {
   }
 }
 
-/* The tuner opens over the picture, like a channel guide. */
+/* The tuner opens over the picture of the screen it changes, and covers it. One opened on a screen
+   smaller than it hangs over the edges, above its neighbours, which watch.js keeps in the
+   window. */
+.monitor:has(.tuner:not([hidden])) {
+  z-index: 6;
+}
+
 .tuner {
   position: absolute;
-  inset: calc(var(--plate-h) + 0.5rem) 0.5rem auto auto;
-  width: min(16rem, calc(100% - 1rem));
+  top: var(--plate-h);
+  right: 0;
   z-index: 3;
-  display: grid;
-  /* A list with a long choice in it would otherwise stretch past the tuner's edge. */
-  grid-template-columns: minmax(0, 1fr);
-  gap: 0.6rem;
-  padding: 0.9rem;
-  background: rgba(16, 24, 64, 0.94);
+  display: flex;
+  flex-direction: column;
+  gap: 0.55rem;
+  width: max(100%, 20rem);
+  max-width: 34rem;
+  min-height: calc(100% - var(--plate-h));
+  max-height: calc(100dvh - 1rem);
+  padding: 0.6rem 0.75rem 0.75rem;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  background: var(--panel);
   color: var(--card-ink);
-  border: 2px solid var(--stripe-a);
+  outline: 3px solid var(--stripe-a);
+  box-shadow: 0 0.6rem 1.5rem rgb(4 10 30 / 0.6);
 }
 
+/* Alone in theater, or on a wide screen, the tuner leaves the rest of the picture showing. */
+.wall[data-screens="1"] .tuner {
+  min-height: 0;
+}
+
+.tuner [hidden],
 .tuner[hidden] {
-  display: none;
+  display: none !important;
 }
 
-.tuner label {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr);
-  gap: 0.2rem;
-  font-size: 0.8rem;
-  letter-spacing: 0.05em;
+.tuner button,
+.cities button:not(.tune) {
+  border: 0;
+  background: var(--night);
+  color: var(--card-ink);
+  font-size: 0.85rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.tuner button:hover,
+.cities button:not(.tune):hover {
+  background: var(--slab-hover);
+}
+
+.tuner button[aria-pressed="true"],
+.cities button[aria-pressed="true"]:not(.city-favorite) {
+  background: var(--stripe-a);
+  color: #1b1b1b;
+}
+
+.tuner button:disabled {
+  background: none;
+  color: var(--dim);
+  cursor: default;
+}
+
+.tuner-title {
+  margin: 0 !important;
+  color: var(--stripe-a);
+  font-family: var(--font-body, inherit);
+  font-size: 0.75rem !important;
+  font-weight: 600;
+  letter-spacing: 0.06em;
   text-transform: uppercase;
+}
+
+.tuner-head {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+}
+
+.tuner-head h2 {
+  flex: 1;
+  min-width: 0;
+  margin: 0;
+  overflow: hidden;
+  font-size: 1.4rem;
+  line-height: 1.1;
+  color: #fff;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.city-now {
   color: var(--stripe-a);
 }
 
-.tuner label[hidden] {
-  display: none;
+html.site #tunerChange {
+  min-height: 2rem;
+  padding: 0 0.25rem;
+  background: none;
+  color: var(--stripe-a);
+  font-weight: 700;
+  text-decoration: underline;
 }
 
-/* The cities with cameras hang off the Street Level choice above them. */
-.tuner-cam {
-  margin-left: 0.5rem;
-  padding-left: 0.6rem;
-  border-left: 2px solid var(--stripe-a);
+#tunerClose,
+#roomChatHide {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 2rem;
+  height: 2rem;
+  padding: 0;
 }
 
-.tuner select,
-.tuner input {
-  padding: 0.35rem;
+.close-icon {
+  width: 1rem;
+  height: 1rem;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2.2;
+  stroke-linecap: round;
+}
+
+#tunerScreens {
+  display: flex;
+  align-items: center;
+  gap: 0.35rem;
+}
+
+#tunerScreens .tuner-title {
+  margin-right: auto !important;
+}
+
+#tunerScreens button {
+  width: 2.75rem;
+  min-height: 2rem;
+  font-family: var(--font-display);
+  font-size: 1.1rem;
+  font-style: italic;
+}
+
+#tunerChannels,
+#tunerCities,
+#tunerContest {
+  display: grid;
+  gap: 0.5rem;
+}
+
+.tuner-quick {
+  display: grid;
+  grid-auto-columns: minmax(0, 1fr);
+  grid-auto-flow: column;
+  gap: 0.35rem;
+}
+
+.tuner-quick button {
+  display: grid;
+  justify-items: center;
+  gap: 0.1rem;
+  padding: 0.45rem 0.2rem;
+  line-height: 1.2;
+}
+
+.tuner-quick svg {
+  width: 1.5rem;
+  height: 1.5rem;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.8;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+/* Finer than the others, so a little bigger, in the same space. */
+.tuner-quick .orbit-icon {
+  width: 2.1rem;
+  height: 1.85rem;
+  margin: -0.2rem 0 -0.15rem;
+  stroke-width: 1.9;
+}
+
+.orbit-icon g {
+  fill: currentColor;
+  stroke: none;
+}
+
+.tuner-quick strong {
+  color: inherit;
+  font-size: 0.9rem;
+}
+
+.tuner-quick small {
+  font-weight: 400;
+  font-size: 0.75rem;
+}
+
+.tuner-choices {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.35rem;
+}
+
+.tuner-choices button,
+#tunerCams {
+  min-height: 2rem;
+  padding: 0.2rem 0.6rem;
+}
+
+#tunerCams {
+  justify-self: start;
+}
+
+.tuner label.tuner-title {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 0.2rem;
+}
+
+#tunerContest label {
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.tuner :is(select, input) {
+  min-height: 2rem;
+  padding: 0.2rem 0.5rem;
+  border: 1px solid var(--line);
+  background: var(--night);
+  color: var(--card-ink);
   font-size: 0.95rem;
   text-overflow: ellipsis;
 }
 
-.tuner-search {
-  position: relative;
-}
-
-/* The cities a search matches, over the rest of the tuner. */
-.tuner-suggestions {
-  position: absolute;
-  top: 100%;
-  left: 0;
-  right: 0;
-  z-index: 1;
-  max-height: 12rem;
-  margin: 0.15rem 0 0;
-  padding: 0;
+#tunerFound {
+  display: grid;
+  gap: 0.4rem;
+  max-height: 13rem;
   overflow-y: auto;
   overscroll-behavior: contain;
-  list-style: none;
-  background: var(--night);
-  border: 1px solid var(--stripe-a);
 }
 
-.tuner-suggestions[hidden] {
-  display: none;
-}
+/* A finger needs more room than a pointer. */
+@media (hover: none) {
+  .tuner-choices button,
+  #tunerCams,
+  #tunerScreens button,
+  html.site #tunerChange {
+    min-height: 2.5rem;
+  }
 
-.tuner-suggestions li {
-  padding: 0.35rem 0.5rem;
-  color: var(--ink);
-  cursor: pointer;
-}
-
-.tuner-suggestions li:hover,
-.tuner-suggestions li[aria-selected="true"] {
-  background: var(--stripe-a);
-  color: #1b1b1b;
-}
-
-.tuner button {
-  justify-self: end;
-  padding: 0.25rem 1rem;
-  border: 0;
-  background: var(--stripe-a);
-  color: #1b1b1b;
-  font-weight: 700;
-  cursor: pointer;
+  #tunerClose,
+  #roomChatHide {
+    width: 2.75rem;
+    height: 2.75rem;
+  }
 }
 
 /* One monitor fits the screen's height, so the whole set shows at once. */
@@ -831,19 +1023,986 @@ html.site .watch-compose .watch-input {
   outline-offset: 2px;
 }
 
-/* The chat column, with its Hide button at the top. */
-#watchRoom .chat {
-  grid-area: chat;
+/* The panel beside the monitors: the Cities and Chat tabs over their stripes, and a button that
+   hides it. */
+#watchRoom {
+  --panel: #132656;
 }
 
-.chat-head {
+#watchRoom .chat {
+  grid-area: chat;
+  gap: 0;
+  padding: 0;
+  background: var(--panel);
+}
+
+.side-tabs {
   display: flex;
-  align-items: start;
+  flex: none;
+  padding-bottom: 9px;
+  background: linear-gradient(
+      var(--stripe-a) 33.4%,
+      var(--stripe-b) 33.4% 66.7%,
+      var(--stripe-c) 66.7%
+    )
+    left bottom / 100% 9px no-repeat;
+}
+
+.side-tabs button {
+  min-height: 2.75rem;
+  border: 0;
+  background: #0e1c44;
+  color: var(--card-ink);
+  font-family: var(--font-display);
+  font-size: 1.3rem;
+  font-style: italic;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.side-tabs [data-side-tab] {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  justify-content: center;
   gap: 0.5rem;
 }
 
-.chat-head .bar-toggle {
-  margin-left: auto;
+.side-tabs button:not([aria-pressed="true"]):hover {
+  background: var(--slab-hover);
+}
+
+.side-tabs [aria-pressed="true"] {
+  background: var(--card-ink);
+  color: var(--night);
+}
+
+#roomChatHide {
+  width: 2.75rem;
+  height: auto;
+}
+
+/* How many messages came in while the chat was closed. */
+.chat-unread {
+  min-width: 1.4rem;
+  padding: 0 0.4rem;
+  border-radius: 0.7rem;
+  background: #d4322a;
+  color: #fff;
+  font-family: var(--font-body, sans-serif);
+  font-size: 0.85rem;
+  font-style: normal;
+  line-height: 1.4rem;
+  text-align: center;
+}
+
+.chat-unread[hidden] {
+  display: none;
+}
+
+.bar-toggle .chat-unread {
+  margin-left: 0.4rem;
+}
+
+.watch-new {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  color: #ff8d82;
+  font-size: 0.8rem;
+  font-weight: 700;
+}
+
+.watch-new::before,
+.watch-new::after {
+  flex: 1;
+  height: 1px;
+  background: #d4322a;
+  content: "";
+}
+
+.chat-tab,
+.cities {
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+  padding: 0.9rem;
+}
+
+:is(.chat-tab, .cities)[hidden] {
+  display: none;
+}
+
+.cities {
+  container-type: inline-size;
+  gap: 0.6rem;
+  padding-inline: 0.7rem;
+  color: var(--card-ink);
+}
+
+.cities :is(h2, h3, p, ul) {
+  margin: 0;
+}
+
+.cities-picks {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0.5rem;
+}
+
+.cities-pick {
+  display: grid;
+  gap: 0.15rem;
+}
+
+/* Each opens its list in place of the cities, where there is room to compare the entries. */
+.cities-pick button {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  min-width: 0;
+  min-height: 2.3rem;
+  padding: 0 0.6rem;
+  border: 1px solid #4a5f94;
+  text-align: left;
+}
+
+.cities-pick button[aria-expanded="true"] {
+  border-color: var(--stripe-a);
+}
+
+.cities-pick button span {
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.cities-pick button::after {
+  flex: none;
+  width: 0.5rem;
+  height: 0.5rem;
+  margin-top: -0.25rem;
+  border: solid currentColor;
+  border-width: 0 2px 2px 0;
+  content: "";
+  transform: rotate(45deg);
+}
+
+.cities-menu {
+  display: grid;
+  gap: 0.3rem;
+}
+
+.cities-menu h3:not(:first-child) {
+  margin-top: 0.5rem !important;
+}
+
+.cities-menu button {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  min-height: 2.4rem;
+  padding: 0.3rem 0.6rem;
+  text-align: left;
+}
+
+.cities-menu small {
+  font-size: 0.8rem;
+  font-weight: 400;
+}
+
+.cities-name {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.cities-name small {
+  display: block;
+}
+
+.cities-place,
+.cities-score {
+  flex: none;
+  font-family: var(--font-display);
+  font-size: 1.05rem;
+  font-weight: 700;
+}
+
+.cities-place {
+  width: 1.9rem;
+}
+
+.cities-score {
+  min-width: 2.2rem;
+  text-align: right;
+}
+
+.cities-bar {
+  display: flex;
+  flex: none;
+  gap: 2px;
+}
+
+.cities-bar i {
+  width: 8px;
+  height: 15px;
+  background: var(--open);
+}
+
+/* A pick is filled in once nothing can change it, and outlined while it still can. */
+.cities-bar .is-right {
+  background: var(--win);
+}
+
+.cities-bar .is-wrong {
+  background: var(--out);
+}
+
+.cities-bar .is-leaning-right {
+  border: 2px solid var(--win);
+  background: none;
+}
+
+.cities-bar .is-leaning-wrong {
+  border: 2px solid var(--out);
+  background: none;
+}
+
+.cities-note {
+  padding: 0.7rem;
+  background: #0e1c44;
+  font-size: 0.95rem;
+  line-height: 1.45;
+}
+
+.cities-summary {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 0.75rem;
+}
+
+/* Whose entry this is, over its place. */
+.cities .cities-who {
+  margin-bottom: -0.35rem;
+  font-size: 1.5rem;
+  line-height: 1.1;
+  color: #fff;
+  overflow-wrap: anywhere;
+}
+
+.cities-rank {
+  color: #fff;
+  font-family: var(--font-display);
+  font-size: 2rem;
+  line-height: 1;
+}
+
+.cities-rank small {
+  color: #c3cfee;
+  font-size: 1.2rem;
+}
+
+.cities-summary p {
+  padding-top: 0.25rem;
+  color: #c3cfee;
+  font-size: 0.8rem;
+}
+
+/* The time left stays on one line, and the prize wraps beside it. */
+.cities-summary > :first-child p {
+  white-space: nowrap;
+}
+
+.cities-prize {
+  text-align: right;
+}
+
+.cities-prize strong {
+  color: var(--sats);
+  font-family: var(--font-display);
+  font-size: 1.15rem;
+  line-height: 1.1;
+}
+
+.city-card {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  flex: none;
+  gap: 0.35rem;
+  padding: 0.5rem 0.65rem 0.55rem;
+  background: var(--slab);
+  border: 2px solid #2a4482;
+}
+
+.city-top {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+}
+
+.city-head,
+.city-fold {
+  flex: 1;
+  min-width: 0;
+}
+
+.city-name {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0 0.7rem;
+  color: #fff;
+  font-family: var(--font-display);
+  font-size: 1.3rem;
+  font-weight: 700;
+  line-height: 1.1;
+}
+
+/* The temperature there now, so it is not read as one of the numbers below. */
+.city-name .city-now {
+  font-size: 1.9rem;
+  line-height: 1;
+  white-space: nowrap;
+}
+
+.city-name .city-now small {
+  display: inline;
+  font-size: 0.75rem;
+}
+
+.city-top small {
+  display: block;
+  color: #c3cfee;
+  font-family: var(--font-body, inherit);
+  font-size: 0.8rem;
+  font-weight: 400;
+}
+
+.city-top .tune {
+  min-height: 2rem;
+  font-size: 1rem;
+}
+
+.city-top .tune[aria-expanded="false"] {
+  background: var(--night);
+  color: var(--card-ink);
+}
+
+.city-top .tune[aria-expanded="false"] .tv-cutout {
+  fill: var(--night);
+}
+
+.city-top .tune[aria-expanded="true"] {
+  background: var(--stripe-a);
+}
+
+.city-top .tune[aria-expanded="true"] .tv-cutout {
+  fill: var(--stripe-a);
+}
+
+/* What was forecast, what was picked, what has been read so far, and how that stands. */
+.city-picks {
+  width: 100%;
+  border-collapse: collapse;
+  color: var(--card-ink);
+  font-size: 0.85rem;
+}
+
+.city-picks :is(th, td) {
+  padding: 0.12rem 0.4rem 0.12rem 0;
+  border: 0;
+  color: inherit;
+  font-weight: 400;
+  text-align: left;
+  vertical-align: middle;
+  white-space: nowrap;
+}
+
+.city-picks :is(th, td):last-child:not(:first-child) {
+  padding-right: 0;
+}
+
+.city-picks:not(.is-readings) td:last-child {
+  text-align: right;
+}
+
+.city-picks thead th {
+  padding-bottom: 0;
+  color: var(--stripe-a);
+  font-size: 0.65rem;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+
+.city-picks tbody th {
+  color: #c3cfee;
+}
+
+.city-picks .pick-call {
+  font-weight: 700;
+}
+
+.city-picks .pick-now {
+  color: #fff;
+  font-family: var(--font-display);
+  font-size: 1.15rem;
+  font-weight: 700;
+  line-height: 1.15;
+}
+
+.city-picks.is-readings {
+  justify-self: start;
+  width: auto;
+}
+
+/* A card too narrow for its numbers at their usual size. */
+@container (max-width: 19rem) {
+  .city-picks {
+    font-size: 0.75rem;
+  }
+
+  .city-picks .pick-now {
+    font-size: 1rem;
+  }
+
+  .city-picks :is(th, td) {
+    padding-right: 0.25rem;
+  }
+
+  .city-picks thead th {
+    font-size: 0.58rem;
+    letter-spacing: 0;
+  }
+
+  .pick-standing:not(.is-open) {
+    font-size: 0.7rem;
+  }
+}
+
+/* Opens the contest's leaderboard over the room, and shows only the favorites. */
+.cities-actions {
+  display: flex;
+  gap: 0.5rem;
+}
+
+.cities-actions:empty {
+  display: none;
+}
+
+html.site .cities .cities-actions button {
+  flex: 1;
+  min-height: 2.2rem;
+  border: 1px solid var(--stripe-a);
+  font-weight: 700;
+}
+
+html.site .cities .cities-actions button:not([aria-pressed="true"]) {
+  color: var(--stripe-a);
+}
+
+#watchBoard {
+  width: fit-content;
+  min-width: min(40rem, 100vw - 2rem);
+  max-width: calc(100vw - 2rem);
+  max-height: calc(100dvh - 2rem);
+  margin: auto;
+  padding: 1.1rem 1.25rem 1.25rem;
+  overflow: hidden;
+  border: 3px solid var(--stripe-a);
+  background: var(--panel);
+  color: var(--card-ink);
+}
+
+/* Only the entries scroll, so the key, the cities' names and both scroll bars stay in view. */
+#watchBoard[open] {
+  display: flex;
+  flex-direction: column;
+}
+
+/* A phone on its side has no height to keep anything still. */
+@media (max-height: 30rem) {
+  #watchBoard[open] {
+    display: block;
+    overflow: auto;
+  }
+}
+
+#watchBoard::backdrop {
+  background: rgb(4 10 30 / 0.7);
+}
+
+#watchBoard :is(h2, p) {
+  margin: 0;
+}
+
+.board-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 1rem;
+}
+
+.board-head h2 {
+  font-size: 1.8rem;
+  line-height: 1.1;
+  color: #fff;
+}
+
+.board-about {
+  padding-top: 0.2rem;
+  color: #c3cfee;
+  font-size: 0.9rem;
+}
+
+.board-close {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 2.5rem;
+  height: 2.5rem;
+  border: 0;
+  background: var(--night);
+  color: var(--card-ink);
+  cursor: pointer;
+}
+
+.board-key {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.35rem 1.1rem;
+  padding: 0.8rem 0 0.5rem;
+  color: #c3cfee;
+  font-size: 0.8rem;
+}
+
+.board-key > span {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+}
+
+.pick-icon {
+  width: 1.2rem;
+  height: 1.2rem;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.9;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.board-key .pick-icon {
+  color: var(--card-ink);
+}
+
+.board-box {
+  display: inline-grid;
+  place-items: center;
+  width: 1.75rem;
+  height: 1.75rem;
+  border: 2px solid var(--open);
+  color: var(--card-ink);
+  font-size: 0.8rem;
+  font-weight: 700;
+  line-height: 1;
+}
+
+.board-key .board-box {
+  width: 1rem;
+  height: 1rem;
+}
+
+.board-box.is-right {
+  border-color: var(--win);
+  background: var(--win);
+  color: var(--night);
+}
+
+.board-box.is-leaning-right {
+  border-color: var(--win);
+  color: var(--win);
+}
+
+.board-box.is-leaning-wrong {
+  border-color: var(--out);
+  color: #ff8d9c;
+}
+
+.board-box.is-wrong {
+  border-color: var(--out);
+  background: var(--out);
+  color: var(--night);
+}
+
+.board-scroll {
+  /* Keeps the boxes' hidden words inside it. */
+  position: relative;
+  flex: 0 1 auto;
+  min-height: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+  scrollbar-color: var(--stripe-a) var(--night);
+}
+
+.board-table {
+  width: 100%;
+  border-collapse: separate;
+  border-spacing: 0 0.3rem;
+}
+
+.board-table :is(th, td) {
+  padding: 0.4rem 0.5rem;
+  border: 0;
+  color: inherit;
+  text-align: left;
+  vertical-align: middle;
+}
+
+.board-table th {
+  padding-bottom: 0;
+  color: var(--stripe-a);
+  font-size: 0.75rem;
+  font-weight: 600;
+  line-height: 1.2;
+}
+
+.board-table td {
+  background: var(--slab);
+}
+
+.board-table tr[data-entry] {
+  cursor: pointer;
+}
+
+.board-table tr[data-entry]:hover td {
+  background: var(--slab-hover);
+}
+
+/* Who and how much stay put on either side while the cities scroll between them. */
+@media (min-width: 761px) {
+  .board-table :is(.board-place, .board-player, .board-points, .board-prize) {
+    position: sticky;
+    z-index: 1;
+    box-sizing: border-box;
+  }
+
+  .board-table th {
+    position: sticky;
+    top: 0;
+    z-index: 2;
+    background: var(--panel);
+  }
+
+  .board-table th:is(.board-place, .board-player, .board-points, .board-prize) {
+    z-index: 3;
+  }
+
+  .board-table tr[data-entry] {
+    scroll-margin-top: 3rem;
+  }
+
+  .board-table .board-place {
+    left: 0;
+    width: 3.75rem;
+    min-width: 3.75rem;
+  }
+
+  .board-table .board-player {
+    left: 3.75rem;
+    min-width: 11rem;
+    max-width: 13rem;
+  }
+
+  .board-table .board-points {
+    right: 9.25rem;
+    min-width: 5.5rem;
+  }
+
+  .board-table .board-prize {
+    right: 0;
+    width: 9.25rem;
+    min-width: 9.25rem;
+  }
+
+  /* Where the cities pass under. */
+  .board-scroll.is-scrolling .board-player {
+    box-shadow: 0.5rem 0 0.5rem -0.35rem rgb(4 10 30 / 0.7);
+  }
+
+  .board-scroll.is-scrolling .board-points {
+    box-shadow: -0.5rem 0 0.5rem -0.35rem rgb(4 10 30 / 0.7);
+  }
+}
+
+/* The entry the panel shows. */
+.board-table tr[aria-current] td {
+  border: solid var(--stripe-a);
+  border-width: 2px 0;
+  background: #2b4097;
+}
+
+.board-table tr[aria-current] td:first-child {
+  border-left-width: 2px;
+}
+
+.board-table tr[aria-current] td:last-child {
+  border-right-width: 2px;
+}
+
+td.board-place,
+td.board-points {
+  font-family: var(--font-display);
+  font-size: 1.2rem;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.board-player button {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font-size: 0.95rem;
+  font-weight: 700;
+  text-align: left;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+}
+
+td.board-city {
+  white-space: nowrap;
+}
+
+td.board-city .board-box + .board-box {
+  margin-left: 3px;
+}
+
+.board-table td.board-prize {
+  color: var(--sats);
+  font-family: var(--font-display);
+  font-size: 1.15rem;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.board-prize small {
+  color: #c3cfee;
+  font-family: var(--font-body);
+  font-size: 0.75rem;
+  font-weight: 400;
+}
+
+.board-note {
+  position: fixed;
+  z-index: 1;
+  display: grid;
+  gap: 0.1rem;
+  max-width: calc(100vw - 1rem);
+  padding: 0.5rem 0.7rem;
+  background: var(--card-ink);
+  color: var(--night);
+  font-size: 0.85rem;
+  line-height: 1.35;
+  pointer-events: none;
+}
+
+.board-note[hidden] {
+  display: none;
+}
+
+.board-note span:first-child {
+  font-weight: 700;
+}
+
+/* A phone gives each entry two lines: who and how much, then its cities with their names. */
+@media (max-width: 760px) {
+  #watchBoard {
+    padding: 0.8rem;
+  }
+
+  .board-table,
+  .board-table tbody {
+    display: block;
+  }
+
+  .board-table thead {
+    display: none;
+  }
+
+  .board-table tr {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.3rem 0.6rem;
+    margin-bottom: 0.45rem;
+    padding: 0.5rem 0.6rem;
+    background: var(--slab);
+    border: 2px solid transparent;
+  }
+
+  .board-table tr[aria-current] {
+    border-color: var(--stripe-a);
+    background: #2b4097;
+  }
+
+  .board-table tr[data-entry] td {
+    padding: 0;
+    border: 0;
+    background: none;
+  }
+
+  .board-player {
+    flex: 1;
+  }
+
+  .board-table tr::before {
+    order: 1;
+    flex-basis: 100%;
+    content: "";
+  }
+
+  td.board-city {
+    order: 2;
+  }
+
+  td.board-city:empty {
+    display: none;
+  }
+
+  td.board-city::before {
+    display: block;
+    padding-bottom: 0.1rem;
+    color: #c3cfee;
+    font-size: 0.7rem;
+    content: attr(data-city);
+  }
+}
+
+/* Filled in once nothing can change it, and only outlined while it still can. */
+.pick-standing {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+  color: #c3cfee;
+}
+
+.pick-standing:not(.is-open) {
+  padding: 0 0.3rem;
+  border: 1px solid;
+  font-size: 0.75rem;
+  font-weight: 700;
+  line-height: 1.25rem;
+}
+
+.pick-standing .lock {
+  width: 0.6rem;
+  height: 0.7rem;
+}
+
+.pick-standing.is-leaning-right,
+.city-tally :is(.is-right, .is-leaning-right) {
+  color: var(--win);
+}
+
+.pick-standing.is-leaning-wrong,
+.city-tally :is(.is-wrong, .is-leaning-wrong) {
+  color: #ff8d9c;
+}
+
+.pick-standing.is-right {
+  border-color: var(--win);
+  background: var(--win);
+  color: var(--night);
+}
+
+.pick-standing.is-wrong {
+  border-color: var(--out);
+  background: var(--out);
+  color: var(--night);
+}
+
+.city-tally {
+  font-weight: 700 !important;
+}
+
+.city-tally span + span::before {
+  margin: 0 0.35rem;
+  color: #c3cfee;
+  content: "·";
+}
+
+.city-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  color: var(--stripe-a);
+  font-size: 0.8rem;
+  font-weight: 700;
+}
+
+html.site .cities .city-favorite {
+  min-height: 1.7rem;
+  padding: 0 0.5rem;
+}
+
+html.site .cities .city-favorite[aria-pressed="true"] {
+  color: var(--stripe-a);
+}
+
+/* A phone folds each city to a line and stacks it under one screen, which stays in view. */
+@media (max-width: 640px) {
+  .cities {
+    padding: 0.6rem 0.5rem;
+  }
+
+  .city-card {
+    padding: 0 0.5rem 0 0.6rem;
+  }
+
+  .city-card > :last-child:not(.city-top) {
+    margin-bottom: 0.6rem;
+  }
+
+  html.site .cities .city-fold {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.5rem;
+    min-height: 3.4rem;
+    padding: 0.35rem 0;
+    background: none;
+    text-align: left;
+  }
+
+  .city-top .tune {
+    min-height: 2.75rem;
+  }
+
+  .city-top .tune span {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+
+  :is(.cities-pick, .cities-menu) button,
+  html.site .cities .cities-actions button,
+  html.site .cities .city-favorite {
+    min-height: 2.75rem;
+  }
+
+  #watchRoom:not(.is-fullscreen, .hide-chat):has(.cities:not([hidden])) .wall[data-screens="1"] {
+    position: sticky;
+    top: var(--header-h);
+    z-index: 6;
+  }
 }
 
 /* Side by side, the chat runs as tall as the wall without setting the wall's height. */
@@ -854,6 +2013,17 @@ html.site .watch-compose .watch-input {
     align-self: stretch;
     min-height: 22rem;
     contain: size;
+  }
+
+  #watchRoom :is(.chat-tab, .cities) {
+    flex: 1;
+    min-height: 0;
+  }
+
+  .cities {
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    scrollbar-width: thin;
   }
 
   #watchRoom .watch-messages {
@@ -905,22 +2075,27 @@ body:has(#watchRoom.is-fullscreen) {
   min-height: 0;
 }
 
+#watchRoom.is-fullscreen :is(.chat-tab, .cities) {
+  flex: 1;
+  min-height: 0;
+}
+
+#watchRoom.is-fullscreen .cities {
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
 #watchRoom.is-fullscreen .watch-messages {
   flex: 1;
   height: auto;
   min-height: 0;
 }
 
-/* On a phone or tablet the fullscreen chat drops its title and sends from one line, so more
-   of the room shows. */
+/* On a phone or tablet the fullscreen chat sends from one line, so more of the room shows. */
 @media (max-width: 1023px) {
-  #watchRoom.is-fullscreen .chat {
+  #watchRoom.is-fullscreen .chat-tab {
     gap: 0.5rem;
     padding: 0.6rem;
-  }
-
-  #watchRoom.is-fullscreen .chat .striped-title {
-    display: none;
   }
 
   #watchRoom.is-fullscreen .watch-form {

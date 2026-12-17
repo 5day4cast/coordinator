@@ -1,11 +1,13 @@
 use maud::{html, Markup};
 use serde::Serialize;
+use time::OffsetDateTime;
 
 use crate::{
     assets::{AVATARS, HLS_JS},
     components::{avatar_image, spoken},
+    fragments::leaderboard::lock,
 };
-use coordinator_core::watch_videos::WatchLoopItem;
+use coordinator_core::{satellite::sector_for, watch_videos::WatchLoops};
 
 mod cams;
 pub use cams::{CityCam, CITY_CAMS, CITY_CAM_MEDIA};
@@ -16,6 +18,28 @@ pub struct TuningCity {
     pub name: String,
     pub lat: f64,
     pub lon: f64,
+    /// The region NOAA loops around it, which the Satellite channel plays.
+    pub region: Option<&'static str>,
+    /// The station whose temperature is the city's now.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub station: Option<String>,
+}
+
+impl TuningCity {
+    /// `name` ends with its state, as in `Buffalo, NY`.
+    pub fn new(name: impl Into<String>, lat: f64, lon: f64) -> Self {
+        let name = name.into();
+        let region = name
+            .rsplit_once(", ")
+            .and_then(|(_, state)| sector_for(state, lon));
+        Self {
+            name,
+            lat,
+            lon,
+            region,
+            station: None,
+        }
+    }
 }
 
 /// Who is in the room. Anyone can watch; chatting takes an account.
@@ -27,7 +51,7 @@ pub enum Viewer {
     Named,
 }
 
-/// Major cities spread across the lower 48, which every tuner offers whatever is being played.
+/// Major cities spread across the lower 48, which the tuner offers whatever is being played.
 /// Each sits where the oracle's station for it does, so a contest's city lines up with it.
 const AROUND_THE_COUNTRY: [(&str, f64, f64); 15] = [
     ("Atlanta, GA", 33.6297, -84.4422),
@@ -47,46 +71,54 @@ const AROUND_THE_COUNTRY: [(&str, f64, f64); 15] = [
     ("Seattle, WA", 47.4447, -122.3144),
 ];
 
-/// One competition's cities, listed together in each monitor's tuner.
-#[derive(Debug, Clone, PartialEq)]
-pub struct TuningGroup {
-    /// The competition's id.
+/// A running contest, which the bar's list, the Cities panel and the tuner offer.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct WatchContest {
     pub id: String,
+    /// The queue it is a pool of. A browser that saved the queue before it split finds its pool.
+    pub queue: Option<String>,
     pub label: String,
+    /// A Survivor season, with one pick a week.
+    pub weekly: bool,
+    #[serde(with = "time::serde::rfc3339")]
+    pub start: OffsetDateTime,
+    #[serde(with = "time::serde::rfc3339")]
+    pub end: OffsetDateTime,
+    pub entries: u64,
+    /// The ones the player picked first.
     pub cities: Vec<TuningCity>,
     /// How many of `cities`, from the first, the player picked.
     pub picked: usize,
+    /// The ids of the player's own entries, in the order they made them.
+    pub mine: Vec<String>,
 }
 
-/// One of the player's running entries, which the Pick tracker channel follows. WeatherStar
-/// still runs for a city, whose clock and crawl it shows: the first one the entry picked.
-#[derive(Debug, Clone, PartialEq)]
-pub struct TrackedEntry {
-    pub id: String,
-    pub label: String,
-    pub city: TuningCity,
+/// A camera's city, as the tuner offers it.
+#[derive(Serialize)]
+struct CamCity {
+    #[serde(flatten)]
+    city: TuningCity,
+    place: &'static str,
+    source: &'static str,
+    url: &'static str,
 }
 
-/// The room's contest list. Picking a contest tunes the screens to its Contest Desk, its Standings,
-/// then its cities, the player's own first, each set shuffled by `watch.js`.
-#[derive(Debug, Clone, PartialEq)]
-pub enum Contests {
-    /// The player's own running contests, each with the cities they picked first, then its others.
-    Picked(Vec<TuningGroup>),
-    /// The contests being played.
-    Live(Vec<TuningGroup>),
-}
-
-/// The Watch party page: a room of up to four WeatherStar 4000+ monitors beside the players'
-/// chat, which the chat relay carries.
+/// The Watch party page: a room of up to four WeatherStar 4000+ monitors beside a panel with two
+/// tabs, a contest's cities and the players' chat, which the chat relay carries.
 ///
 /// The monitors frame this site's own WeatherStar (`/weatherstar/`). `watch.js` sets each one's
 /// address from its tuner: a city and a channel, which is the set of WeatherStar screens it loops
-/// through. The tuner lists `cities` and `AROUND_THE_COUNTRY`, and its search finds any city
-/// the oracle has a station in (`/watch/cities`). The bar's contest list ([`Contests`]) tunes
-/// every screen shown at once, and puts that contest first in each tuner. How many monitors
-/// show and in what order, the contest picked, the scan lines, theater mode, whether the chat
-/// shows and each tuning are kept in the player's browser.
+/// through. The tuner is one popup, which opens over the monitor it changes. It offers the
+/// contest's cities and `AROUND_THE_COUNTRY`, and its search finds any city the oracle has a
+/// station in (`/watch/cities`). The bar's contest list tunes every screen shown at once, and
+/// turns the Cities panel to that contest. How many monitors show and in what order, the contest
+/// picked, the scan lines, theater mode, what the panel shows and each tuning are kept in the
+/// player's browser.
+///
+/// The Cities panel (`cities.js`) shows the cities of any entry in any of `contests`, with how
+/// each pick is doing, from the leaderboard's own data
+/// (`/api/v1/competitions/{id}/board`, `/api/v1/entries/{id}/progress`), which holds picks back
+/// until the contest starts.
 ///
 /// `watch.js` opens the relay the page shell names in `data-chat-relay`, shows the messages
 /// the relay holds for `room`, and publishes each message the player signs. The room reaches
@@ -104,12 +136,19 @@ pub enum Contests {
 pub fn watch_page(
     room: &str,
     viewer: Viewer,
-    cities: &[TuningGroup],
-    contests: &Contests,
-    loops: &[WatchLoopItem],
-    highlights: &[WatchLoopItem],
-    entries: &[TrackedEntry],
+    contests: &[WatchContest],
+    loops: &WatchLoops,
 ) -> Markup {
+    let country = AROUND_THE_COUNTRY.map(|(name, lat, lon)| TuningCity::new(name, lat, lon));
+    let cams: Vec<CamCity> = CITY_CAMS
+        .iter()
+        .map(|cam| CamCity {
+            city: TuningCity::new(cam.city, cam.lat, cam.lon),
+            place: cam.place,
+            source: cam.source,
+            url: cam.url,
+        })
+        .collect();
     html! {
         div id="watch" class="account-page watch-page" data-room=(room) {
             h1 class="is-sr-only" { "Watch party" }
@@ -124,14 +163,13 @@ pub fn watch_page(
             }
 
             // What goes fullscreen: the bar, the monitors and, unless the player hides it, the
-            // chat.
-            // Each satellite channel is offered when it has loops to play: `data-loops` holds
-            // auto-updating NOAA GOES views ("Orbit Today") and `data-highlights` holds
-            // operator-curated clips ("Satellite Classics"). `data-hls` is hls.js, which the City
-            // cam channel imports to play its cameras' streams.
-            div id="watchRoom" data-hls=(HLS_JS.url)
-                data-loops=[(!loops.is_empty()).then(|| serde_json::to_string(loops).unwrap_or_default())]
-                data-highlights=[(!highlights.is_empty()).then(|| serde_json::to_string(highlights).unwrap_or_default())] {
+            // panel beside them.
+            // `data-loops` is what the satellite channels play, and each is offered when it has
+            // loops. `data-hls` is hls.js, which the Street Level channel imports to play its
+            // cameras' streams.
+            div id="watchRoom" data-hls=(HLS_JS.url) data-loops=(json(loops))
+                data-contests=(json(contests)) data-country=(json(&country))
+                data-cams=(json(&cams)) {
                 div class="room-bar" {
                     span {
                         span class="bar-label" { "Screens" }
@@ -142,7 +180,12 @@ pub fn watch_page(
                             }
                         }
                     }
-                    (contest_list(contests))
+                    // watch.js lists the player's own contests, else the ones being played, and
+                    // hides this while there are none.
+                    label class="room-contest" hidden {
+                        span class="bar-label" { "Contest" }
+                        select id="roomContest" {}
+                    }
                     label class="switch" {
                         input type="checkbox" id="roomScanLines";
                         " CRT scan lines"
@@ -174,7 +217,7 @@ pub fn watch_page(
                             }
                         }
                         button type="button" class="bar-toggle" id="roomChatShow" hidden {
-                            "Show chat"
+                            "Show cities and chat" span class="chat-unread" hidden {}
                         }
                         button type="button" class="bar-button" id="roomTheater"
                                data-theater hidden {
@@ -189,7 +232,7 @@ pub fn watch_page(
 
                 section class="wall" data-screens="1" aria-label="Monitors" {
                     @for channel in 1..=4 {
-                        (monitor(channel, cities, entries))
+                        (monitor(channel))
                     }
                 }
 
@@ -202,81 +245,109 @@ pub fn watch_page(
                             (grip())
                             span class="master-city" {}
                             span class="master-channel" {}
-                            button type="button" class="tune master-tune" aria-expanded="false" {
+                            button type="button" class="tune master-tune" aria-expanded="false"
+                                   aria-controls="tuner" {
                                 "Tune" (tv_icon())
                             }
                         }
                     }
                 }
 
-                section class="watch-card chat" {
-                    div class="chat-head" {
-                        h2 class="striped-title" { "Chat" }
-                        button type="button" class="bar-toggle" id="roomChatHide" { "Hide chat" }
-                    }
-
-                    // The script replaces this text as the relay connects, reconnects or fails.
-                    p id="watchStatus" class="watch-status" role="status" aria-live="polite" {
-                        "Connecting to the chat relay…"
-                    }
-
-                    // Oldest first, so new messages arrive at the bottom.
-                    ol id="watchMessages" class="watch-messages" aria-label="Chat messages" {}
-
-                    form id="watchForm" class="watch-form" autocomplete="off"
-                         hidden[viewer == Viewer::SignedOut] {
-                        label class="is-sr-only" for="watchMessage" { "Your message" }
-                        div class="watch-compose" {
-                            textarea id="watchMessage" name="message" class="textarea watch-input"
-                                     rows="2" placeholder="Banter here" enterkeyhint="send"
-                                     required {}
-                            (emoji_picker())
+                section class="watch-card chat" aria-label="Cities and chat" {
+                    div class="side-tabs" {
+                        button type="button" data-side-tab="cities" aria-pressed="true" { "Cities" }
+                        button type="button" data-side-tab="chat" aria-pressed="false" {
+                            "Chat" span class="chat-unread" hidden {}
                         }
-                        div class="watch-form-actions" {
-                            span id="watchRemaining" class="watch-remaining" aria-live="polite" {}
-                            button id="watchSend" type="submit" class="button is-primary" {
-                                "Send"
+                        button type="button" id="roomChatHide" title="Hide cities and chat"
+                               aria-label="Hide cities and chat" { (close_icon()) }
+                    }
+                    // cities.js fills this.
+                    div id="watchCities" class="cities" {}
+                    // On a pick that is won or lost for good.
+                    template id="watchLock" { (lock()) }
+                    div id="watchChat" class="chat-tab" hidden {
+                        // The script replaces this text as the relay connects, reconnects or fails.
+                        p id="watchStatus" class="watch-status" role="status" aria-live="polite" {
+                            "Connecting to the chat relay…"
+                        }
+
+                        // Oldest first, so new messages arrive at the bottom.
+                        ol id="watchMessages" class="watch-messages" aria-label="Chat messages" {}
+
+                        form id="watchForm" class="watch-form" autocomplete="off"
+                             hidden[viewer == Viewer::SignedOut] {
+                            label class="is-sr-only" for="watchMessage" { "Your message" }
+                            div class="watch-compose" {
+                                textarea id="watchMessage" name="message" class="textarea watch-input"
+                                         rows="2" placeholder="Banter here" enterkeyhint="send"
+                                         required {}
+                                (emoji_picker())
+                            }
+                            div class="watch-form-actions" {
+                                span id="watchRemaining" class="watch-remaining" aria-live="polite" {}
+                                button id="watchSend" type="submit" class="button is-primary" {
+                                    "Send"
+                                }
+                            }
+                        }
+
+                        div id="watchSignIn" class="watch-sign-in"
+                            hidden[viewer != Viewer::SignedOut] {
+                            p { "Log in to chat." }
+                            div class="buttons" {
+                                button type="button" class="button is-primary"
+                                       data-open-modal="loginModal" { "Log in" }
+                                button type="button" class="button is-light"
+                                       data-open-modal="registerModal" { "Sign up" }
                             }
                         }
                     }
-
-                    div id="watchSignIn" class="watch-sign-in"
-                        hidden[viewer != Viewer::SignedOut] {
-                        p { "Log in to chat." }
-                        div class="buttons" {
-                            button type="button" class="button is-primary"
-                                   data-open-modal="loginModal" { "Log in" }
-                            button type="button" class="button is-light"
-                                   data-open-modal="registerModal" { "Sign up" }
+                }
+                (tuner())
+                // board.js fills this.
+                dialog id="watchBoard" aria-labelledby="watchBoardTitle" {
+                    div class="board-head" {
+                        div {
+                            h2 id="watchBoardTitle" {}
+                            p class="board-about" {}
+                        }
+                        button type="button" class="board-close" aria-label="Close" {
+                            (close_icon())
                         }
                     }
+                    p class="board-key" {
+                        @for (mark, meaning) in [
+                            ("is-right", "Won"),
+                            ("is-leaning-right", "Winning so far"),
+                            ("is-leaning-wrong", "Losing so far"),
+                            ("is-wrong", "Lost"),
+                        ] {
+                            span { span class={ "board-box " (mark) } {} (meaning) }
+                        }
+                        @for (stat, meaning) in PICK_STATS {
+                            span { (pick_icon(stat)) (meaning) }
+                        }
+                    }
+                    template id="watchPickIcons" {
+                        @for (stat, _) in PICK_STATS { (pick_icon(stat)) }
+                    }
+                    // A contest can have 50 cities, so they scroll between the columns beside them.
+                    div class="board-scroll" tabindex="0" role="region" aria-label="Entries" {
+                        table class="board-table" {
+                            thead { tr {} }
+                            tbody {}
+                        }
+                    }
+                    p class="board-note" aria-hidden="true" hidden {}
                 }
             }
         }
     }
 }
 
-/// Nothing when there is no contest to watch.
-fn contest_list(contests: &Contests) -> Markup {
-    let (Contests::Picked(contests) | Contests::Live(contests)) = contests;
-    html! {
-        @if !contests.is_empty() {
-            label class="room-contest" {
-                span class="bar-label" { "Contest" }
-                select id="roomContest" {
-                    option value="" { "Pick a contest" }
-                    @for contest in contests {
-                        option value=(contest.id)
-                               data-picked=[(contest.picked > 0).then_some(contest.picked)]
-                               data-cities=(serde_json::to_string(&contest.cities)
-                                   .unwrap_or_default()) {
-                            (contest.label)
-                        }
-                    }
-                }
-            }
-        }
-    }
+fn json<T: Serialize + ?Sized>(value: &T) -> String {
+    serde_json::to_string(value).unwrap_or_default()
 }
 
 /// The avatars as emoji for a message, opened from the smiley in the message box. `watch.js`
@@ -306,9 +377,9 @@ fn emoji_picker() -> Markup {
     }
 }
 
-/// Monitor `channel` of four: its plate with the tuner's button, the WeatherStar frame, and the
-/// tuner. Only the first shows until the player picks more screens.
-fn monitor(channel: usize, cities: &[TuningGroup], entries: &[TrackedEntry]) -> Markup {
+/// Monitor `channel` of four: its plate with the tuner's button, and the WeatherStar frame. Only
+/// the first shows until the player picks more screens.
+fn monitor(channel: usize) -> Markup {
     html! {
         figure class="monitor" hidden[channel > 1] {
             figcaption class="plate" {
@@ -316,7 +387,7 @@ fn monitor(channel: usize, cities: &[TuningGroup], entries: &[TrackedEntry]) -> 
                 span class="plate-city" {}
                 span class="plate-channel" {}
                 button type="button" class="tune" aria-expanded="false"
-                       aria-controls={ "tuner" (channel) } { "Tune" (tv_icon()) }
+                       aria-controls="tuner" { "Tune" (tv_icon()) }
                 button type="button" class="plate-theater" data-theater {
                     (theater_icon())
                     span class="theater-label" { "Theater" }
@@ -340,6 +411,10 @@ fn monitor(channel: usize, cities: &[TuningGroup], entries: &[TrackedEntry]) -> 
                 // The Street Level channel plays a live camera here, captioned with where it looks.
                 div class="cam" hidden {
                     video muted playsinline {}
+                    p class="cam-loading" role="status" {
+                        span class="spinner" aria-hidden="true" {}
+                        span class="cam-status" {}
+                    }
                     p class="loop-caption" {
                         span class="loop-title" {}
                         small class="loop-about" {}
@@ -357,84 +432,84 @@ fn monitor(channel: usize, cities: &[TuningGroup], entries: &[TrackedEntry]) -> 
                     span class="fullscreen-label is-sr-only" { "Fullscreen" }
                 }
             }
-            form id={ "tuner" (channel) } class="tuner" hidden {
-                // watch.js suggests the cities that match as the player types, and puts the one
-                // they pick in the City list.
-                div class="tuner-search" {
-                    label {
-                        "Search"
-                        input type="search" name="search" placeholder="City or state, like Boise"
-                              autocomplete="off" spellcheck="false" role="combobox"
-                              aria-autocomplete="list" aria-expanded="false"
-                              aria-controls={ "tunerSuggestions" (channel) };
-                    }
-                    ul id={ "tunerSuggestions" (channel) } class="tuner-suggestions"
-                       role="listbox" aria-label="Matching cities" hidden {}
+        }
+    }
+}
+
+/// The tuner, which `watch.js` moves into the monitor it opens over. A press on a channel tunes
+/// that monitor to it.
+fn tuner() -> Markup {
+    let channel = |id: &str, name: &str| {
+        html! { button type="button" data-channel=(id) aria-pressed="false" { (name) } }
+    };
+    let quick = |id: &str, name: &str, about: &str, icon: Markup| {
+        html! {
+            button type="button" data-channel=(id) aria-pressed="false" {
+                (icon)
+                strong { (name) }
+                small { (about) }
+            }
+        }
+    };
+    html! {
+        div id="tuner" class="tuner" role="dialog" aria-labelledby="tunerCity" tabindex="-1" hidden {
+            div class="tuner-head" {
+                h2 { span id="tunerCity" {} " " span id="tunerNow" class="city-now" {} }
+                button type="button" id="tunerChange" { "Change city" }
+                button type="button" id="tunerClose" aria-label="Close" { (close_icon()) }
+            }
+            div id="tunerScreens" role="group" aria-label="Put it on screen" {
+                span class="tuner-title" { "Put it on screen" }
+                @for screen in 1..=4 {
+                    button type="button" data-screen=(screen) aria-pressed="false"
+                           aria-label={ "Screen " (screen) } { (screen) }
                 }
-                label class="tuner-city" {
-                    "City"
-                    select name="city" {
-                        @for group in cities {
-                            optgroup label=(group.label) data-contest=(group.id) {
-                                @for city in &group.cities {
-                                    option value=(city.name) data-lat=(city.lat)
-                                           data-lon=(city.lon) { (city.name) }
-                                }
-                            }
+            }
+            div id="tunerChannels" {
+                div class="tuner-quick" {
+                    (quick("city", "Nowcast", "Right now", html! {
+                        svg viewBox="0 0 24 24" aria-hidden="true" {
+                            path d="M7 15a4 4 0 0 1 .6-7.9A5.5 5.5 0 0 1 18 8.6 3.3 3.3 0 0 1 17.5 15z" {}
+                            path d="M8.5 18.5l-1 2M12.5 18.5l-1 2M16.5 18.5l-1 2" {}
                         }
-                        optgroup label="Around the country" {
-                            @for (name, lat, lon) in AROUND_THE_COUNTRY {
-                                option value=(name) data-lat=(lat) data-lon=(lon) { (name) }
-                            }
+                    }))
+                    (quick("cam", "Street Level", "Live camera", html! {
+                        svg viewBox="0 0 24 24" aria-hidden="true" {
+                            path d="M3 8.5l12-4 2 6-12 4z" {}
+                            path d="M17 8l3.5 1-1 3-2.5-.8M9 13.5V20M5.5 20h7" {}
                         }
-                    }
+                    }))
+                    (quick("satellite", "Satellite", "Last few hours", orbit_icon()))
                 }
-                // watch.js lists the channels, beside the screens each one shows.
-                label { "Showing" select name="channel" {} }
-                // The Pick tracker channel follows an entry instead of a city.
-                @if !entries.is_empty() {
-                    label class="tuner-entry" hidden {
-                        "Entry"
-                        select name="entry" {
-                            @for entry in entries {
-                                option value=(entry.id) data-city=(entry.city.name)
-                                       data-lat=(entry.city.lat) data-lon=(entry.city.lon) {
-                                    (entry.label)
-                                }
-                            }
-                        }
-                    }
+                h3 class="tuner-title" { "More channels" }
+                div class="tuner-choices" {
+                    (channel("full", "Full forecast"))
+                    (channel("current", "Current conditions"))
+                    (channel("extended", "Extended forecast"))
+                    (channel("hourly", "Hourly forecast"))
+                    (channel("regional", "Regional and travel"))
+                    (channel("loops", "Orbit Today"))
+                    (channel("highlights", "Satellite Classics"))
                 }
-                // The Standings channel follows a contest instead of a city.
-                @if !cities.is_empty() {
-                    label class="tuner-contest" hidden {
-                        "Contest"
-                        select name="contest" {
-                            @for group in cities {
-                                @if let Some(city) = group.cities.first() {
-                                    option value=(group.id) data-city=(city.name)
-                                           data-lat=(city.lat) data-lon=(city.lon) {
-                                        (group.label)
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-                // The Street Level channel follows a camera instead of a city, from a list of only
-                // the cities that have one.
-                label class="tuner-cam" hidden {
-                    "City"
-                    select name="cam" {
-                        option value="" disabled selected hidden { "Pick a city" }
-                        @for cam in CITY_CAMS {
-                            option value=(cam.city) data-city=(cam.city) data-lat=(cam.lat)
-                                   data-lon=(cam.lon) data-url=(cam.url) data-place=(cam.place)
-                                   data-source=(cam.source) { (cam.city) }
-                        }
+                div id="tunerContest" {
+                    label class="tuner-title" { "Contest" select {} }
+                    div class="tuner-choices" {
+                        (channel("desk", "Contest Desk"))
+                        (channel("standings", "Standings"))
+                        (channel("entry", "Pick tracker"))
                     }
                 }
-                button type="submit" { "Tune in" }
+            }
+            div id="tunerCities" hidden {
+                label class="tuner-title" {
+                    "Search"
+                    input type="search" name="search" placeholder="City or state, like Boise"
+                          autocomplete="off" spellcheck="false";
+                }
+                button type="button" id="tunerCams" aria-pressed="false" {
+                    "Only the " (CITY_CAMS.len()) " cities with Street Level"
+                }
+                div id="tunerFound" {}
             }
         }
     }
@@ -450,6 +525,62 @@ fn grip() -> Markup {
                     circle cx="7.5" cy=(cy) r="1.5" {}
                 }
             }
+        }
+    }
+}
+
+/// What a pick is on, by the oracle's metric id.
+const PICK_STATS: [(&str, &str); 3] = [
+    ("temp_high", "High temperature"),
+    ("temp_low", "Low temperature"),
+    ("wind_speed", "Wind"),
+];
+
+/// A full thermometer rising for a high, a near empty one falling for a low, or a gust of wind.
+fn pick_icon(stat: &str) -> Markup {
+    let thermometer = |mercury: &str, arrow: &str| {
+        html! {
+            path d="M6 3.5a2.5 2.5 0 0 1 5 0v9.3a4.2 4.2 0 1 1-5 0z" {}
+            circle cx="8.5" cy="16.2" r="1.2" {}
+            path d=(mercury) {}
+            path d=(arrow) {}
+        }
+    };
+    html! {
+        svg class="pick-icon" data-stat=(stat) viewBox="0 0 22 22" aria-hidden="true" {
+            @match stat {
+                "temp_high" => { (thermometer("M8.5 16V4.5", "M16.5 12V4M13.5 7l3-3 3 3")) }
+                "temp_low" => { (thermometer("M8.5 16V13", "M16.5 4v8M13.5 9l3 3 3-3")) }
+                _ => {
+                    path d="M2 8h10.5a2.8 2.8 0 1 0-2.7-3.6M2 12h15.5a3 3 0 1 1-2.9 3.8M2 16h8a2.4 2.4 0 1 1-2.3 3" {}
+                }
+            }
+        }
+    }
+}
+
+/// The Earth, and a satellite on its orbit: a body between two pairs of solar panels.
+fn orbit_icon() -> Markup {
+    html! {
+        svg class="orbit-icon" viewBox="0 0 32 28" aria-hidden="true" {
+            circle cx="9.5" cy="18.5" r="6" {}
+            path d="M3.8 16.8c2.4 1 3.6-.6 5.2.2s.6 2.6 2.2 3.2 2.6-.6 4-.2" {}
+            path d="M8.5 6.5A12.5 12.5 0 0 1 12.6 6.5M21.6 15.2a12.5 12.5 0 0 1 .2 5" {}
+            g transform="translate(20.2 8.6) rotate(45) scale(.95)" {
+                rect x="-2.3" y="-3" width="4.6" height="6" rx=".8" {}
+                rect x="-4.4" y="-.5" width="8.8" height="1" {}
+                @for x in ["-10", "-6.8", "4.2", "7.4"] {
+                    rect x=(x) y="-2.4" width="2.6" height="4.8" {}
+                }
+            }
+        }
+    }
+}
+
+fn close_icon() -> Markup {
+    html! {
+        svg class="close-icon" viewBox="0 0 16 16" aria-hidden="true" {
+            path d="M3 3l10 10M13 3L3 13" {}
         }
     }
 }
@@ -488,25 +619,28 @@ fn fullscreen_icon() -> Markup {
 
 #[cfg(test)]
 mod tests {
+    use coordinator_core::watch_videos::WatchLoopItem;
+
     use super::*;
 
     #[test]
     fn the_watch_party_offers_a_name_to_a_player_without_one() {
         let anonymous =
-            watch_page("lobby", Viewer::Unnamed, &[], &NONE, &[], &[], &[]).into_string();
+            watch_page("lobby", Viewer::Unnamed, &[], &WatchLoops::default()).into_string();
         assert!(anonymous.contains("Everyone here sees you as your npub."));
         // The way to fix it, loaded by htmx like every other navigation.
         assert!(anonymous.contains(r#"href="/payouts""#));
         assert!(anonymous.contains("Pick a leaderboard name"));
 
-        let named = watch_page("lobby", Viewer::Named, &[], &NONE, &[], &[], &[]).into_string();
+        let named = watch_page("lobby", Viewer::Named, &[], &WatchLoops::default()).into_string();
         assert!(!named.contains("Everyone here sees you as your npub."));
         assert!(!named.contains("Pick a leaderboard name"));
     }
 
     #[test]
     fn a_signed_out_visitor_watches_and_is_asked_to_log_in_to_chat() {
-        let html = watch_page("lobby", Viewer::SignedOut, &[], &NONE, &[], &[], &[]).into_string();
+        let html =
+            watch_page("lobby", Viewer::SignedOut, &[], &WatchLoops::default()).into_string();
         assert!(html.contains(r#"id="watchRoom""#));
         assert!(
             html.contains(r#"<form id="watchForm" class="watch-form" autocomplete="off" hidden>"#)
@@ -514,7 +648,7 @@ mod tests {
         assert!(html.contains(r#"<div id="watchSignIn" class="watch-sign-in">"#));
         assert!(!html.contains("Everyone here sees you as your npub."));
 
-        let html = watch_page("lobby", Viewer::Named, &[], &NONE, &[], &[], &[]).into_string();
+        let html = watch_page("lobby", Viewer::Named, &[], &WatchLoops::default()).into_string();
         assert!(html.contains(r#"<div id="watchSignIn" class="watch-sign-in" hidden>"#));
         assert!(!html.contains(r#"autocomplete="off" hidden"#));
     }
@@ -522,7 +656,8 @@ mod tests {
     #[test]
     fn every_avatar_is_an_emoji_and_signed_out_visitors_see_them_too() {
         // Messages copy each emoji's picture from the picker, so it is there without a form.
-        let html = watch_page("lobby", Viewer::SignedOut, &[], &NONE, &[], &[], &[]).into_string();
+        let html =
+            watch_page("lobby", Viewer::SignedOut, &[], &WatchLoops::default()).into_string();
         for avatar in AVATARS {
             assert!(
                 html.contains(&format!(r#"data-emoji="{}""#, avatar.id)),
@@ -532,29 +667,56 @@ mod tests {
         }
     }
 
-    #[test]
-    fn the_room_offers_satellite_loops_and_highlights_only_when_there_are_some() {
-        let html = watch_page("lobby", Viewer::Named, &[], &NONE, &[], &[], &[]).into_string();
-        assert!(!html.contains("data-loops"));
-        assert!(!html.contains("data-highlights"));
+    /// The JSON `watch.js` reads from the room's `name` attribute.
+    fn data(html: &str, name: &str) -> serde_json::Value {
+        let (_, rest) = html.split_once(&format!(r#"{name}=""#)).unwrap();
+        let value = rest.split('"').next().unwrap();
+        serde_json::from_str(&value.replace("&quot;", "\"").replace("&amp;", "&")).unwrap()
+    }
 
-        let loops = [WatchLoopItem {
-            url: "/satellite/conus/geocolor".to_owned(),
-            title: "Continental US — GeoColor".to_owned(),
-            about: "GOES-19 · NOAA/NESDIS · Last 4 hours".to_owned(),
-        }];
-        let highlights = [WatchLoopItem {
-            url: "https://media.example/Satellite%20loops/2019-06-24%20Raikoke.mp4".to_owned(),
-            title: "Raikoke".to_owned(),
-            about: "2019-06-24 · CSU/CIRA & NOAA".to_owned(),
-        }];
-        let html =
-            watch_page("lobby", Viewer::Named, &[], &NONE, &loops, &highlights, &[]).into_string();
-        assert!(html.contains("data-loops="));
-        assert!(html.contains("/satellite/conus/geocolor"));
-        assert!(html.contains("data-highlights="));
-        assert!(html.contains("2019-06-24%20Raikoke.mp4"));
-        // Each monitor has its own player, so screens show different loops.
+    #[test]
+    fn the_room_hands_the_script_its_loops_contests_and_cities() {
+        let loops = WatchLoops {
+            highlights: vec![WatchLoopItem {
+                url: "https://media.example/Satellite%20loops/2019-06-24%20Raikoke.mp4".to_owned(),
+                title: "Raikoke".to_owned(),
+                about: "2019-06-24 · CSU/CIRA & NOAA".to_owned(),
+            }],
+            ..WatchLoops::default()
+        };
+        let contest = WatchContest {
+            id: "0193f3a0".into(),
+            queue: None,
+            label: "Lake Effect".into(),
+            weekly: false,
+            start: OffsetDateTime::UNIX_EPOCH,
+            end: OffsetDateTime::UNIX_EPOCH,
+            entries: 2,
+            cities: vec![TuningCity::new("Buffalo, NY", 42.94, -78.73)],
+            picked: 1,
+            mine: vec!["0193f3a1".into()],
+        };
+        let html = watch_page("lobby", Viewer::Named, &[contest], &loops).into_string();
+        assert_eq!(
+            data(&html, "data-loops")["highlights"][0]["about"],
+            "2019-06-24 · CSU/CIRA & NOAA"
+        );
+        let contest = &data(&html, "data-contests")[0];
+        assert_eq!(contest["start"], "1970-01-01T00:00:00Z");
+        assert_eq!(contest["mine"][0], "0193f3a1");
+        assert_eq!(
+            contest["cities"][0],
+            serde_json::json!({ "name": "Buffalo, NY", "lat": 42.94, "lon": -78.73, "region": "ne" })
+        );
+        // Every city across the country has a region for the Satellite channel.
+        let country = data(&html, "data-country");
+        assert_eq!(country.as_array().unwrap().len(), AROUND_THE_COUNTRY.len());
+        assert!(country
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|city| city["region"].is_string()));
+        // Each monitor has its own players, so screens show different loops and cameras.
         assert_eq!(
             html.matches(r#"<div class="loop" hidden><video muted playsinline loop>"#)
                 .count(),
@@ -563,42 +725,35 @@ mod tests {
     }
 
     #[test]
-    fn each_tuner_offers_the_players_entries_only_when_there_are_some() {
-        let html = watch_page("lobby", Viewer::Named, &[], &NONE, &[], &[], &[]).into_string();
-        assert!(!html.contains("tuner-entry"));
-
-        let entry = TrackedEntry {
-            id: "0193f3a0-0000-7000-8000-000000000007".into(),
-            label: "Lake Effect".into(),
-            city: TuningCity {
-                name: "Buffalo, NY".into(),
-                lat: 42.94,
-                lon: -78.73,
-            },
-        };
-        let html = watch_page("lobby", Viewer::Named, &[], &NONE, &[], &[], &[entry]).into_string();
-        assert_eq!(
-            html.matches(concat!(
-                r#"<option value="0193f3a0-0000-7000-8000-000000000007" data-city="Buffalo, NY" "#,
-                r#"data-lat="42.94" data-lon="-78.73">Lake Effect</option>"#
-            ))
-            .count(),
-            4
-        );
-    }
-
-    #[test]
-    fn each_tuner_offers_every_city_camera_by_its_city() {
-        let html = watch_page("lobby", Viewer::SignedOut, &[], &NONE, &[], &[], &[]).into_string();
+    fn one_tuner_offers_every_channel_and_every_city_camera() {
+        let html =
+            watch_page("lobby", Viewer::SignedOut, &[], &WatchLoops::default()).into_string();
+        assert_eq!(html.matches(r#"id="tuner""#).count(), 1);
+        for channel in [
+            "city",
+            "cam",
+            "satellite",
+            "full",
+            "current",
+            "extended",
+            "hourly",
+            "regional",
+            "loops",
+            "highlights",
+            "desk",
+            "standings",
+            "entry",
+        ] {
+            let button = format!(r#"data-channel="{channel}""#);
+            assert_eq!(html.matches(&button).count(), 1, "{channel}");
+        }
         assert!(html.contains(&format!(r#"data-hls="{}""#, HLS_JS.url)));
-        for cam in CITY_CAMS {
+        let cams = data(&html, "data-cams");
+        assert_eq!(cams.as_array().unwrap().len(), CITY_CAMS.len());
+        for (cam, offered) in CITY_CAMS.iter().zip(cams.as_array().unwrap()) {
             assert!(cam.url.starts_with("https://"), "{}", cam.city);
-            assert_eq!(
-                html.matches(&format!(r#"data-url="{}""#, cam.url)).count(),
-                4,
-                "{}",
-                cam.city
-            );
+            assert_eq!(offered["name"], cam.city);
+            assert_eq!(offered["url"], cam.url);
         }
         // The tuner picks a camera by its city, so no city has two.
         let mut cities: Vec<_> = CITY_CAMS.iter().map(|cam| cam.city).collect();
@@ -613,10 +768,7 @@ mod tests {
             "competition:0193f3a0",
             Viewer::Named,
             &[],
-            &NONE,
-            &[],
-            &[],
-            &[],
+            &WatchLoops::default(),
         )
         .into_string();
         assert!(html.contains(r#"data-room="competition:0193f3a0""#));
@@ -633,84 +785,28 @@ mod tests {
             "watchRemaining",
             "watchSignIn",
             "watchRoom",
+            "roomContest",
             "roomScanLines",
             "roomChatShow",
             "roomChatHide",
             "roomTheater",
             "roomFullscreen",
+            "watchCities",
+            "watchChat",
+            "tuner",
+            "tunerCity",
+            "tunerNow",
+            "tunerChange",
+            "tunerClose",
+            "tunerScreens",
+            "tunerChannels",
+            "tunerContest",
+            "tunerCities",
+            "tunerCams",
+            "tunerFound",
+            "watchBoard",
         ] {
             assert!(html.contains(&format!(r#"id="{id}""#)), "{id} is missing");
         }
     }
-
-    #[test]
-    fn the_tuners_list_each_competitions_cities_then_cities_across_the_country() {
-        let cities = [TuningGroup {
-            id: "0193f3a0".into(),
-            label: "Lake Effect".into(),
-            cities: vec![TuningCity {
-                name: "Buffalo, NY".into(),
-                lat: 42.94,
-                lon: -78.73,
-            }],
-            picked: 0,
-        }];
-        let html = watch_page("lobby", Viewer::Named, &cities, &NONE, &[], &[], &[]).into_string();
-        // One tuner per monitor, each with the competition's cities and where they are.
-        assert_eq!(
-            html.matches(r#"<optgroup label="Lake Effect" data-contest="0193f3a0">"#)
-                .count(),
-            4
-        );
-        assert!(html.contains(r#"value="Buffalo, NY" data-lat="42.94" data-lon="-78.73""#));
-        let country = r#"<optgroup label="Around the country">"#;
-        assert_eq!(html.matches(country).count(), 4);
-        assert!(html.find("Lake Effect") < html.find(country));
-        // The Standings channel follows the competition, with WeatherStar at its first city.
-        assert_eq!(
-            html.matches(
-                r#"<option value="0193f3a0" data-city="Buffalo, NY" data-lat="42.94" data-lon="-78.73">Lake Effect</option>"#
-            )
-            .count(),
-            4
-        );
-
-        // With no contest running, the cities across the country are all there is.
-        let html = watch_page("lobby", Viewer::Named, &[], &NONE, &[], &[], &[]).into_string();
-        assert_eq!(html.matches("<optgroup").count(), 4);
-        assert_eq!(html.matches(r#"value="Seattle, WA" data-lat"#).count(), 4);
-        assert!(!html.contains("tuner-contest"));
-    }
-
-    #[test]
-    fn the_contest_list_offers_a_players_picks_else_the_live_contests() {
-        let contest = TuningGroup {
-            id: "0193f3a0".into(),
-            label: "Lake Effect".into(),
-            cities: vec![TuningCity {
-                name: "Buffalo, NY".into(),
-                lat: 42.94,
-                lon: -78.73,
-            }],
-            picked: 1,
-        };
-        let picked = Contests::Picked(vec![contest.clone()]);
-        let html = watch_page("lobby", Viewer::Named, &[], &picked, &[], &[], &[]).into_string();
-        assert!(html.contains(r#"<select id="roomContest">"#));
-        assert!(html.contains(
-            r#"<option value="0193f3a0" data-picked="1" data-cities="[{&quot;name&quot;:&quot;Buffalo, NY&quot;,&quot;lat&quot;:42.94,&quot;lon&quot;:-78.73}]">Lake Effect</option>"#
-        ));
-
-        let live = Contests::Live(vec![TuningGroup {
-            picked: 0,
-            ..contest
-        }]);
-        let html = watch_page("lobby", Viewer::SignedOut, &[], &live, &[], &[], &[]).into_string();
-        assert!(html.contains(r#"<option value="0193f3a0" data-cities="#));
-
-        let html = watch_page("lobby", Viewer::SignedOut, &[], &NONE, &[], &[], &[]).into_string();
-        assert!(!html.contains("roomContest"));
-    }
-
-    const NONE: Contests = Contests::Live(Vec::new());
 }

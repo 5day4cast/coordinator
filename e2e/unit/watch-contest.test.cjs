@@ -34,13 +34,13 @@ test("a contest tunes the screens in wall order to its Contest Desk, its Standin
 });
 
 test("a contest's fourth screen is Street Level in its first city with its own camera", () => {
-  const { roomTuneContest, roomCamOf, roomFollowed } = loadBundle(["pages/watch/watch.js"], {}, [
+  const { roomTuneContest, roomCamOf, roomCams } = loadBundle(["pages/watch/watch.js"], {}, [
     "roomTuneContest",
     "roomCamOf",
-    "roomFollowed",
+    "roomCams",
   ]);
   for (const cam of ["Albany, NY", "Buffalo, NY", "St. Louis, MO", "Washington, DC"]) {
-    roomFollowed.cam.set(cam, {});
+    roomCams.set(cam, {});
   }
   const state = {
     screens: 4,

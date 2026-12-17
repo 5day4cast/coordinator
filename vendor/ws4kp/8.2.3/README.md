@@ -15,7 +15,8 @@ upstream commit `1af63f9` (2026-11-12) plus these changes:
 - a Pick Tracker display (`pick-tracker`), the Watch party's Pick tracker channel: the picks of
   the entry named by `entry=<id>`, read each minute from this site's
   `/api/v1/entries/<id>/progress`, and a countdown until its window opens. A pick whose reading
-  or standing moves flickers, and its news runs in the crawl, for five minutes;
+  or standing moves flickers, and its news runs in the crawl, for five minutes. Points read as
+  the leaderboard page writes them, here and in Standings;
 - a Standings display (`standings`), the Watch party's Standings channel: the leaderboard of
   the contest named by `contest=<id>`, read each minute from this site's
   `/api/v1/competitions/<id>/board`. A row whose place moves flickers for five minutes, and a
@@ -29,7 +30,9 @@ upstream commit `1af63f9` (2026-11-12) plus these changes:
   to move and how many entries would gain or lose. With none, it leaves the rotation;
 - Hazards plays third, after Current Conditions and Latest Observations, rather than first;
 - a display list with nothing ready yet no longer throws while loading, which stopped a lone
-  display's first load.
+  display's first load;
+- an empty station list from the weather service, which its cache can serve for a day, is asked
+  for again past that cache, so the city still loads.
 
 `resources/ws.min.js`, `resources/ws.min.css` and the markup of the Pick Tracker, Standings, City
 Board and Close Calls in `index.html` differ from the upstream build. `index.html` loads both by

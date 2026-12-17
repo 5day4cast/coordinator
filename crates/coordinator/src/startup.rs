@@ -1365,6 +1365,7 @@ pub fn app(app_state: Arc<AppState>, api: &APISettings) -> Result<Router, anyhow
             "/watch/cities",
             get(crate::api::routes::watch_search_cities),
         )
+        .route("/watch/contests", get(crate::api::routes::watch_contests))
         .route("/watch/loops", get(crate::api::routes::watch_loops_handler))
         .route("/help", get(crate::api::routes::help_fragment));
 
@@ -1570,6 +1571,8 @@ pub fn app(app_state: Arc<AppState>, api: &APISettings) -> Result<Router, anyhow
         satchel,
         chat_relay,
         drive_api,
+        // The Watch party's cities show their temperature now.
+        "https://api.weather.gov",
     ]
     .into_iter()
     .chain(app_state.profile_relays.iter().map(String::as_str))
@@ -4208,11 +4211,11 @@ mod startup_tests {
         );
         assert_eq!(highlights.len(), 2);
 
-        // /watch embeds both live and highlights playlists.
+        // /watch embeds every playlist.
         let (status, _, watch_html) = send(&public, request("GET", "/watch", &[], "")).await;
         assert_eq!(status, StatusCode::OK);
         assert!(watch_html.contains("data-loops="));
-        assert!(watch_html.contains("data-highlights="));
+        assert!(watch_html.contains("&quot;highlights&quot;:[{&quot;url&quot;"));
 
         // Curate Highlights to 1 valid clip (ignoring an unknown key).
         let (status, _, body) = send(

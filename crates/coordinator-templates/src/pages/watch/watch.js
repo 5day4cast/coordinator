@@ -15,6 +15,8 @@ const WATCH_NAMES_PER_LOOKUP = 100;
 // Reconnect delay, and its ceiling, so a relay that is down is not hammered.
 const WATCH_BACKOFF_MS = 1_000;
 const WATCH_BACKOFF_MAX_MS = 30_000;
+// Where this browser keeps the time of the newest message read, in seconds.
+const WATCH_READ_KEY = "watch-read";
 
 const watchChat = {
   room: null,
@@ -182,6 +184,64 @@ function watchShow(message) {
     oldest.remove();
   }
   if (atBottom) list.scrollTop = list.scrollHeight;
+  watchTally();
+}
+
+function watchNow() {
+  return Math.floor(Date.now() / 1_000);
+}
+
+function watchRead() {
+  try {
+    // A first visit has missed nothing.
+    return Number(localStorage.getItem(WATCH_READ_KEY)) || watchNow();
+  } catch (_) {
+    return watchNow();
+  }
+}
+
+// The messages after `read`, oldest first. A clock that runs ahead can date one in the future,
+// which would stay unread for as long.
+function watchUnread(list, read) {
+  return [...list.children].filter(({ dataset: { at } }) => at > read && at <= watchNow() + 60);
+}
+
+// Counts the messages missed while the chat is closed on its tab. While it is open they are read.
+function watchTally() {
+  const list = watchElements()?.list;
+  if (!list) return;
+  const read = watchRead();
+  const missed = watchUnread(list, read);
+  const open = list.checkVisibility();
+  try {
+    const last = open ? missed.at(-1)?.dataset.at : null;
+    localStorage.setItem(WATCH_READ_KEY, String(Math.min(last ?? read, watchNow())));
+  } catch (_) {
+    // Storage is off, so this visit counts from when it began.
+  }
+  const count = open ? 0 : missed.length;
+  for (const badge of document.querySelectorAll("#watchRoom .chat-unread")) {
+    badge.hidden = count === 0;
+    badge.textContent = count > 99 ? "99+" : String(count);
+  }
+  const label = count > 0 ? `Chat, ${count} new` : "Chat";
+  document.querySelector('[data-side-tab="chat"]')?.setAttribute("aria-label", label);
+}
+
+// Marks where the messages missed start, as the chat's tab opens.
+function watchMarkNew() {
+  const list = watchElements()?.list;
+  if (!list) return;
+  list.querySelector(".watch-new")?.remove();
+  const [first] = watchUnread(list, watchRead());
+  list.scrollTop = list.scrollHeight;
+  if (!first) return;
+  const line = document.createElement("li");
+  line.className = "watch-new";
+  line.textContent = "New since you left";
+  first.before(line);
+  const above = line.getBoundingClientRect().top - list.getBoundingClientRect().top;
+  if (above < 0) list.scrollTop += above;
 }
 
 // Every name and avatar on screen, once the coordinator answers.
@@ -494,8 +554,8 @@ function watchStop() {
 
 // The room around the chat: up to four WeatherStar 4000+ monitors, this site's own copy
 // (vendor/ws4kp, served from /weatherstar/), each tuned to a city and a channel. How many
-// show and in what order, the scan lines, theater mode, whether the chat shows, the contest
-// picked and each tuning are kept in this browser.
+// show and in what order, the scan lines, theater mode, what the panel beside them shows
+// (cities.js), the contest picked and each tuning are kept in this browser.
 
 const ROOM_KEY = "watch-room";
 
@@ -572,6 +632,8 @@ const ROOM_CHANNELS = {
   regional: { label: "Regional and travel", displays: ["regional-forecast", "travel"] },
   // NOAA GOES satellite loops of the last few hours, kept up to date.
   loops: { label: "Orbit Today", displays: [], loops: "live", credit: "NOAA GOES" },
+  // The same satellites' loops of the region around the city.
+  satellite: { label: "Satellite", displays: [], loops: "regions" },
   // Manually curated highlight clips from the site's media folder.
   highlights: { label: "Satellite Classics", displays: [], loops: "highlights", credit: "CSU/CIRA & NOAA" },
   // A live traffic camera in a city, so the room sees its weather on the ground right now.
@@ -588,6 +650,8 @@ const ROOM_LOOP_MS = 20_000;
 const ROOM_LOOPS_REFRESH_MS = 10 * 60_000;
 const ROOM_LOOPS_RETRY_MS = 30_000;
 const ROOM_LOOP_CREDIT = "CSU/CIRA & NOAA";
+// What the Satellite channel plays for a city no region covers: the whole country.
+const ROOM_WIDE_REGION = "conus";
 // How long a camera whose stream failed waits before it starts over, in milliseconds.
 const ROOM_CAM_RETRY_MS = 15_000;
 // How long a contest's camera has to start before its screen moves on, in milliseconds.
@@ -606,7 +670,14 @@ const ROOM_CONTROLS_MS = 3_000;
 // How far a plate moves before it drags its monitor, in pixels.
 const ROOM_DRAG_PX = 6;
 
-// A tuner's search suggests nothing until it has this many letters, and at most this many cities.
+// How long after a queue's contest starts its pools may take to form, in milliseconds.
+const ROOM_SPLIT_MS = 5 * 60_000;
+
+// How far the tuner stays from the window's edges, in pixels.
+const ROOM_TUNER_GAP = 8;
+
+// The tuner's search looks beyond the cities it lists once it has this many letters, and shows at
+// most this many.
 const ROOM_SEARCH_MIN = 3;
 const ROOM_SEARCH_MAX = 50;
 
@@ -639,25 +710,58 @@ const roomsWired = new WeakSet();
 // Every city the oracle has a station in, fetched the first time a search needs it.
 let roomCitiesLoading = null;
 // The satellite channels' playlists, from the page and periodic `/watch/loops` refreshes.
-let roomLoopChannels = { live: [], highlights: [] };
+let roomLoopChannels = { live: [], highlights: [], regions: {} };
 let roomLoopsRefreshTimer = 0;
 let roomLoopsLastFetch = 0;
 // The loop player of each monitor tuned to a satellite loop channel.
 const roomLoopPlayers = new WeakMap();
-// Per-room sync hook so `/watch/loops` updates channel dropdowns and rescues emptied channels.
+// Per-room sync hook so `/watch/loops` rescues monitors from emptied channels.
 const roomLoopSyncs = new WeakMap();
-// What the channels that follow something can follow, by id, from the page: the player's running
-// entries, the running contests, and the city cameras.
-let roomFollowed = { entry: new Map(), contest: new Map(), cam: new Map() };
+// The running contests, from the page and `/watch/contests`, and when they were last read.
+let roomContests = [];
+let roomContestsRead = 0;
+// The cities across the country, and the cameras by their city.
+let roomCountry = [];
+const roomCams = new Map();
+// Per-room hook for when the contests are read again.
+const roomContestSyncs = new WeakMap();
+// Each room's tuner, for the page's own clicks and keys.
+const roomTuners = new WeakMap();
 // hls.js, imported the first time a monitor shows a camera.
 let roomHlsLoading = null;
 // The player of each monitor tuned to Street Level.
 const roomCamPlayers = new WeakMap();
 
+// The contest `id`, or the pool of it once a queue has split: the player's own, if they have one.
+function roomContest(id) {
+  if (!id) return undefined;
+  const pools = roomContests.filter((contest) => contest.queue === id);
+  return (
+    roomContests.find((contest) => contest.id === id) ??
+    pools.find((pool) => pool.mine.length > 0) ??
+    pools[0]
+  );
+}
+
+function roomStarted(contest) {
+  return Date.parse(contest.start) <= Date.now();
+}
+
+// The contests the bar lists: the player's own, live ones first, else every live one.
+function roomBarContests() {
+  const mine = roomContests.filter((contest) => contest.mine.length > 0);
+  if (mine.length === 0) return roomContests.filter(roomStarted);
+  return mine.sort((a, b) => roomStarted(b) - roomStarted(a));
+}
+
+// A listed city as a tuning keeps it.
+function roomCityPlace({ name, lat, lon, region }) {
+  return { city: name, lat, lon, region };
+}
+
 // The saved setup, with anything no longer valid set back to its default. `places` are the
-// listed cities by name, for a tuning saved before tunings kept where they are, and `contests`
-// the ids the contest list offers.
-function roomLoad(places, contests) {
+// listed cities by name, for a tuning saved before tunings kept where they are.
+function roomLoad(places) {
   let saved = {};
   try {
     saved = JSON.parse(localStorage.getItem(ROOM_KEY)) ?? {};
@@ -666,19 +770,25 @@ function roomLoad(places, contests) {
   }
   const names = [...places.keys()];
   const order = [0, 1, 2, 3];
+  const contest = roomContest(saved.contest?.id);
   return {
     screens: [1, 2, 4].includes(saved.screens) ? saved.screens : 1,
     scanLines: saved.scanLines === true,
     chat: saved.chat !== false,
+    // The panel's tab: "chat", or "cities" once the player turns to it.
+    tab: saved.tab === "cities" ? "cities" : "chat",
     theater: saved.theater === true,
     // The contest picked, with its cities in the order the screens show them.
     contest:
-      contests.has(saved.contest?.id) && Array.isArray(saved.contest.cities)
+      contest && Array.isArray(saved.contest.cities)
         ? {
-            id: saved.contest.id,
+            id: contest.id,
             cities: saved.contest.cities.map((place) => roomPlace(place, places)).filter(Boolean),
           }
         : null,
+    panel: citiesLoad(saved.panel),
+    // The wall position tuned last, where a city goes unless the player picks another.
+    last: order.includes(saved.last) ? saved.last : null,
     // The monitor at each position on the wall.
     order:
       saved.order?.length === order.length && order.every((index) => saved.order.includes(index))
@@ -687,21 +797,40 @@ function roomLoad(places, contests) {
     monitors: ROOM_DEFAULT_CHANNELS.map((channel, index) => {
       const monitor = saved.monitors?.[index];
       const fallback = names[index % names.length];
-      const followed = Object.fromEntries(
-        Object.entries(roomFollowed).map(([kind, known]) => [
-          kind,
-          known.has(monitor?.[kind]) ? monitor[kind] : undefined,
-        ]),
+      return (
+        roomTuned(monitor, places) ?? {
+          ...(roomPlace(monitor, places) ?? { city: fallback, ...places.get(fallback) }),
+          channel: roomOffered(channel) ? channel : "hourly",
+        }
       );
-      const shows = (id) =>
-        roomOffered(id) && (!ROOM_CHANNELS[id].follows || followed[ROOM_CHANNELS[id].follows]);
-      return {
-        ...(roomPlace(monitor, places) ?? { city: fallback, ...places.get(fallback) }),
-        channel: [monitor?.channel, channel, "hourly"].find(shows),
-        ...followed,
-      };
     }),
   };
+}
+
+// A saved tuning, or null when its channel has nothing to show any more.
+function roomTuned(saved, places) {
+  const place = roomPlace(saved, places);
+  if (!place || !Object.hasOwn(ROOM_CHANNELS, saved.channel ?? "")) return null;
+  const { channel, cam, entry, label, end } = saved;
+  const { follows } = ROOM_CHANNELS[channel];
+  if (follows === "cam") return roomCams.has(cam) ? { ...place, channel, cam } : null;
+  if (!follows) return roomOffered(channel) ? { ...place, channel } : null;
+  const contest =
+    roomContest(saved.contest) ?? roomContests.find(({ mine }) => entry && mine.includes(entry));
+  if (contest) return roomFollow(place, channel, contest, entry, label);
+  // The page knows an unlisted contest only once its player is logged in.
+  return Date.parse(end) > Date.now()
+    ? { ...place, channel, contest: saved.contest, entry, label, end }
+    : null;
+}
+
+// A tuning that follows `contest`, or its `entry` named `label`, with WeatherStar's clock and crawl
+// at `place`.
+function roomFollow(place, channel, contest, entry, label) {
+  const { id, end } = contest;
+  return channel === "entry"
+    ? { ...place, channel, contest: id, entry, label: label ?? contest.label, end }
+    : { ...place, channel, contest: id, label: contest.label, end };
 }
 
 // A channel the monitors can show: a loop channel needs clips to play, and one that follows
@@ -709,16 +838,16 @@ function roomLoad(places, contests) {
 function roomOffered(channel) {
   if (!Object.hasOwn(ROOM_CHANNELS, channel ?? "")) return false;
   const { loops, follows } = ROOM_CHANNELS[channel];
-  return (
-    (!loops || (roomLoopChannels[loops]?.length ?? 0) > 0) &&
-    (!follows || roomFollowed[follows].size > 0)
-  );
+  if (loops) return Object.keys(roomLoopChannels[loops] ?? []).length > 0;
+  if (follows) return (follows === "cam" ? roomCams.size : roomContests.length) > 0;
+  return true;
 }
 
 function roomPlace(monitor, places) {
   if (typeof monitor?.city !== "string") return null;
   if (Number.isFinite(monitor.lat) && Number.isFinite(monitor.lon)) {
-    return { city: monitor.city, lat: monitor.lat, lon: monitor.lon };
+    const region = monitor.region ?? places.get(monitor.city)?.region;
+    return { city: monitor.city, lat: monitor.lat, lon: monitor.lon, region };
   }
   return places.has(monitor.city) ? { city: monitor.city, ...places.get(monitor.city) } : null;
 }
@@ -728,9 +857,10 @@ function roomPlace(monitor, places) {
 function roomTuneContest(state, from) {
   const { id, cities = [] } = state.contest ?? {};
   if (cities.length === 0) return;
+  const contest = roomContest(id) ?? { id };
   const screens = [
-    { ...cities[0], channel: "desk", contest: id },
-    { ...cities[0], channel: "standings", contest: id },
+    roomFollow(cities[0], "desk", contest),
+    roomFollow(cities[0], "standings", contest),
     { ...cities[0], channel: "city" },
     roomContestCam(cities),
   ];
@@ -760,12 +890,13 @@ function roomSkipDeadCam(room, state, cities, dead = new Set()) {
     if (!room.isConnected || monitor.hidden || state.monitors[index] !== tuned) return;
     const video = monitor.querySelector(".cam video");
     if (video.readyState >= HTMLMediaElement.HAVE_CURRENT_DATA) return;
-    if (monitor.querySelector(".tuner").hidden) {
+    if (!monitor.querySelector(".tuner:not([hidden])")) {
       dead.add(tuned.cam);
       state.monitors[index] = roomContestCam(cities, dead);
       roomSave(state);
       // Only this screen, so a tuner open on another keeps what the player is picking.
       roomRenderPosition(room, state, state.order.indexOf(index));
+      citiesArrived();
     }
     roomSkipDeadCam(room, state, cities, dead);
   }, ROOM_CAM_START_MS);
@@ -776,7 +907,7 @@ function roomSkipDeadCam(room, state, cities, dead = new Set()) {
 function roomCamOf(name) {
   const parts = (city) => city.replaceAll(".", "").split(", ");
   const [station, state] = parts(ROOM_CAM_NAMES[name] ?? name);
-  return [...roomFollowed.cam.keys()].find((cam) => {
+  return [...roomCams.keys()].find((cam) => {
     const [city, camState] = parts(cam);
     return (
       state === camState &&
@@ -818,41 +949,17 @@ function roomWeatherstarUrl(tuned, scanLines) {
   return `/weatherstar/?${query}`;
 }
 
-// Selects `place` in a tuner's city list. A city found by search joins the list on its own.
-function roomSelectCity(select, place) {
-  if (![...select.options].some((option) => option.value === place.city)) {
-    let found = select.querySelector("optgroup.found");
-    if (!found) {
-      found = document.createElement("optgroup");
-      found.className = "found";
-      found.label = "Found by search";
-      select.append(found);
-    }
-    const option = new Option(place.city, place.city);
-    option.dataset.lat = String(place.lat);
-    option.dataset.lon = String(place.lon);
-    found.replaceChildren(option);
-  }
-  select.value = place.city;
-}
-
 // The monitor at wall `position`. Monitors move by CSS order, since moving an iframe in the page
 // reloads it.
 function roomRenderMonitor(monitor, tuned, position, shown, scanLines) {
   monitor.hidden = !shown;
   monitor.style.order = String(position);
-  roomSelectCity(monitor.querySelector("select[name=city]"), tuned);
-  monitor.querySelector("select[name=channel]").value = tuned.channel;
-  for (const kind of Object.keys(roomFollowed)) {
-    if (tuned[kind]) monitor.querySelector(`select[name=${kind}]`).value = tuned[kind];
-  }
-  roomShowTunerFields(monitor.querySelector(".tuner"), tuned.channel);
   const [city, channel] = roomPlateText(tuned);
   monitor.querySelector(".plate-city").textContent = city;
   monitor.querySelector(".plate-channel").textContent = channel;
   // A monitor that is off unloads, rather than play unseen.
-  const { loops: loopKind = null, follows } = ROOM_CHANNELS[tuned.channel];
-  const cam = follows === "cam" ? roomFollowed.cam.get(tuned.cam) : null;
+  const loopKind = roomLoopKind(tuned);
+  const cam = tuned.channel === "cam" ? roomCams.get(tuned.cam) : null;
   const frame = monitor.querySelector("iframe");
   const src = shown && !loopKind && !cam ? roomWeatherstarUrl(tuned, scanLines) : "about:blank";
   if (frame.dataset.src !== src) {
@@ -864,26 +971,23 @@ function roomRenderMonitor(monitor, tuned, position, shown, scanLines) {
 }
 
 // What a monitor's plate says: its city and channel, what the channel follows in place of the
-// city, or for a satellite loop channel, which shows no city, the channel and its credit.
+// city, or for a satellite loop channel that has no city, the channel and its credit.
 function roomPlateText(tuned) {
-  const { label, loops, credit, follows } = ROOM_CHANNELS[tuned.channel];
-  if (loops) return [label, credit ?? ROOM_LOOP_CREDIT];
-  return [follows ? roomFollowed[follows].get(tuned[follows]).label : tuned.city, label];
+  const { label, credit, follows } = ROOM_CHANNELS[tuned.channel];
+  if (credit) return [label, credit];
+  if (follows === "cam") return [tuned.cam, label];
+  return [follows ? (tuned.label ?? "") : tuned.city, label];
 }
 
-// A channel that follows an entry or a contest asks for one; loop channels need no city.
-function roomShowTunerFields(tuner, channel) {
-  const { follows, loops } = ROOM_CHANNELS[channel];
-  const hideCity = Boolean(follows) || Boolean(loops);
-  tuner.querySelector(".tuner-search").hidden = hideCity;
-  tuner.querySelector(".tuner-city").hidden = hideCity;
-  for (const kind of Object.keys(roomFollowed)) {
-    const field = tuner.querySelector(`.tuner-${kind}`);
-    if (!field) continue;
-    field.hidden = kind !== follows;
-    // The browser refuses to send a form with a required list it cannot show.
-    field.querySelector("select").required = !field.hidden;
-  }
+// Which satellite loops a monitor plays, or null for none: a channel's own, or a region's.
+function roomLoopKind(tuned) {
+  const { loops = null } = ROOM_CHANNELS[tuned.channel];
+  if (loops !== "regions") return loops;
+  return Object.hasOwn(roomLoopChannels.regions, tuned.region ?? "") ? tuned.region : ROOM_WIDE_REGION;
+}
+
+function roomLoopList(kind) {
+  return roomLoopChannels[kind] ?? roomLoopChannels.regions[kind] ?? [];
 }
 
 // A loop's file is named for its date and CIRA's description, such as "2019-06-24 The eruption
@@ -921,6 +1025,7 @@ async function roomRefreshLoops(room, { force = false } = {}) {
     const data = await response.json();
     if (Array.isArray(data?.live)) roomLoopChannels.live = data.live;
     if (Array.isArray(data?.highlights)) roomLoopChannels.highlights = data.highlights;
+    if (data?.regions) roomLoopChannels.regions = data.regions;
     // Empty each active player's remaining shuffle so the next rotation uses the fresh list.
     for (const monitor of room.querySelectorAll(".monitor")) {
       const player = roomLoopPlayers.get(monitor);
@@ -932,41 +1037,22 @@ async function roomRefreshLoops(room, { force = false } = {}) {
   }
 }
 
-// Rebuilds a tuner's channel dropdown when channels appear or disappear after a live refresh.
-function roomSyncChannels(room, state) {
-  let changed = false;
-  for (const monitor of state.monitors) {
-    if (!roomOffered(monitor.channel)) {
-      monitor.channel = "hourly";
-      changed = true;
-    }
-  }
-  room.querySelectorAll(".monitor").forEach((monitor, index) => {
-    const select = monitor.querySelector("select[name=channel]");
-    if (!select) return;
-    // An open tuner keeps what the player picked but has not tuned in to yet.
-    const current = select.value;
-    select.replaceChildren(...roomChannelOptions());
-    if (roomOffered(current)) {
-      select.value = current;
-    } else {
-      select.value = state.monitors[index].channel;
-      roomShowTunerFields(monitor.querySelector(".tuner"), select.value);
-    }
-  });
-  if (changed) {
-    roomSave(state);
-    roomRender(room, state);
-  }
+// Moves each monitor off a channel a live refresh emptied, and says whether there was one.
+function roomLeaveEmptied(state) {
+  const emptied = state.monitors.filter(
+    ({ channel }) => ROOM_CHANNELS[channel].loops && !roomOffered(channel),
+  );
+  for (const monitor of emptied) monitor.channel = "hourly";
+  return emptied.length > 0;
 }
 
-// Plays the `kind` ("live" or "highlights") loops on `monitor` in a random order, each for
-// ROOM_LOOP_MS, or stops them when `kind` is null.
+// Plays the `kind` loops on `monitor`, each for ROOM_LOOP_MS, or stops them when `kind` is null.
+// "live" and "highlights" play in a random order, and a region's in their own.
 function roomPlayLoops(monitor, kind) {
   const box = monitor.querySelector(".loop");
   const video = box.querySelector("video");
   const player = roomLoopPlayers.get(monitor);
-  const on = Boolean(kind) && (roomLoopChannels[kind]?.length ?? 0) > 0;
+  const on = Boolean(kind) && roomLoopList(kind).length > 0;
   if (player && (!on || player.kind !== kind)) {
     clearInterval(player.timer);
     clearTimeout(player.skipTimer);
@@ -985,9 +1071,11 @@ function roomPlayLoops(monitor, kind) {
   const play = () => {
     // The page was left: htmx swapped the room out.
     if (!monitor.isConnected) return roomPlayLoops(monitor, null);
-    const list = roomLoopChannels[kind] ?? [];
+    const list = roomLoopList(kind);
     if (list.length === 0) return roomPlayLoops(monitor, null);
-    if (started.order.length === 0) started.order = roomShuffle([...list]);
+    if (started.order.length === 0) {
+      started.order = roomLoopChannels[kind] ? roomShuffle([...list]) : [...list].reverse();
+    }
     const { url, title, about } = roomLoopItem(started.order.pop());
     if (!url) return;
     box.querySelector(".loop-title").textContent = title;
@@ -1002,7 +1090,7 @@ function roomPlayLoops(monitor, kind) {
     if (roomLoopPlayers.get(monitor) !== started || !video.getAttribute("src")) return;
     started.errors += 1;
     roomRefreshLoops(monitor.closest("#watchRoom"));
-    const limit = Math.max((roomLoopChannels[kind] ?? []).length, 1);
+    const limit = Math.max(roomLoopList(kind).length, 1);
     if (started.errors <= limit) {
       clearTimeout(started.skipTimer);
       started.skipTimer = setTimeout(play, 500);
@@ -1047,9 +1135,18 @@ async function roomPlayCam(monitor, cam) {
 
   box.querySelector(".loop-title").textContent = cam.place;
   box.querySelector(".loop-about").textContent = `Live · ${cam.source}`;
+  // The screen is black until the camera's first picture.
+  const loading = box.querySelector(".cam-loading");
+  const status = box.querySelector(".cam-status");
+  loading.hidden = false;
+  status.textContent = "Tuning in to the camera…";
+  video.onloadeddata = () => {
+    loading.hidden = true;
+  };
   const player = { cam, hls: null, retry: 0, onError: null };
   player.onError = () => {
     if (roomCamPlayers.get(monitor) !== player || player.retry) return;
+    status.textContent = "This camera isn't answering. Trying again…";
     player.retry = setTimeout(() => {
       if (roomCamPlayers.get(monitor) !== player) return;
       roomPlayCam(monitor, null);
@@ -1089,17 +1186,6 @@ async function roomPlayCam(monitor, cam) {
   video.play().catch(() => {});
 }
 
-// The Showing list's choices. Street Level says how many cameras it has, so a player knows there is
-// a list of them to browse.
-function roomChannelOptions() {
-  return Object.entries(ROOM_CHANNELS)
-    .filter(([id]) => roomOffered(id))
-    .map(([id, { label }]) => {
-      const cams = id === "cam" ? ` · ${roomFollowed.cam.size} cams` : "";
-      return new Option(label + cams, id);
-    });
-}
-
 function roomRender(room, state) {
   room.querySelector(".wall").dataset.screens = String(state.screens);
   room.classList.toggle("hide-chat", !state.chat);
@@ -1111,14 +1197,20 @@ function roomRender(room, state) {
   }
   room.querySelector("#roomScanLines").checked = state.scanLines;
   const contest = room.querySelector("#roomContest");
-  if (contest) contest.value = state.contest?.id ?? "";
-  // The picked contest's cities come first in each tuner.
-  for (const select of room.querySelectorAll(".monitor select[name=city]")) {
-    const group = [...select.querySelectorAll("optgroup[data-contest]")].find(
-      (optgroup) => optgroup.dataset.contest === state.contest?.id,
-    );
-    if (group && select.firstElementChild !== group) select.prepend(group);
+  contest.replaceChildren(
+    new Option("Pick a contest", ""),
+    ...roomBarContests().map(({ id, label }) => new Option(label, id)),
+  );
+  contest.closest("label").hidden = contest.options.length === 1;
+  contest.value = state.contest?.id ?? "";
+  // A contest the list no longer has.
+  if (contest.selectedIndex < 0) contest.value = "";
+  for (const button of room.querySelectorAll("[data-side-tab]")) {
+    const pressed = button.dataset.sideTab === state.tab;
+    button.setAttribute("aria-pressed", String(pressed));
   }
+  room.querySelector("#watchCities").hidden = state.tab !== "cities";
+  room.querySelector("#watchChat").hidden = state.tab !== "chat";
   room.querySelector("#roomChatShow").hidden = state.chat;
   for (const label of room.querySelectorAll(".theater-label")) {
     label.textContent = state.theater ? "Exit theater" : "Theater";
@@ -1127,6 +1219,8 @@ function roomRender(room, state) {
   room.querySelector("#roomTheater").hidden = state.screens === 1;
   room.querySelector("#roomFullscreen").hidden = state.screens === 1;
   state.order.forEach((_, position) => roomRenderPosition(room, state, position));
+  citiesRender(room, state);
+  watchTally();
 }
 
 // The monitor at wall `position`, and its tile in the master tuner.
@@ -1139,29 +1233,6 @@ function roomRenderPosition(room, state, position) {
   const [city, channel] = roomPlateText(tuned);
   tile.querySelector(".master-city").textContent = city;
   tile.querySelector(".master-channel").textContent = channel;
-  tile
-    .querySelector(".master-tune")
-    .setAttribute("aria-controls", monitor.querySelector(".tuner").id);
-}
-
-// Each Tune button names its tuner in aria-controls: the monitor's own, and in theater with one or
-// four screens the master tuner's tile for where the monitor sits.
-function roomTuneButtons(tuner) {
-  return document.querySelectorAll(`#watchRoom [aria-controls="${tuner.id}"]`);
-}
-
-function roomShowTuner(monitor, open) {
-  const tuner = monitor.querySelector(".tuner");
-  tuner.hidden = !open;
-  for (const button of roomTuneButtons(tuner)) {
-    button.setAttribute("aria-expanded", String(open));
-  }
-  if (!open) {
-    // Through the search's own handler, which also puts back the city it blanked.
-    const input = tuner.querySelector("input[name=search]");
-    input.value = "";
-    input.dispatchEvent(new Event("input"));
-  }
 }
 
 function roomCities() {
@@ -1170,13 +1241,6 @@ function roomCities() {
       if (!response.ok) throw new Error(`the city list answered ${response.status}`);
       return response.json();
     })
-    .then((cities) =>
-      cities.map((city) => ({
-        ...city,
-        keys: roomSearchKeys(city.name),
-        state: (ROOM_STATES[city.name.slice(-2)] ?? "").toLowerCase(),
-      })),
-    )
     .catch((error) => {
       // The next search asks again.
       roomCitiesLoading = null;
@@ -1186,7 +1250,7 @@ function roomCities() {
 }
 
 function roomSearchKeys(name) {
-  const plain = name.toLowerCase();
+  const plain = name.toLowerCase().replaceAll(".", "");
   const [first, ...rest] = plain.split(" ");
   return Object.hasOwn(ROOM_FIRST_WORDS, first)
     ? [plain, [ROOM_FIRST_WORDS[first], ...rest].join(" ")]
@@ -1195,111 +1259,286 @@ function roomSearchKeys(name) {
 
 // The cities whose name starts with `query`, then the cities of each state whose name does.
 function roomSearch(cities, query) {
-  const named = cities.filter((city) => city.keys.some((key) => key.startsWith(query)));
-  const inState = cities.filter((city) => city.state.startsWith(query) && !named.includes(city));
-  return [...named, ...inState].slice(0, ROOM_SEARCH_MAX);
+  const named = cities.filter(({ name }) =>
+    roomSearchKeys(name).some((key) => key.startsWith(query)),
+  );
+  const inState = cities.filter(
+    (city) =>
+      (ROOM_STATES[city.name.slice(-2)] ?? "").toLowerCase().startsWith(query) &&
+      !named.includes(city),
+  );
+  return [...named, ...inState];
 }
 
-// The tuner's search lists matching cities as the player types, and blanks the City list
-// meanwhile. A click, or the arrow keys and Enter, tunes in to one.
-function roomWireSearch(monitor) {
-  const tuner = monitor.querySelector(".tuner");
-  const input = monitor.querySelector("input[name=search]");
-  const list = monitor.querySelector(".tuner-suggestions");
-  const select = monitor.querySelector("select[name=city]");
-  let matches = [];
-  let active = -1;
-  // The city the list showed before the player typed, put back if they pick none.
-  let before = null;
-  const show = (found) => {
-    matches = found;
-    active = -1;
-    list.replaceChildren(
-      ...found.map((city, index) => {
-        const item = document.createElement("li");
-        item.id = `${list.id}-${index}`;
-        item.setAttribute("role", "option");
-        item.dataset.index = String(index);
-        item.textContent = city.name;
-        return item;
-      }),
-    );
-    list.hidden = found.length === 0;
-    input.setAttribute("aria-expanded", String(!list.hidden));
-    input.removeAttribute("aria-activedescendant");
+// The tuner: one popup, which opens over the monitor it changes. Its choices are for a city, and
+// for a contest and one of its entries when there are any. `roomTuners` keeps what this returns.
+function roomWireTuner(room, state, update) {
+  const tuner = room.querySelector("#tuner");
+  const part = (id) => tuner.querySelector(`#${id}`);
+  const search = tuner.querySelector("input[name=search]");
+  const contests = part("tunerContest").querySelector("select");
+  // The wall position it changes, the place, contest and entry its choices are for, which of them
+  // show, and the button that opened it.
+  let open = null;
+
+  const monitorAt = (position) => room.querySelectorAll(".monitor")[state.order[position]];
+
+  // Keeps the tuner whole on screen, since a monitor can be smaller than it, or low in the window.
+  const fit = () => {
+    const full = room.classList.contains("is-fullscreen");
+    const header = full ? 0 : (document.querySelector(".site-header")?.offsetHeight ?? 0);
+    // Where a phone's one screen stays as its cities scroll.
+    room.style.setProperty("--header-h", `${header}px`);
+    if (!open) return;
+    tuner.style.translate = "";
+    const box = tuner.getBoundingClientRect();
+    const spare = box.top - header - ROOM_TUNER_GAP;
+    const below = box.bottom - (window.innerHeight - ROOM_TUNER_GAP);
+    const up = Math.max(0, Math.min(below, spare));
+    const right = Math.max(0, ROOM_TUNER_GAP - box.left);
+    tuner.style.translate = `${right}px ${-up}px`;
   };
-  const highlight = (index) => {
-    list.querySelector("[aria-selected=true]")?.removeAttribute("aria-selected");
-    active = index;
-    const item = list.children[index];
-    item.setAttribute("aria-selected", "true");
-    item.scrollIntoView({ block: "nearest" });
-    input.setAttribute("aria-activedescendant", item.id);
-  };
-  const restore = () => {
-    if (before !== null) select.value = before;
-    before = null;
-  };
-  const pick = (city) => {
-    before = null;
-    roomSelectCity(select, { city: city.name, lat: city.lat, lon: city.lon });
-    tuner.requestSubmit();
+  new ResizeObserver(fit).observe(room);
+
+  // Whether the screen already shows what `channel` would put there.
+  const showing = (channel) => {
+    const tuned = state.monitors[state.order[open.at]];
+    if (tuned.channel !== channel) return false;
+    const { credit, follows } = ROOM_CHANNELS[channel];
+    if (credit) return true;
+    if (follows === "entry") return tuned.entry === open.entry;
+    if (follows === "contest") return tuned.contest === open.contest?.id;
+    return tuned.city === open.place.city;
   };
 
-  input.addEventListener("input", async () => {
-    const typed = input.value;
-    if (typed.trim() === "") {
-      restore();
-      return show([]);
-    }
-    if (before === null) {
-      before = select.value;
-      select.selectedIndex = -1;
-    }
-    const query = typed.trim().toLowerCase().replaceAll(".", "");
-    if (query.length < ROOM_SEARCH_MIN) return show([]);
-    let cities;
-    try {
-      cities = await roomCities();
-    } catch (error) {
-      console.warn("The tuner's search could not load its cities:", error);
-      return show([]);
-    }
-    // The player kept typing while the list loaded.
-    if (input.value !== typed) return;
-    show(roomSearch(cities, query));
-  });
-  input.addEventListener("keydown", (event) => {
-    if (list.hidden) return;
-    if (event.key === "ArrowDown" || event.key === "ArrowUp") {
-      event.preventDefault();
-      const step = event.key === "ArrowDown" ? 1 : -1;
-      highlight(
-        active < 0 && step < 0
-          ? matches.length - 1
-          : (active + step + matches.length) % matches.length,
+  const showFound = async () => {
+    const query = search.value.trim().toLowerCase().replaceAll(".", "");
+    const cams = open.view === "cams";
+    const choices = (title, cities) => {
+      if (cities.length === 0) return [];
+      const buttons = cities.map((city) =>
+        citiesTag(
+          "button",
+          { type: "button", "aria-pressed": String(city.name === open.place.city), click: () => pick(city) },
+          city.name,
+        ),
       );
-    } else if (event.key === "Enter") {
-      event.preventDefault();
-      pick(matches[Math.max(active, 0)]);
-    } else if (event.key === "Escape") {
-      // Ends the search, not the tuner.
-      event.stopPropagation();
-      input.value = "";
-      restore();
-      show([]);
+      return [
+        citiesTag("h3", { class: "tuner-title" }, title),
+        citiesTag("div", { class: "tuner-choices" }, buttons),
+      ];
+    };
+    const matching = (cities) => (query ? roomSearch(cities, query) : cities);
+    const contest = open.contest?.cities ?? [];
+    const listed = new Set(contest.map(({ name }) => name));
+    const lists = cams
+      ? [["Cities with Street Level", matching([...roomCams.values()])]]
+      : [
+          [open.contest?.label ?? "", matching(contest)],
+          ["Around the country", matching(roomCountry.filter(({ name }) => !listed.has(name)))],
+        ];
+    if (!cams && query.length >= ROOM_SEARCH_MIN) {
+      const asked = search.value;
+      let all = [];
+      try {
+        all = await roomCities();
+      } catch (error) {
+        console.warn("The tuner's search could not load its cities:", error);
+      }
+      // The player kept typing, or left, while the list loaded.
+      if (open?.view !== "cities" || search.value !== asked) return;
+      const shown = new Set(lists.flatMap(([, cities]) => cities.map(({ name }) => name)));
+      const others = roomSearch(all, query).filter(({ name }) => !shown.has(name));
+      lists.push(["More cities", others.slice(0, ROOM_SEARCH_MAX)]);
+    }
+    const found = lists.flatMap(([title, cities]) => choices(title, cities));
+    const none = citiesTag("p", {}, "No city matches that.");
+    part("tunerFound").replaceChildren(...(found.length > 0 ? found : [none]));
+    fit();
+  };
+
+  const show = () => {
+    const monitor = monitorAt(open.at);
+    if (tuner.parentElement !== monitor) monitor.append(tuner);
+    tuner.hidden = false;
+    part("tunerCity").textContent = open.place.city;
+    showNow();
+    part("tunerScreens").hidden = state.screens === 1;
+    for (const button of part("tunerScreens").querySelectorAll("button")) {
+      const position = Number(button.dataset.screen) - 1;
+      button.hidden = position >= state.screens;
+      button.setAttribute("aria-pressed", String(position === open.at));
+    }
+    const choosing = open.view !== "channels";
+    part("tunerChannels").hidden = choosing;
+    part("tunerCities").hidden = !choosing;
+    part("tunerChange").textContent = choosing ? "Back" : "Change city";
+    part("tunerCams").setAttribute("aria-pressed", String(open.view === "cams"));
+    for (const button of tuner.querySelectorAll("[data-channel]")) {
+      const { channel } = button.dataset;
+      // Street Level shows only for a city with its own camera. Change city lists those.
+      button.hidden =
+        !roomOffered(channel) || (channel === "cam" && !roomCamOf(open.place.city));
+      button.setAttribute("aria-pressed", String(showing(channel)));
+      if (channel === "entry") button.disabled = !open.entry;
+    }
+    part("tunerContest").hidden = !open.contest;
+    contests.replaceChildren(...roomContests.map(({ id, label }) => new Option(label, id)));
+    contests.value = open.contest?.id ?? "";
+    for (const button of room.querySelectorAll("[aria-controls=tuner]")) {
+      const tiles = [...room.querySelectorAll(".master-tune")];
+      const own = button.closest(".monitor") === monitor || button === open.opener;
+      button.setAttribute("aria-expanded", String(own || tiles.indexOf(button) === open.at));
+    }
+    if (choosing) showFound();
+    fit();
+  };
+
+  const close = () => {
+    if (!open) return;
+    const focused = tuner.contains(document.activeElement);
+    const { opener } = open;
+    open = null;
+    tuner.hidden = true;
+    search.value = "";
+    for (const button of room.querySelectorAll("[aria-controls=tuner]")) {
+      button.setAttribute("aria-expanded", "false");
+    }
+    if (focused) citiesStill(room, opener)?.focus({ preventScroll: true });
+  };
+
+  const view = (name) => {
+    open.view = name;
+    search.value = "";
+    part("tunerFound").scrollTop = 0;
+    show();
+    if (name === "channels") part("tunerChange").focus();
+    else if (!touchScreen()) search.focus();
+  };
+
+  const tune = (channel) => {
+    const { at, place, contest, entry } = open;
+    const { follows } = ROOM_CHANNELS[channel];
+    const cam = follows === "cam" ? roomCamOf(place.city) : null;
+    state.monitors[state.order[at]] = cam
+      ? { ...place, channel, cam }
+      : follows
+        ? roomFollow(place, channel, contest, entry, citiesEntryLabel(contest, entry))
+        : { ...place, channel };
+    state.last = at;
+    close();
+    update();
+  };
+
+  const pick = (city) => {
+    const cams = open.view === "cams";
+    open.place = roomCityPlace(city);
+    if (cams) tune("cam");
+    else view("channels");
+  };
+
+  const start = (at, { place, contest, entry }, opener) => {
+    open = { at, place, contest, entry, view: "channels", opener };
+    search.value = "";
+    show();
+    tuner.focus({ preventScroll: true });
+    // A city's button can be a long way down a phone from the screen it changes.
+    if (tuner.getBoundingClientRect().top < 0) monitorAt(at).scrollIntoView({ block: "center" });
+    fit();
+  };
+
+  tuner.addEventListener("click", (event) => {
+    const button = event.target.closest("button");
+    if (!button || button.disabled) return;
+    if (button.dataset.channel) tune(button.dataset.channel);
+    else if (button.dataset.screen) {
+      open.at = Number(button.dataset.screen) - 1;
+      show();
+      // Moving the tuner to another monitor drops the focus.
+      button.focus({ preventScroll: true });
     }
   });
-  input.addEventListener("blur", () => {
-    restore();
-    show([]);
+  part("tunerClose").addEventListener("click", close);
+  part("tunerChange").addEventListener("click", () =>
+    view(open.view === "channels" ? "cities" : "channels"),
+  );
+  part("tunerCams").addEventListener("click", () => view(open.view === "cams" ? "cities" : "cams"));
+  contests.addEventListener("change", () => {
+    open.contest = roomContest(contests.value);
+    open.entry = citiesEntry(state, open.contest);
+    show();
   });
-  // Keeps the focus in the box, so its blur does not empty the list before a click lands.
-  list.addEventListener("mousedown", (event) => event.preventDefault());
-  list.addEventListener("click", (event) => {
-    const item = event.target.closest("[role=option]");
-    if (item) pick(matches[Number(item.dataset.index)]);
+  search.addEventListener("input", showFound);
+  search.addEventListener("keydown", (event) => {
+    if (event.key !== "Enter") return;
+    event.preventDefault();
+    part("tunerFound").querySelector("button")?.click();
   });
+
+  const showNow = () => {
+    part("tunerNow").textContent = citiesNow(open.place.city) ?? "";
+  };
+
+  return {
+    isOpen: () => Boolean(open),
+    // The city's temperature, when it arrives after the tuner opened.
+    warm: () => open && showNow(),
+    close,
+    // Esc leaves the cities for the channels, then the tuner.
+    back: () => (open.view === "channels" ? close() : view("channels")),
+    // A monitor's own Tune button: what it shows now, and the panel's contest and entry.
+    toggle: (at, opener) => {
+      if (open?.at === at) return close();
+      const tuned = state.monitors[state.order[at]];
+      const contest = roomContest(tuned.contest) ?? citiesContest(state);
+      const { city, lat, lon, region } = tuned;
+      const entry = tuned.entry ?? citiesEntry(state, contest);
+      start(at, { place: { city, lat, lon, region }, contest, entry }, opener);
+    },
+    // The city button it opened from, which the panel draws again as its readings change.
+    from: () => open?.opener.dataset.key,
+    // A city's Tune button. One already on a screen opens there, and any other on the one tuned last.
+    openCity: (place, contest, entry, opener) => {
+      if (open && open.opener.dataset.key === opener.dataset.key) return close();
+      const on = citiesOn(state, place.city)[0];
+      const at = on ?? Math.min(state.last ?? 3, state.screens - 1);
+      start(at, { place, contest, entry }, opener);
+    },
+  };
+}
+
+function roomOpenTuner() {
+  const tuner = roomTuners.get(document.getElementById("watchRoom"));
+  return tuner?.isOpen() ? tuner : null;
+}
+
+// Reads the running contests again, signed when the player is logged in, so theirs are marked.
+async function roomReadContests(room) {
+  roomContestsRead = Date.now();
+  const url = `${location.origin}/watch/contests`;
+  const signer = session.nostrClient;
+  try {
+    const response = await (signer?.isSignerReady?.()
+      ? new AuthorizedClient(signer).get(url)
+      : fetch(url));
+    if (!response.ok) throw new Error(`the contests answered ${response.status}`);
+    const contests = await response.json();
+    // Logged out, or into another account, since, which reads them again.
+    if (!room.isConnected || session.nostrClient !== signer) return;
+    roomContests = contests;
+    roomContestSyncs.get(room)?.();
+  } catch (error) {
+    console.warn("The Watch party could not read its contests:", error);
+  }
+}
+
+// Whether a contest started or ended since the contests were read. A queue takes a few minutes to
+// split into its pools, so each is read for again after ROOM_SPLIT_MS.
+function roomContestsDue() {
+  return roomContests
+    .flatMap(({ start, end }) => [Date.parse(start), Date.parse(end)])
+    .flatMap((time) => [time, time + ROOM_SPLIT_MS])
+    .some((time) => roomContestsRead < time && time <= Date.now());
 }
 
 // With two or four screens, a monitor's plate drags it onto another and the two swap places.
@@ -1362,53 +1601,11 @@ function roomToggleFullscreen(room) {
 }
 
 function roomWireMonitor(room, monitor, index, state, update) {
-  const channel = monitor.querySelector("select[name=channel]");
-  channel.append(...roomChannelOptions());
-  const city = monitor.querySelector("select[name=city]");
-  const cam = monitor.querySelector("select[name=cam]");
-  const tuner = monitor.querySelector(".tuner");
   monitor
     .querySelector(".tune")
-    .addEventListener("click", () => roomShowTuner(monitor, tuner.hidden));
-  channel.addEventListener("change", () => {
-    roomShowTunerFields(tuner, channel.value);
-    // Street Level asks which city, unless one of its cameras is already on.
-    const tuned = state.monitors[index];
-    cam.value = tuned.channel === "cam" ? tuned.cam : "";
-  });
-  // The hidden City list follows the camera, for when the player goes on to another channel.
-  cam.addEventListener("change", () => {
-    const { city: name, lat, lon } = cam.selectedOptions[0].dataset;
-    roomSelectCity(city, { city: name, lat, lon });
-  });
-  tuner.addEventListener("submit", (event) => {
-    event.preventDefault();
-    const { follows } = ROOM_CHANNELS[channel.value];
-    const followed = follows
-      ? tuner.querySelector(`select[name=${follows}]`).selectedOptions[0]
-      : null;
-    if (followed) {
-      state.monitors[index] = {
-        city: followed.dataset.city,
-        lat: Number(followed.dataset.lat),
-        lon: Number(followed.dataset.lon),
-        channel: channel.value,
-        [follows]: followed.value,
-      };
-    } else {
-      const place = city.selectedOptions[0];
-      if (!place) return;
-      state.monitors[index] = {
-        city: place.value,
-        lat: Number(place.dataset.lat),
-        lon: Number(place.dataset.lon),
-        channel: channel.value,
-      };
-    }
-    roomShowTuner(monitor, false);
-    update();
-  });
-  roomWireSearch(monitor);
+    .addEventListener("click", ({ currentTarget }) =>
+      roomTuners.get(room).toggle(state.order.indexOf(index), currentTarget),
+    );
   roomWireDrag(
     monitor.querySelector(".plate"),
     monitor,
@@ -1439,19 +1636,23 @@ function roomWireMonitor(room, monitor, index, state, update) {
 function setupWatchRoom(room) {
   if (roomsWired.has(room)) return;
   roomsWired.add(room);
-  const places = new Map(
-    [...room.querySelector(".monitor select[name=city]").options].map((option) => [
-      option.value,
-      { lat: Number(option.dataset.lat), lon: Number(option.dataset.lon) },
-    ]),
-  );
-  const contest = room.querySelector("#roomContest");
-  const contests = new Set([...(contest?.options ?? [])].map((option) => option.value));
-  contests.delete("");
+  roomContests = JSON.parse(room.dataset.contests ?? "[]");
+  roomContestsRead = Date.now();
+  roomCountry = JSON.parse(room.dataset.country ?? "[]");
+  roomCams.clear();
+  for (const cam of JSON.parse(room.dataset.cams ?? "[]")) roomCams.set(cam.name, cam);
   roomLoopChannels = {
-    live: JSON.parse(room.dataset.loops ?? "[]"),
-    highlights: JSON.parse(room.dataset.highlights ?? "[]"),
+    live: [],
+    highlights: [],
+    regions: {},
+    ...JSON.parse(room.dataset.loops ?? "{}"),
   };
+  const places = new Map(
+    [...roomContests.flatMap(({ cities }) => cities), ...roomCountry].map((city) => {
+      const { city: name, ...place } = roomCityPlace(city);
+      return [name, place];
+    }),
+  );
   clearInterval(roomLoopsRefreshTimer);
   roomLoopsRefreshTimer = setInterval(() => {
     if (!room.isConnected) {
@@ -1461,22 +1662,27 @@ function setupWatchRoom(room) {
     }
     roomRefreshLoops(room, { force: true });
   }, ROOM_LOOPS_REFRESH_MS);
-  roomFollowed = Object.fromEntries(
-    Object.keys(roomFollowed).map((kind) => [
-      kind,
-      new Map(
-        [...(room.querySelector(`.monitor select[name=${kind}]`)?.options ?? [])]
-          .filter((option) => option.value)
-          .map((option) => [option.value, { label: option.textContent, ...option.dataset }]),
-      ),
-    ]),
-  );
-  const state = roomLoad(places, contests);
-  roomLoopSyncs.set(room, () => roomSyncChannels(room, state));
+  const state = roomLoad(places);
   const update = () => {
     roomSave(state);
     roomRender(room, state);
   };
+  roomLoopSyncs.set(room, () => roomLeaveEmptied(state) && update());
+  const tuner = roomWireTuner(room, state, update);
+  roomTuners.set(room, tuner);
+  citiesWire(room, state, tuner);
+  boardWire(room, state);
+  // What follows a queue that has split moves to its pool.
+  roomContestSyncs.set(room, () => {
+    for (const [index, tuned] of state.monitors.entries()) {
+      const contest = roomContest(tuned.contest);
+      if (!contest) continue;
+      state.monitors[index] = roomFollow(tuned, tuned.channel, contest, tuned.entry, tuned.label);
+    }
+    const picked = roomContest(state.contest?.id);
+    if (picked) state.contest.id = picked.id;
+    update();
+  });
 
   const tuneContest = (from) => {
     roomTuneContest(state, from);
@@ -1488,15 +1694,12 @@ function setupWatchRoom(room) {
   room.querySelectorAll(".monitor").forEach((monitor, index) => {
     roomWireMonitor(room, monitor, index, state, update);
   });
-  for (const tile of room.querySelectorAll(".master-tile")) {
-    const position = (found) => [...room.querySelectorAll(".master-tile")].indexOf(found);
-    roomWireDrag(tile, tile, "#watchRoom .master-tile", position, state, update);
-  }
-  for (const button of room.querySelectorAll(".master-tune")) {
-    button.addEventListener("click", () => {
-      const tuner = document.getElementById(button.getAttribute("aria-controls"));
-      roomShowTuner(tuner.closest(".monitor"), tuner.hidden);
-    });
+  for (const [position, tile] of room.querySelectorAll(".master-tile").entries()) {
+    const positionOf = (found) => [...room.querySelectorAll(".master-tile")].indexOf(found);
+    roomWireDrag(tile, tile, "#watchRoom .master-tile", positionOf, state, update);
+    tile
+      .querySelector(".master-tune")
+      .addEventListener("click", ({ currentTarget }) => tuner.toggle(position, currentTarget));
   }
   for (const button of room.querySelectorAll("[data-set-screens]")) {
     button.addEventListener("click", () => {
@@ -1505,25 +1708,24 @@ function setupWatchRoom(room) {
       tuneContest(shown);
     });
   }
-  contest?.addEventListener("change", () => {
-    const option = contest.selectedOptions[0];
-    if (!option?.value) {
+  room.querySelector("#roomContest").addEventListener("change", (event) => {
+    const contest = roomContest(event.target.value);
+    if (!contest) {
       state.contest = null;
-      update();
-    } else {
-      const cities = JSON.parse(option.dataset.cities).map(({ name, lat, lon }) => ({
-        city: name,
-        lat,
-        lon,
-      }));
-      // The player's own cities first, then the contest's others, each set in a random order.
-      const picked = Number(option.dataset.picked ?? 0);
-      state.contest = {
-        id: option.value,
-        cities: [...roomShuffle(cities.slice(0, picked)), ...roomShuffle(cities.slice(picked))],
-      };
-      tuneContest(0);
+      return update();
     }
+    const cities = contest.cities.map(roomCityPlace);
+    // The player's own cities first, then the contest's others, each set in a random order.
+    state.contest = {
+      id: contest.id,
+      cities: [
+        ...roomShuffle(cities.slice(0, contest.picked)),
+        ...roomShuffle(cities.slice(contest.picked)),
+      ],
+    };
+    // The panel follows the screens. Picking a contest in the panel leaves the screens alone.
+    citiesTurn(state, contest);
+    tuneContest(0);
   });
   room.querySelector("#roomScanLines").addEventListener("change", (event) => {
     state.scanLines = event.target.checked;
@@ -1535,6 +1737,16 @@ function setupWatchRoom(room) {
   ]) {
     room.querySelector(`#${id}`).addEventListener("click", () => {
       state.chat = shown;
+      update();
+    });
+  }
+  for (const button of room.querySelectorAll("[data-side-tab]")) {
+    button.addEventListener("click", () => {
+      const { sideTab } = button.dataset;
+      if (sideTab === state.tab) return;
+      state.tab = sideTab;
+      room.querySelector("#watchChat").hidden = sideTab !== "chat";
+      if (sideTab === "chat") watchMarkNew();
       update();
     });
   }
@@ -1578,26 +1790,16 @@ function setupWatch() {
     const room = document.getElementById("watchRoom");
     if (room && !document.fullscreenElement) roomShowFullscreen(room, false);
   });
-  // A click or tap anywhere but an open tuner or a Tune button for it closes the tuner, and so does
-  // Esc. The same goes for the emoji picker.
+  // A click or tap anywhere but the open tuner or a Tune button closes the tuner, and so does Esc.
+  // The same goes for the emoji picker.
   document.addEventListener("pointerdown", (event) => {
-    for (const tuner of document.querySelectorAll("#watchRoom .tuner:not([hidden])")) {
-      const monitor = tuner.closest(".monitor");
-      if (tuner.contains(event.target)) continue;
-      if ([...roomTuneButtons(tuner)].some((button) => button.contains(event.target))) continue;
-      roomShowTuner(monitor, false);
-    }
+    if (!event.target.closest?.("#tuner, [aria-controls=tuner]")) roomOpenTuner()?.close();
     const emoji = document.querySelector(".watch-emoji[open]");
     if (emoji && !emoji.contains(event.target)) emoji.open = false;
   });
   document.addEventListener("keydown", (event) => {
     if (event.key !== "Escape") return;
-    for (const tuner of document.querySelectorAll("#watchRoom .tuner:not([hidden])")) {
-      const monitor = tuner.closest(".monitor");
-      const focused = tuner.contains(document.activeElement);
-      roomShowTuner(monitor, false);
-      if (focused) [...roomTuneButtons(tuner)].find((button) => button.checkVisibility())?.focus();
-    }
+    roomOpenTuner()?.back();
     const emoji = document.querySelector(".watch-emoji[open]");
     if (!emoji) return;
     const focused = emoji.contains(document.activeElement);
@@ -1614,6 +1816,10 @@ function setupWatch() {
       const elements = watchElements();
       if (elements?.form) elements.form.hidden = !signedIn;
       if (elements?.signIn) elements.signIn.hidden = signedIn;
+      const room = document.getElementById("watchRoom");
+      // Another player's own entries and picks.
+      citiesForget();
+      if (room) roomReadContests(room);
       if (!watchChat.live) return;
       watchEnable(Boolean(watchChat.socket));
       watchResolveNames();
