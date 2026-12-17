@@ -299,10 +299,19 @@ test("Street Level opens a list of the cities with cameras, and plays the one pi
   await expect(first.locator(".cam .loop-about")).toHaveText("Live · Seattle DOT");
 
   // It says it is loading until the first picture.
-  const loading = first.locator(".cam .cam-loading");
+  const loading = first.locator(".cam .screen-loading");
   await expect(loading).toHaveText("Tuning in to the camera…");
   await first.locator(".cam video").dispatchEvent("loadeddata");
   await expect(loading).toBeHidden();
+
+  // A satellite loop that takes a while says so too.
+  await page.route(/\/satellite\//, () => {});
+  await tune(page, 0, "satellite");
+  const satellite = first.locator(".loop .screen-loading");
+  await expect(satellite).toHaveText("Loading the satellite…");
+  await expect(satellite).toBeVisible();
+  await first.locator(".loop video").dispatchEvent("loadeddata");
+  await expect(satellite).toBeHidden();
 
   // Tuning back to WeatherStar stops the camera.
   await tune(page, 0, "current");
@@ -497,7 +506,7 @@ test("the Cities panel shows any entry's cities, and puts one on the screen the 
   await expect(leaderboard.locator("tbody tr").first()).toContainText("35,000 sats");
   await expect(leaderboard.locator("tbody tr").first()).toContainText("48.2 pts");
   await leaderboard.locator("tr[aria-current] .board-box").hover();
-  await expect(leaderboard.locator(".board-note span")).toHaveText([
+  await expect(leaderboard.locator(".room-note span")).toHaveText([
     "Berlin, NH high",
     "Forecast 40° · Pick Over 42° · So far 41°",
     "Lost, and it can't change",
@@ -524,6 +533,65 @@ test("the Cities panel shows any entry's cities, and puts one on the screen the 
   // The bar's contest turns the panel to it.
   await page.locator("#roomContest").selectOption("Chowda Fest");
   await expect(panel.locator(".cities-rank")).toHaveText("2nd of 3");
+});
+
+test("the map opens the tuner for the city pressed, from one screen's plate or the bar", async ({
+  page,
+}) => {
+  const at = { "Denver, CO": [39.8466, -104.6562], "Miami, FL": [25.7881, -80.3169] };
+  await page.route("**/watch/map", (route) =>
+    route.fulfill({
+      json: Object.entries(at).map(([name, [lat, lon]]) => ({ name, lat, lon, region: "sr" })),
+    }),
+  );
+  await openWith(page, [{ id: "live", label: "Chowda Fest", mine: [], cities: ["Elmira, NY"] }]);
+  const map = page.getByRole("dialog", { name: "Pick a city" });
+  // Where the nth point of a kind is in the window. Elmira has a street camera.
+  const point = (kind: string, nth = 0) =>
+    map.locator(`.map-${kind}`).evaluate((path: SVGPathElement, nth) => {
+      const [, x, y] = [...path.getAttribute("d")!.matchAll(/M([\d.]+) ([\d.]+)/g)][nth];
+      const { x: left, y: top } = new DOMPoint(+x, +y).matrixTransform(path.getScreenCTM()!);
+      return [left, top] as const;
+    }, nth);
+
+  // One screen has the button beside its Tune, and more have it in the bar.
+  const plateButton = page.locator("#watchRoom .monitor").first().locator(".plate-map");
+  await expect(page.locator("#roomMap")).toBeHidden();
+  await plateButton.click();
+  await expect(map).toBeVisible();
+  await page.mouse.click(5, 5);
+  await expect(map).toBeHidden();
+  await page.locator("[data-set-screens='2']").click();
+  await expect(plateButton).toBeHidden();
+  await page.locator("#roomMap").click();
+
+  // Every city is on it, the contest's like the rest, and the list leaves only a contest's.
+  const points = async () =>
+    (await map.locator(".map-other, .map-cam").evaluateAll((paths) =>
+      paths.map((path) => path.getAttribute("d")).join(""),
+    )).match(/M/g)?.length;
+  await expect.poll(points).toBe(3);
+  await map.getByRole("combobox", { name: "Show" }).selectOption("live");
+  expect(await points()).toBe(1);
+  await expect(map.locator(".map-names")).toHaveText("Elmira");
+  await page.mouse.move(...(await point("cam")));
+  await expect(map.locator(".room-note")).toContainText("Elmira, NY");
+
+  // The map drags and zooms without opening a city.
+  await map.getByRole("button", { name: "Zoom in" }).click();
+  const before = await point("cam");
+  await page.mouse.move(...before);
+  await page.mouse.down();
+  await page.mouse.move(before[0] - 60, before[1] + 20, { steps: 4 });
+  await page.mouse.up();
+  await expect(map).toBeVisible();
+  expect((await point("cam"))[0]).toBeLessThan(before[0] - 40);
+
+  await page.mouse.click(...(await point("cam")));
+  await expect(map).toBeHidden();
+  await expect(page.locator("#tunerCity")).toHaveText("Elmira, NY");
+  await page.locator("#tuner [data-channel=hourly]").click();
+  await expect(page.locator("#watchRoom .plate-city", { hasText: "Elmira, NY" }).first()).toBeVisible();
 });
 
 test("the chat's tab counts the messages missed while the cities are open", async ({ browser }) => {

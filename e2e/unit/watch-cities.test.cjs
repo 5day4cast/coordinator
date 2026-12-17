@@ -111,3 +111,30 @@ test("what was saved under a queue finds its pool, and what is over goes back to
   assert.equal(tuned({ channel: "standings", contest: "gone", end: hours(1) }).contest, "gone");
   assert.equal(tuned({ channel: "nope" }), null);
 });
+
+test("a city's temperature is missing only once its station has answered without one", async () => {
+  const reports = { KAAA: 0, KBBB: null, KOLD: 5 };
+  const cities = Object.keys(reports).map((station) => ({ name: station, station }));
+  const contests = [{ id: "live", mine: [], start: hours(-1), end: hours(1), cities }];
+  const bundle = loadBundle(
+    FILES,
+    {
+      location: { origin: "" },
+      session: {},
+      setTimeout,
+      fetch: async (url) => {
+        const station = url.match(/stations\/(\w+)/)?.[1];
+        const timestamp = hours(station === "KOLD" ? -8 : 0);
+        const properties = { timestamp, temperature: { value: reports[station] } };
+        return { ok: true, json: async () => (station ? { properties } : contests) };
+      },
+    },
+    ["roomReadContests", "citiesNow"],
+  );
+  await bundle.roomReadContests({ isConnected: true });
+  const now = () => [...Object.keys(reports), "Elsewhere, NY"].map((name) => bundle.citiesNow(name));
+  assert.deepEqual(now(), [undefined, undefined, undefined, undefined]);
+  await new Promise((done) => setTimeout(done, 10));
+  // 0°C, a station with no reading, one that stopped hours ago, and a city in no contest.
+  assert.deepEqual(now(), ["32°", null, null, undefined]);
+});

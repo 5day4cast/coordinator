@@ -113,12 +113,14 @@ function citiesProgress(contest, entry) {
   return citiesRead(url, signer ? CITIES_SLOW_MS : CITIES_FRESH_MS, signer);
 }
 
-// A contest city's temperature now, as `37°`, from the last report of its station.
+// A contest city's temperature now, as `37°`, from the last report of its station: null when the
+// station gives none, and undefined until it has been asked, or for any other city.
 function citiesNow(name) {
   const city = roomContests.flatMap(({ cities }) => cities).find((known) => known.name === name);
-  if (!city?.station) return null;
+  if (!city?.station) return undefined;
   const url = `https://api.weather.gov/stations/${city.station}/observations/latest`;
   const report = citiesRead(url, CITIES_SLOW_MS)?.properties;
+  if (!report && citiesHeld.get(url).at < 0) return undefined;
   const celsius = report?.temperature?.value;
   if (typeof celsius !== "number" || Date.now() - Date.parse(report.timestamp) > CITIES_OLD_MS) {
     return null;
@@ -415,40 +417,44 @@ function citiesOne(room, state, contest, change) {
   ];
 }
 
+// The running contests under their titles, the player's own and the live ones first.
+function citiesGroups() {
+  return ["Your", "Other"]
+    .flatMap((whose) =>
+      ["live", "upcoming"].map((when) => [
+        `${whose} ${when} contests`,
+        roomContests.filter(
+          (contest) =>
+            contest.mine.length > 0 === (whose === "Your") &&
+            roomStarted(contest) === (when === "live"),
+        ),
+      ]),
+    )
+    .filter(([, contests]) => contests.length > 0);
+}
+
 function citiesContestMenu(shown, change) {
-  const groups = ["Your", "Other"].flatMap((whose) =>
-    ["live", "upcoming"].map((when) => [
-      `${whose} ${when} contests`,
-      roomContests.filter(
-        (contest) =>
-          contest.mine.length > 0 === (whose === "Your") &&
-          roomStarted(contest) === (when === "live"),
-      ),
-    ]),
-  );
   return citiesTag(
     "div",
     { class: "cities-menu" },
-    groups
-      .filter(([, contests]) => contests.length > 0)
-      .flatMap(([title, contests]) => [
-        citiesTag("h3", { class: "tuner-title" }, title),
-        ...contests.map((contest) => {
-          const { id, label, entries, mine } = contest;
-          const count = `${entries} ${entries === 1 ? "entry" : "entries"}`;
-          return citiesTag(
-            "button",
-            {
-              type: "button",
-              "data-key": `contest ${id}`,
-              "aria-pressed": String(contest === shown),
-              click: () => change({ contest: id, entry: null }),
-            },
-            citiesTag("span", { class: "cities-name" }, label, citiesTag("small", {}, citiesWhen(contest))),
-            citiesTag("small", {}, mine.length > 0 ? `${mine.length} of ${count} yours` : count),
-          );
-        }),
-      ]),
+    citiesGroups().flatMap(([title, contests]) => [
+      citiesTag("h3", { class: "tuner-title" }, title),
+      ...contests.map((contest) => {
+        const { id, label, entries, mine } = contest;
+        const count = `${entries} ${entries === 1 ? "entry" : "entries"}`;
+        return citiesTag(
+          "button",
+          {
+            type: "button",
+            "data-key": `contest ${id}`,
+            "aria-pressed": String(contest === shown),
+            click: () => change({ contest: id, entry: null }),
+          },
+          citiesTag("span", { class: "cities-name" }, label, citiesTag("small", {}, citiesWhen(contest))),
+          citiesTag("small", {}, mine.length > 0 ? `${mine.length} of ${count} yours` : count),
+        );
+      }),
+    ]),
   );
 }
 
@@ -534,7 +540,16 @@ function citiesCard(room, state, { contest, entry, city: name, picks }) {
       "span",
       { class: "city-name" },
       name,
-      now && citiesTag("span", { class: "city-now" }, now, citiesTag("small", {}, " now")),
+      now !== undefined &&
+        citiesTag(
+          "span",
+          {
+            class: now ? "city-now" : "city-now is-missing",
+            title: !now && "Its weather station isn't reporting a temperature right now",
+          },
+          now ?? "–",
+          citiesTag("small", {}, now ? " now" : " missing"),
+        ),
     ),
     !unfolded &&
       tally.length > 0 &&
