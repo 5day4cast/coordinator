@@ -136,7 +136,10 @@ pub fn station_cities(stations: &[Station]) -> Vec<TuningCity> {
     cities.dedup_by(|later, first| later.0 == first.0);
     cities
         .into_iter()
-        .map(|(name, _, station)| TuningCity::new(name, station.latitude, station.longitude))
+        .map(|(name, _, station)| TuningCity {
+            station: Some(station.station_id.clone()),
+            ..TuningCity::new(name, station.latitude, station.longitude)
+        })
         .collect()
 }
 
@@ -198,7 +201,7 @@ mod tests {
     #[test]
     fn each_city_is_searchable_once_at_its_main_airport() {
         let station = |name: &str, state: &str, iata: &str, latitude: f64| Station {
-            station_id: String::new(),
+            station_id: format!("K{iata}"),
             station_name: name.into(),
             state: state.into(),
             iata_id: iata.into(),
@@ -228,6 +231,7 @@ mod tests {
                 ("Portland, OR", 45.6)
             ]
         );
+        assert_eq!(cities[0].station.as_deref(), Some("KORD"));
     }
 
     #[test]

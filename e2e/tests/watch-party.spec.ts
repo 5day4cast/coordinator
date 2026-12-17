@@ -54,7 +54,15 @@ async function tune(page: Page, monitor: number, channel: string): Promise<void>
 
 const hours = (count: number) => new Date(Date.now() + count * 3_600_000).toISOString();
 
-type Contest = { id: string; label: string; mine: string[]; cities: string[]; picked?: number };
+// `station` speaks for the weather now in each of its cities, which otherwise have none.
+type Contest = {
+  id: string;
+  label: string;
+  mine: string[];
+  cities: string[];
+  picked?: number;
+  station?: string;
+};
 
 // Opens the Watch party with `contests` in place of the seeded one, which has not started and has
 // no entries. `boards` and `progress` answer for their leaderboards and entries, by id.
@@ -64,7 +72,7 @@ async function openWith(
   boards: Record<string, unknown> = {},
   progress: Record<string, unknown> = {},
 ): Promise<string[]> {
-  const offered = contests.map((contest) => ({
+  const offered = contests.map(({ station, ...contest }) => ({
     queue: null,
     weekly: false,
     start: hours(-1),
@@ -72,7 +80,7 @@ async function openWith(
     entries: 3,
     picked: 0,
     ...contest,
-    cities: contest.cities.map((name) => ({ name, lat: 40, lon: -90, region: "ne" })),
+    cities: contest.cities.map((name) => ({ name, lat: 40, lon: -90, region: "ne", station })),
   }));
   const asked: string[] = [];
   const answer = (pattern: RegExp, known: Record<string, unknown>) =>
@@ -604,6 +612,74 @@ test("the map opens the tuner for the city pressed, from one screen's plate or t
   await expect(page.locator("#tunerCity")).toHaveText("Elmira, NY");
   await page.locator("#tuner [data-channel=hourly]").click();
   await expect(page.locator("#watchRoom .plate-city", { hasText: "Elmira, NY" }).first()).toBeVisible();
+});
+
+test("each city's monitor has its live weather, until the player hides it", async ({ page }) => {
+  const ago = (minutes: number) => new Date(Date.now() - minutes * 60_000).toISOString();
+  const reading = (minutes: number, speed: number | null) => ({
+    properties: {
+      timestamp: ago(minutes),
+      temperature: { value: -1 },
+      windSpeed: { value: speed },
+      windDirection: { value: speed === null ? null : 310 },
+      windGust: { value: null },
+      textDescription: "Cloudy",
+      rawMessage: "",
+    },
+  });
+  let down = false;
+  await page.route("https://api.weather.gov/**", (route) => {
+    const { pathname } = new URL(route.request().url());
+    if (down) return route.abort();
+    if (pathname === "/alerts/active") {
+      const warning = { event: "Winter Storm Warning", severity: "Severe", ends: hours(5) };
+      return route.fulfill({ json: { features: [{ properties: warning }] } });
+    }
+    if (pathname.endsWith("/observations")) {
+      // The newest leaves out its wind, as about half of them do.
+      return route.fulfill({ json: { features: [reading(2, null), reading(7, 25.92)] } });
+    }
+    return route.fulfill({ json: { properties: { timeZone: "America/New_York" } } });
+  });
+  await page.route("**/stations/observations?station_ids=*", (route) =>
+    route.fulfill({ json: [{ latest_temp: 41, latest_temp_time: ago(20) }] }),
+  );
+  const cities = ["Berlin, NH"];
+  await openWith(page, [{ id: "live", label: "Lake Effect", mine: [], cities, station: "KBML" }]);
+  const monitors = page.locator("#watchRoom .monitor");
+  const line = monitors.first().locator(".live");
+  await expect(line).toContainText(/Winter Storm Warning/);
+  await expect(line).toContainText(/30°NW 14 kt2 min ago/);
+  await expect(line).toContainText("Cloudy");
+  await expect(line).toContainText(/\d:\d\d [AP]M E[SD]T/);
+
+  // A contest's own screens have none, and its city's do.
+  await page.locator("[data-set-screens='4']").click();
+  await page.locator("#roomContest").selectOption({ label: "Lake Effect" });
+  for (const [monitor, shown] of [false, false, true, true].entries()) {
+    await expect(monitors.nth(monitor).locator(".live")).toBeVisible({ visible: shown });
+  }
+  // Theater hides the plates with four screens, so the tiles have the lines.
+  await page.locator("#roomTheater").click();
+  await expect(monitors.nth(2).locator(".live")).toBeHidden();
+  await expect(page.locator(".master-tile").nth(2).locator(".live")).toContainText("30°");
+  await page.locator("#roomTheater").click();
+
+  // Hiding it outlasts the visit, and gives its room back to the monitors.
+  const tall = async () => (await monitors.nth(2).locator(".screen").boundingBox())!.height;
+  const before = await tall();
+  await page.getByLabel("Live weather").uncheck();
+  await expect(page.locator(".live").filter({ visible: true })).toHaveCount(0);
+  expect(await tall()).toBeGreaterThan(before);
+  await page.reload();
+  await expect(page.getByLabel("Live weather")).not.toBeChecked();
+  await expect(page.locator(".live").filter({ visible: true })).toHaveCount(0);
+
+  // With the weather service down, the oracle's last temperature stands in.
+  down = true;
+  await page.reload();
+  await page.getByLabel("Live weather").check();
+  await expect(monitors.nth(2).locator(".live")).toContainText(/41°20 min ago/);
 });
 
 test("the chat's tab counts the messages missed while the cities are open", async ({ browser }) => {

@@ -6,8 +6,8 @@
 // How often the panel is drawn again, and how old what it read may be by then, in milliseconds.
 const CITIES_EVERY_MS = 60_000;
 const CITIES_FRESH_MS = 55_000;
-// The same for a city's temperature, which stations report about hourly, and for a player's own
-// picks before a contest starts, which a Nostr extension may ask them to sign for.
+// The same for a player's own picks before a contest starts, which a Nostr extension may ask them
+// to sign for.
 const CITIES_SLOW_MS = 10 * 60_000;
 // A reading older than this is not the temperature now.
 const CITIES_OLD_MS = 3 * 60 * 60_000;
@@ -118,14 +118,9 @@ function citiesProgress(contest, entry) {
 function citiesNow(name) {
   const city = roomContests.flatMap(({ cities }) => cities).find((known) => known.name === name);
   if (!city?.station) return undefined;
-  const url = `https://api.weather.gov/stations/${city.station}/observations/latest`;
-  const report = citiesRead(url, CITIES_SLOW_MS)?.properties;
-  if (!report && citiesHeld.get(url).at < 0) return undefined;
-  const celsius = report?.temperature?.value;
-  if (typeof celsius !== "number" || Date.now() - Date.parse(report.timestamp) > CITIES_OLD_MS) {
-    return null;
-  }
-  return `${Math.round(celsius * 1.8 + 32)}°`;
+  const reading = liveNow(city.station);
+  if (!reading) return reading;
+  return Date.now() - reading.at < CITIES_OLD_MS ? `${Math.round(reading.temp)}°` : null;
 }
 
 // The contest the panel shows: the one picked, the bar's, or the first one worth watching.
@@ -259,6 +254,7 @@ function citiesWire(room, state, tuner) {
       drawing = false;
       citiesRender(room, state);
       boardRender(room, state);
+      liveRender(room, state);
       tuner.warm();
     };
     setTimeout(draw);

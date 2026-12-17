@@ -554,8 +554,9 @@ function watchStop() {
 
 // The room around the chat: up to four WeatherStar 4000+ monitors, this site's own copy
 // (vendor/ws4kp, served from /weatherstar/), each tuned to a city and a channel. How many
-// show and in what order, the scan lines, theater mode, what the panel beside them shows
-// (cities.js), the contest picked and each tuning are kept in this browser.
+// show and in what order, the scan lines, the live line under each (live.js), theater mode, what
+// the panel beside them shows (cities.js), the contest picked and each tuning are kept in this
+// browser.
 
 const ROOM_KEY = "watch-room";
 
@@ -775,6 +776,8 @@ function roomLoad(places) {
   return {
     screens: [1, 2, 4].includes(saved.screens) ? saved.screens : 1,
     scanLines: saved.scanLines === true,
+    // The line of live weather under each city, until the player hides it.
+    live: saved.live !== false,
     chat: saved.chat !== false,
     // The panel's tab: "chat", or "cities" once the player turns to it.
     tab: saved.tab === "cities" ? "cities" : "chat",
@@ -1261,6 +1264,7 @@ function roomRender(room, state) {
   room.querySelector("#roomFullscreen").hidden = state.screens === 1;
   state.order.forEach((_, position) => roomRenderPosition(room, state, position));
   citiesRender(room, state);
+  liveRender(room, state);
   watchTally();
 }
 
@@ -1714,6 +1718,7 @@ function setupWatchRoom(room) {
   citiesWire(room, state, tuner);
   boardWire(room, state);
   mapWire(room, state, tuner);
+  liveWire(room, state, update);
   // What follows a queue that has split moves to its pool.
   roomContestSyncs.set(room, () => {
     for (const [index, tuned] of state.monitors.entries()) {

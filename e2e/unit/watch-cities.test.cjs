@@ -2,7 +2,7 @@ const assert = require("node:assert/strict");
 const test = require("node:test");
 const { loadBundle } = require("./bundle.cjs");
 
-const FILES = ["pages/watch/cities.js", "pages/watch/watch.js"];
+const FILES = ["pages/watch/cities.js", "pages/watch/live.js", "pages/watch/watch.js"];
 const hours = (count) => new Date(Date.now() + count * 3_600_000).toISOString();
 
 // A page that offers `contests`, as the room's setup reads them from `/watch/contests`.
@@ -119,22 +119,28 @@ test("a city's temperature is missing only once its station has answered without
   const bundle = loadBundle(
     FILES,
     {
+      document: { body: { dataset: { oracleBase: "" } } },
       location: { origin: "" },
       session: {},
       setTimeout,
       fetch: async (url) => {
-        const station = url.match(/stations\/(\w+)/)?.[1];
+        const station = url.match(/stations\/(K\w+)/)?.[1];
         const timestamp = hours(station === "KOLD" ? -8 : 0);
         const properties = { timestamp, temperature: { value: reports[station] } };
-        return { ok: true, json: async () => (station ? { properties } : contests) };
+        // The oracle, asked when the weather service has no reading, has none either.
+        const others = url.includes("station_ids") ? [] : contests;
+        return { ok: true, json: async () => (station ? { features: [{ properties }] } : others) };
       },
     },
     ["roomReadContests", "citiesNow"],
   );
   await bundle.roomReadContests({ isConnected: true });
   const now = () => [...Object.keys(reports), "Elsewhere, NY"].map((name) => bundle.citiesNow(name));
+  const answered = () => new Promise((done) => setTimeout(done, 10));
   assert.deepEqual(now(), [undefined, undefined, undefined, undefined]);
-  await new Promise((done) => setTimeout(done, 10));
+  await answered();
+  assert.deepEqual(now(), ["32°", undefined, undefined, undefined]);
+  await answered();
   // 0°C, a station with no reading, one that stopped hours ago, and a city in no contest.
   assert.deepEqual(now(), ["32°", null, null, undefined]);
 });
