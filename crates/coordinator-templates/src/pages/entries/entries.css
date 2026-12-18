@@ -146,6 +146,7 @@ html.site #entriesDataTable .entry-more::after {
 }
 
 .ledger-details summary {
+  position: relative;
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -158,6 +159,14 @@ html.site #entriesDataTable .entry-more::after {
   font-weight: 600;
   cursor: pointer;
   list-style: none;
+}
+
+@media (pointer: coarse) {
+  .ledger-details summary::before {
+    content: "";
+    position: absolute;
+    inset: -11px;
+  }
 }
 
 .ledger-details summary::-webkit-details-marker {

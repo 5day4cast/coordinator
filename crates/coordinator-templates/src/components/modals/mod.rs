@@ -280,17 +280,17 @@ fn login_modal() -> Markup {
                             label class="label" for="loginUsername" { "Username" }
                             div class="control" {
                                 input class="input" type="text" id="loginUsername" data-initial-focus
-                                      placeholder="username";
+                                      autocomplete="username" placeholder="username";
                             }
                         }
                         div class="field" {
                             label class="label" for="loginPassword" { "Password" }
                             div class="control" {
                                 input class="input" type="password" id="loginPassword"
-                                      placeholder="password";
+                                      autocomplete="current-password" placeholder="password";
                             }
                         }
-                        p class="help is-danger mt-2" id="usernameLoginError" {}
+                        p class="help is-danger mt-2" id="usernameLoginError" role="alert" {}
                         div class="field mt-4" {
                             div class="control" {
                                 button class="button is-primary is-fullwidth" id="usernameLoginButton" {
@@ -315,7 +315,7 @@ fn login_modal() -> Markup {
                                     "Log in with Passkey"
                                 }
                             }
-                            p class="help is-danger mt-2" id="passkeyLoginError" {}
+                            p class="help is-danger mt-2" id="passkeyLoginError" role="alert" {}
                         }
                     }
 
@@ -327,7 +327,7 @@ fn login_modal() -> Markup {
                                     "Connect with Extension"
                                 }
                             }
-                            p class="help is-danger mt-2" id="extensionLoginError" {}
+                            p class="help is-danger mt-2" id="extensionLoginError" role="alert" {}
                         }
                     }
 
@@ -433,7 +433,7 @@ fn register_modal(recovery: RecoveryHelp, satchel: Option<&str>) -> Markup {
                                 label class="label" for="registerUsernameInput" { "Username" }
                                 div class="control" {
                                     input class="input" type="text" id="registerUsernameInput" data-initial-focus
-                                          placeholder="username";
+                                          autocomplete="username" placeholder="username";
                                 }
                                 p class="help" {
                                     "3-32 characters, letters, numbers, underscores, hyphens. "
@@ -447,7 +447,7 @@ fn register_modal(recovery: RecoveryHelp, satchel: Option<&str>) -> Markup {
                                           placeholder="Choose a strong password" autocomplete="new-password"
                                           aria-describedby="registerPasswordRule";
                                 }
-                                p class="help is-sr-only" id="registerPasswordRule" { (PASSWORD_RULE) }
+                                p class="help" id="registerPasswordRule" { (PASSWORD_RULE) }
                                 // Each rule turns green as the password meets it (modals.js).
                                 ul class="password-checks" id="registerPasswordChecks" aria-hidden="true" {
                                     li data-check="length" { "10+ characters" }
@@ -461,12 +461,12 @@ fn register_modal(recovery: RecoveryHelp, satchel: Option<&str>) -> Markup {
                                 label class="label" for="registerPasswordConfirm" { "Confirm Password" }
                                 div class="control" {
                                     input class="input" type="password" id="registerPasswordConfirm"
-                                          placeholder="Confirm your password";
+                                          autocomplete="new-password" placeholder="Confirm your password";
                                 }
                             }
                             (lightning_address_field("registerLightningAddress", satchel))
                             (avatar_field("registerUsernameAvatar"))
-                            p class="help is-danger mt-2" id="usernameRegisterError" {}
+                            p class="help is-danger mt-2" id="usernameRegisterError" role="alert" {}
                             button class="button is-primary is-fullwidth mt-4" id="usernameRegisterStep1Button" {
                                 "Continue"
                             }
@@ -495,10 +495,14 @@ fn register_modal(recovery: RecoveryHelp, satchel: Option<&str>) -> Markup {
                             @if let Some(satchel) = satchel {
                                 (signup_satchel_setup(satchel, "usernameSatchelSetup"))
                             }
-                            p class="help is-danger mt-2" id="usernameRegisterStep2Error" {}
+                            p class="help is-danger mt-2" id="usernameRegisterStep2Error" role="alert" {}
                             button class="button is-primary is-fullwidth mt-4"
                                    id="usernameRegisterStep2Button" disabled {
                                 "Complete Registration"
+                            }
+                            button type="button" class="button is-light is-fullwidth mt-2"
+                                   id="usernameRegisterStep2BackButton" {
+                                "Back"
                             }
                         }
 
@@ -527,7 +531,7 @@ fn register_modal(recovery: RecoveryHelp, satchel: Option<&str>) -> Markup {
                                     @else { "Sign up with Passkey" }
                                 }
                             }
-                            p class="help is-danger mt-2" id="passkeyRegisterError" {}
+                            p class="help is-danger mt-2" id="passkeyRegisterError" role="alert" {}
                         }
                     }
 
@@ -545,7 +549,7 @@ fn register_modal(recovery: RecoveryHelp, satchel: Option<&str>) -> Markup {
                                     @else { "Register with Extension" }
                                 }
                             }
-                            p class="help is-danger mt-2" id="extensionRegisterError" {}
+                            p class="help is-danger mt-2" id="extensionRegisterError" role="alert" {}
                         }
                     }
 
@@ -576,10 +580,10 @@ fn forgot_password_modal() -> Markup {
                             label class="label" for="forgotUsername" { "Username" }
                             div class="control" {
                                 input class="input" type="text" id="forgotUsername" data-initial-focus
-                                      placeholder="username";
+                                      autocomplete="username" placeholder="username";
                             }
                         }
-                        p class="help is-danger mt-2" id="forgotStep1Error" {}
+                        p class="help is-danger mt-2" id="forgotStep1Error" role="alert" {}
                         button class="button is-primary is-fullwidth mt-4" id="forgotStep1Button" {
                             "Continue"
                         }
@@ -593,10 +597,10 @@ fn forgot_password_modal() -> Markup {
                             label class="label" for="forgotNsec" { "Your Recovery Key (nsec)" }
                             div class="control" {
                                 input class="input" type="password" id="forgotNsec"
-                                      placeholder="nsec1...";
+                                      autocomplete="off" placeholder="nsec1...";
                             }
                         }
-                        p class="help is-danger mt-2" id="forgotStep2Error" {}
+                        p class="help is-danger mt-2" id="forgotStep2Error" role="alert" {}
                         button class="button is-primary is-fullwidth mt-4" id="forgotStep2Button" {
                             "Verify Ownership"
                         }
@@ -618,10 +622,10 @@ fn forgot_password_modal() -> Markup {
                             label class="label" for="forgotNewPasswordConfirm" { "Confirm New Password" }
                             div class="control" {
                                 input class="input" type="password" id="forgotNewPasswordConfirm"
-                                      placeholder="Confirm your new password";
+                                      autocomplete="new-password" placeholder="Confirm your new password";
                             }
                         }
-                        p class="help is-danger mt-2" id="forgotStep3Error" {}
+                        p class="help is-danger mt-2" id="forgotStep3Error" role="alert" {}
                         button class="button is-primary is-fullwidth mt-4" id="forgotStep3Button" {
                             "Reset Password"
                         }
@@ -680,7 +684,7 @@ fn payment_modal(satchel: bool) -> Markup {
                             p { "Waiting for payment..." }
                             progress class="progress is-info" max="100" {}
                         }
-                        div id="ticketPaymentError" class="notification is-danger is-hidden" {}
+                        div id="ticketPaymentError" class="notification is-danger is-hidden" role="alert" {}
                     }
                 }
             }
@@ -719,7 +723,7 @@ fn passkey_save_key_modal(recovery: RecoveryHelp) -> Markup {
                             " I have saved my recovery key in a safe place"
                         }
                     }
-                    p class="help is-danger mt-2" id="passkeyGateError" {}
+                    p class="help is-danger mt-2" id="passkeyGateError" role="alert" {}
                     div class="buttons mt-4" {
                         button type="button" class="button is-primary" id="passkeyGateConfirmButton" disabled {
                             "Continue to payment"
@@ -864,7 +868,7 @@ fn payout_modal() -> Markup {
                             button class="button is-light" id="cancelPayoutModal" { "Cancel" }
                         }
                     }
-                    div id="payoutModalError" class="notification is-danger hidden" role="alert" {}
+                    div id="payoutModalError" class="notification is-danger is-hidden" role="alert" {}
                 }
             }
             button class="modal-close is-large" aria-label="close" {}

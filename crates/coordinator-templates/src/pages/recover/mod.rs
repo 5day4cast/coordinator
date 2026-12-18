@@ -46,9 +46,10 @@ pub fn recover_page(config: &RecoverConfig) -> Markup {
                  data-google-drive-oauth-url=[config.google_drive_oauth_url]
                  data-google-drive-api-url=[config.google_drive_api_url]
                  data-telemetry="off" {
+                a class="skip-link" href="#recover-main" { "Skip to main content" }
                 (network_banner(config.network))
-                main class="page" {
-                    a class="hint" href="/competitions" { "← Lobby" }
+                main class="page" id="recover-main" tabindex="-1" {
+                    a class="back-link" href="/competitions" { "← Lobby" }
                     (recover_body())
                 }
             }
@@ -73,78 +74,92 @@ fn recover_body() -> Markup {
                 " Who you are"
             }
             form id="recover-form" {
-                div class="field-row" {
-                    div class="field" {
-                        label for="recover-username" { "Account label (optional, for password managers)" }
-                        input id="recover-username" name="username" type="text"
-                              autocomplete="username" spellcheck="false"
-                              placeholder="your-username recovery key";
+                div class="method-primary" {
+                    h3 class="method-heading" { "Recovery key (nsec or key file)" }
+                    div class="field-row" {
+                        div class="field" {
+                            label for="recover-username" { "Account label (optional, for password managers)" }
+                            input id="recover-username" name="username" type="text"
+                                  autocomplete="username" spellcheck="false"
+                                  placeholder="your-username recovery key";
+                        }
+                        div class="field" {
+                            label for="recover-nsec" { "Recovery key (nsec)" }
+                            div class="input-with-btn" {
+                                input id="recover-nsec" name="password" type="password"
+                                      autocomplete="current-password" spellcheck="false"
+                                      placeholder="nsec1…";
+                                button type="button" id="recover-toggle-nsec" class="btn btn-secondary"
+                                       aria-label="Show or hide recovery key" { "Show" }
+                            }
+                        }
                     }
                     div class="field" {
-                        label for="recover-nsec" { "Recovery key (nsec)" }
-                        div class="input-with-btn" {
-                            input id="recover-nsec" name="password" type="password"
-                                  autocomplete="current-password" spellcheck="false"
-                                  placeholder="nsec1…";
-                            button type="button" id="recover-toggle-nsec" class="btn btn-secondary"
-                                   aria-label="Show or hide recovery key" { "Show" }
+                        label for="recover-key-file" {
+                            "Or choose your downloaded recovery key file ("
+                            code { "5day4cast-recovery-key-*.txt" }
+                            ")"
+                        }
+                        input id="recover-key-file" type="file" accept=".txt,text/plain";
+                        p class="hint" id="recover-key-file-status" {
+                            "Read locally in this page; never uploaded."
                         }
                     }
                 }
-                div class="field" {
-                    label for="recover-key-file" {
-                        "Or choose your downloaded recovery key file ("
-                        code { "5day4cast-recovery-key-*.txt" }
-                        ")"
+                div class="method-grid" {
+                    div class="method-card" {
+                        h3 class="method-heading" { "Encrypted Google Drive backup" }
+                        div class="field" {
+                            label for="recover-drive-file" {
+                                "Choose encrypted backup file ("
+                                code { "5day4cast recovery key (encrypted).json" }
+                                ")"
+                            }
+                            input id="recover-drive-file" type="file" accept=".json,application/json";
+                            p class="hint" id="recover-drive-file-status" {
+                                "Unsealed locally inside WebAssembly with your backup passphrase; never uploaded."
+                            }
+                        }
+                        div class="field" id="recover-drive-passphrase-wrap" hidden {
+                            label for="recover-drive-passphrase" { "Backup passphrase" }
+                            input id="recover-drive-passphrase" type="password" autocomplete="off"
+                                  spellcheck="false" placeholder="Passphrase used when saving to Google Drive";
+                        }
+                        div class="field" {
+                            button type="button" id="recover-drive-load-btn" class="btn btn-secondary" {
+                                "Load backup from Google Drive"
+                            }
+                            p class="hint" id="recover-drive-load-status" {
+                                "Signs in to Google in your browser to download "
+                                code { "5day4cast recovery key (encrypted).json" }
+                                "; Google learns that you use 5day4cast, though it cannot read your key without your passphrase."
+                            }
+                        }
                     }
-                    input id="recover-key-file" type="file" accept=".txt,text/plain";
-                    p class="hint" id="recover-key-file-status" {
-                        "Read locally in this page; never uploaded."
+                    div class="method-card" id="recover-passkey-section" {
+                        h3 class="method-heading" { "Passkey" }
+                        div class="field" {
+                            button type="button" id="recover-passkey-btn" class="btn btn-secondary" {
+                                "Use my passkey"
+                            }
+                            p class="hint" id="recover-passkey-status" {
+                                "Uses your 5day4cast.com passkey directly in this page to unseal your recovery key from relays or your recovery file; no server takes part."
+                            }
+                            p class="hint" id="recover-passkey-unavailable" hidden {
+                                "Passkeys are bound to 5day4cast.com and cannot be used from disk or another site. Use your saved recovery key (nsec) or encrypted Google Drive backup instead."
+                            }
+                        }
                     }
-                }
-                div class="field" {
-                    label for="recover-drive-file" {
-                        "Or choose your encrypted Google Drive backup ("
-                        code { "5day4cast recovery key (encrypted).json" }
-                        ")"
-                    }
-                    input id="recover-drive-file" type="file" accept=".json,application/json";
-                    p class="hint" id="recover-drive-file-status" {
-                        "Unsealed locally inside WebAssembly with your backup passphrase; never uploaded."
-                    }
-                }
-                div class="field" id="recover-drive-passphrase-wrap" hidden {
-                    label for="recover-drive-passphrase" { "Backup passphrase" }
-                    input id="recover-drive-passphrase" type="password" autocomplete="off"
-                          spellcheck="false" placeholder="Passphrase used when saving to Google Drive";
-                }
-                div class="field" {
-                    button type="button" id="recover-drive-load-btn" class="btn btn-secondary" {
-                        "Load backup from Google Drive"
-                    }
-                    p class="hint" id="recover-drive-load-status" {
-                        "Signs in to Google in your browser to download "
-                        code { "5day4cast recovery key (encrypted).json" }
-                        "; Google learns that you use 5day4cast, though it cannot read your key without your passphrase."
-                    }
-                }
-                div class="field" id="recover-passkey-section" {
-                    button type="button" id="recover-passkey-btn" class="btn btn-secondary" {
-                        "Use my passkey"
-                    }
-                    p class="hint" id="recover-passkey-status" {
-                        "Uses your 5day4cast.com passkey directly in this page to unseal your recovery key from relays or your recovery file; no server takes part."
-                    }
-                    p class="hint" id="recover-passkey-unavailable" hidden {
-                        "Passkeys are bound to 5day4cast.com and cannot be used from disk or another site. Use your saved recovery key (nsec) or encrypted Google Drive backup instead."
-                    }
-                }
-                div class="field" {
-                    button type="button" id="recover-extension-btn" class="btn btn-secondary" {
-                        "Sign in with Nostr extension"
-                    }
-                    p class="hint" id="recover-extension-status" {
-                        "For accounts created with a NIP-07 Nostr extension that supports NIP-44 decryption."
+                    div class="method-card" {
+                        h3 class="method-heading" { "Nostr extension" }
+                        div class="field" {
+                            button type="button" id="recover-extension-btn" class="btn btn-secondary" {
+                                "Sign in with Nostr extension"
+                            }
+                            p class="hint" id="recover-extension-status" {
+                                "For accounts created with a NIP-07 Nostr extension that supports NIP-44 decryption."
+                            }
+                        }
                     }
                 }
                 hr class="divider";
@@ -263,15 +278,15 @@ fn recover_body() -> Markup {
                     ")"
                 }
                 p class="hint" { "Every outbound connection this page makes, with its host and purpose." }
-                div class="table-wrap" {
+                div class="table-wrap" tabindex="0" role="region" aria-label="Network request log" {
                     table class="log-table" {
                         thead {
                             tr {
-                                th { "Time" }
-                                th { "Kind" }
-                                th { "Host" }
-                                th { "Purpose" }
-                                th { "Result" }
+                                th scope="col" { "Time" }
+                                th scope="col" { "Kind" }
+                                th scope="col" { "Host" }
+                                th scope="col" { "Purpose" }
+                                th scope="col" { "Result" }
                             }
                         }
                         tbody id="recover-request-log" {}

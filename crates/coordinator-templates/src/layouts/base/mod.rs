@@ -107,6 +107,7 @@ pub fn base(config: &PageConfig, content: Markup) -> Markup {
                  data-google-drive-client-id=[config.google_drive_client_id]
                  data-google-drive-oauth-url=[config.google_drive_oauth_url]
                  data-google-drive-api-url=[config.google_drive_api_url] {
+                a class="skip-link" href="#main-content" { "Skip to main content" }
                 // Shown while a navigation is loading (see base.css).
                 div class="page-loading" aria-hidden="true" {}
                 // NOAA's satellite loop behind the page; shared/page.js starts it.
@@ -123,7 +124,7 @@ pub fn base(config: &PageConfig, content: Markup) -> Markup {
                     // Back swaps in only the page content, fetched again
                     // (see HTMX_CONFIG); the navbar and dialogs keep their
                     // state and listeners.
-                    main class="container" id="main-content" hx-history-elt {
+                    main class="container" id="main-content" tabindex="-1" hx-history-elt {
                         (content)
                     }
                 }

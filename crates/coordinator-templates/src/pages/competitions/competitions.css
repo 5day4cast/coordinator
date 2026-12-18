@@ -373,6 +373,19 @@
   outline-offset: 2px;
 }
 
+@media (pointer: coarse) {
+  .competition-sort {
+    min-height: 44px;
+    padding-inline: 0.8rem;
+  }
+}
+
+.card-figure b,
+.featured-facts dd,
+.contest-card [data-countdown] {
+  font-variant-numeric: tabular-nums;
+}
+
 /* A contest's details, then its prize pool and what it costs inside the stripes. */
 .contest-card {
   display: grid;
@@ -571,7 +584,7 @@
 }
 
 .badge-live {
-  background: var(--out);
+  background: #d4322a;
   color: #fff;
 }
 
