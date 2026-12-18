@@ -7,13 +7,19 @@
 //! last step saying how. Money that is stuck fails the run, and is looked at every so often until
 //! it moves, so its trail can say where it was held and how it left.
 //!
-//! Synth only reads: it never moves or refunds anyone's money.
+//! Synth only reads for third parties, and authorizes fallback refund invoices only for its own
+//! synthetic entries in expired competitions so synthetic pools settle instead of accumulating in
+//! `owed_winners`.
 
 use std::collections::{HashMap, HashSet};
+use std::str::FromStr;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
+use coordinator_escrow::payout_protocol::{
+    InvoiceAuthorizationContext, SignedInvoiceAuthorization,
+};
 use log::{info, warn};
 use serde::Deserialize;
 use time::OffsetDateTime;
@@ -27,12 +33,13 @@ use super::{
 };
 use crate::ark_swap::{ArkSwap, Swap};
 use crate::client::competitions::{CompetitionKind, CompetitionResponse, OperatorCompetition};
+use crate::client::entries::InvoiceFallbackRequest;
 use crate::client::CoordinatorClient;
 use crate::crypto::keys::SynthUser;
 use crate::db::{SynthDb, TestRun, TestStep, Verdict};
 use crate::events::{Event, Events};
 use crate::lnd::{Lnd, LndConfig, NodeIdentity, Tracked};
-use crate::settlement::Settlement;
+use crate::settlement::{Decided, Settlement};
 
 /// How synth follows runs' money, and where it points people to look it up.
 #[derive(Debug, Clone, Deserialize)]
@@ -111,6 +118,9 @@ const UNREFUNDED_EVERY: Duration = Duration::from_secs(5 * 60);
 
 /// How soon it is asked again after it did not answer, so refunds are not unseen for long.
 const UNREFUNDED_RETRY: Duration = Duration::from_secs(60);
+
+/// Minimum wait between player-authorized expiry refund attempts for the same synthetic entry.
+const EXPIRY_CLAIM_COOLDOWN: Duration = Duration::from_secs(10 * 60);
 
 /// A Lightning node synth can reach, by the name it gives itself.
 struct Node {
@@ -250,6 +260,10 @@ struct Inner {
     seen: Mutex<HashMap<String, Seen>>,
     unrecorded: Mutex<Option<(Instant, UnrecordedSwaps)>>,
     unrefunded: Mutex<Option<(Instant, UnrefundedCompetitions)>>,
+    /// Per-entry timestamp of the last player-authorized expiry refund claim attempt.
+    expiry_claim_attempts: Mutex<HashMap<Uuid, Instant>>,
+    #[cfg(test)]
+    lnurl_base_override: Option<String>,
 }
 
 impl Tracker {
@@ -294,6 +308,9 @@ impl Tracker {
                 seen: Mutex::default(),
                 unrecorded: Mutex::default(),
                 unrefunded: Mutex::default(),
+                expiry_claim_attempts: Mutex::default(),
+                #[cfg(test)]
+                lnurl_base_override: None,
             }),
         })
     }
@@ -1389,21 +1406,239 @@ impl Tracker {
                     }
                 }
             }
+            if settlement.is_some_and(|s| s.decided == Some(Decided::Expired))
+                && payout.owed_sats > 0
+                && payout.sent_at.is_none()
+                && payout.invoice.is_none()
+            {
+                self.maybe_claim_expired_refund(
+                    competition_id,
+                    entry_id,
+                    player,
+                    &listed.ephemeral_pubkey,
+                    entry.lightning_address.as_deref(),
+                )
+                .await;
+            }
             payouts.push(payout);
         }
         payouts
     }
 
-    /// Whether the payout's invoice pays the configured payee, as far as its key tells.
-    async fn payee_check_of(&self, payout: &PayoutSeen) -> PayeeCheck {
-        let expected = match (&self.inner.payee_pubkey, &self.inner.payee_node) {
+    /// Expected payee Lightning node public key, when configured or readable from `payee_node`.
+    async fn expected_payee_pubkey(&self) -> Option<String> {
+        match (&self.inner.payee_pubkey, &self.inner.payee_node) {
             (Some(pubkey), _) => Some(pubkey.clone()),
             (None, Some(node)) => node
                 .identity()
                 .await
                 .map(|identity| identity.pubkey.clone()),
             (None, None) => None,
+        }
+    }
+
+    /// Submit a player-authorized fallback invoice for one of synth's own entries in an expired
+    /// competition so the coordinator can pay the refund instead of letting it time out into
+    /// `owed_winners`.
+    async fn maybe_claim_expired_refund(
+        &self,
+        competition_id: Uuid,
+        entry_id: Uuid,
+        player: &SynthUser,
+        listed_ephemeral_pubkey: &str,
+        entry_lightning_address: Option<&str>,
+    ) {
+        {
+            let now = Instant::now();
+            let mut attempts = self
+                .inner
+                .expiry_claim_attempts
+                .lock()
+                .expect("expiry claim attempts lock");
+            attempts.retain(|_, attempted_at| {
+                now.duration_since(*attempted_at) < EXPIRY_CLAIM_COOLDOWN
+            });
+            if attempts.contains_key(&entry_id) {
+                return;
+            }
+            attempts.insert(entry_id, now);
+        }
+
+        let info = match self
+            .inner
+            .client
+            .get_payout_authorization(&player.nostr_keys, competition_id, entry_id)
+            .await
+        {
+            Ok(info) => info,
+            Err(error) => {
+                warn!(
+                    "Competition {competition_id} entry {entry_id} ({}): cannot read expiry payout authorization: {error:#}",
+                    player.name
+                );
+                return;
+            }
         };
+        if !info.allow_invoice_fallback || info.status != "Awaiting payout" {
+            return;
+        }
+        if info.competition_id != competition_id
+            || info.entry_id != entry_id
+            || info.amount_msat == 0
+        {
+            warn!(
+                "Competition {competition_id} entry {entry_id} ({}): ignoring mismatched payout authorization metadata",
+                player.name
+            );
+            return;
+        }
+        let Some(lightning_address) = info
+            .automatic_lightning_address
+            .as_deref()
+            .or(entry_lightning_address)
+        else {
+            warn!(
+                "Competition {competition_id} entry {entry_id} ({}): no Lightning Address configured for expiry refund claim",
+                player.name
+            );
+            return;
+        };
+        let ephemeral = match player.derive_ephemeral_key(&entry_id) {
+            Ok(key) => key,
+            Err(error) => {
+                warn!(
+                    "Competition {competition_id} entry {entry_id} ({}): cannot derive entry key for expiry refund: {error:#}",
+                    player.name
+                );
+                return;
+            }
+        };
+        if ephemeral.public_key != listed_ephemeral_pubkey {
+            warn!(
+                "Competition {competition_id} entry {entry_id} ({}): derived ephemeral key {} differs from listed {}; refusing to sign expiry refund",
+                player.name, ephemeral.public_key, listed_ephemeral_pubkey
+            );
+            return;
+        }
+
+        let invoice = match self
+            .fetch_expiry_invoice(lightning_address, info.amount_msat)
+            .await
+        {
+            Ok(invoice) => invoice,
+            Err(error) => {
+                warn!(
+                    "Competition {competition_id} entry {entry_id} ({}): cannot fetch LNURL invoice from {lightning_address}: {error:#}",
+                    player.name
+                );
+                return;
+            }
+        };
+        let parsed = match lightning_invoice::Bolt11Invoice::from_str(&invoice) {
+            Ok(parsed) => parsed,
+            Err(error) => {
+                warn!(
+                    "Competition {competition_id} entry {entry_id} ({}): invalid BOLT11 invoice from {lightning_address}: {error}",
+                    player.name
+                );
+                return;
+            }
+        };
+        if parsed.amount_milli_satoshis() != Some(info.amount_msat) || parsed.is_expired() {
+            warn!(
+                "Competition {competition_id} entry {entry_id} ({}): refusing invoice with mismatched amount or expired timestamp",
+                player.name
+            );
+            return;
+        }
+        if let Some(expected_payee) = self.expected_payee_pubkey().await {
+            let actual_payee = payee_of(&parsed);
+            if actual_payee != expected_payee {
+                warn!(
+                    "Competition {competition_id} entry {entry_id} ({}): refusing expiry refund invoice targeting unexpected payee {actual_payee} (expected {expected_payee})",
+                    player.name
+                );
+                return;
+            }
+        }
+
+        let keygen_session_id = match coordinator_escrow::SessionId::parse(&info.keygen_session_id)
+        {
+            Ok(id) => id,
+            Err(error) => {
+                warn!(
+                    "Competition {competition_id} entry {entry_id} ({}): invalid keygen_session_id {:?}: {error}",
+                    player.name, info.keygen_session_id
+                );
+                return;
+            }
+        };
+        let now = OffsetDateTime::now_utc().unix_timestamp() as u64;
+        let context = InvoiceAuthorizationContext {
+            keygen_session_id,
+            user_id: coordinator_escrow::UserId::from(info.user_id),
+            claim_id: Uuid::now_v7(),
+            competition_id,
+            entry_id,
+            contract_digest: info.contract_digest,
+            invoice_digest: coordinator_escrow::payout::invoice_digest(&invoice),
+            amount_msat: info.amount_msat,
+            expires_at: now.saturating_add(300),
+        };
+        let authorization = match SignedInvoiceAuthorization::sign(&ephemeral.secret_bytes, context)
+        {
+            Ok(authorization) => authorization,
+            Err(error) => {
+                warn!(
+                    "Competition {competition_id} entry {entry_id} ({}): failed to sign expiry refund authorization: {error}",
+                    player.name
+                );
+                return;
+            }
+        };
+        let request = InvoiceFallbackRequest {
+            invoice,
+            authorization,
+        };
+        match self
+            .inner
+            .client
+            .submit_invoice_fallback(&player.nostr_keys, competition_id, entry_id, &request)
+            .await
+        {
+            Ok(claim_id) => {
+                info!(
+                    "Competition {competition_id} entry {entry_id} ({}): submitted player-authorized expiry refund claim {claim_id} ({} sats)",
+                    player.name,
+                    info.amount_msat / 1000
+                );
+            }
+            Err(error) => {
+                warn!(
+                    "Competition {competition_id} entry {entry_id} ({}): expiry refund claim rejected: {error:#}",
+                    player.name
+                );
+            }
+        }
+    }
+
+    async fn fetch_expiry_invoice(
+        &self,
+        lightning_address: &str,
+        amount_msat: u64,
+    ) -> Result<String> {
+        #[cfg(test)]
+        if let Some(base) = &self.inner.lnurl_base_override {
+            let (user, _) = crate::lnurl::parse_lightning_address(lightning_address)?;
+            let url = format!("{base}/.well-known/lnurlp/{user}");
+            return crate::lnurl::fetch_invoice_from_url(&self.inner.http, &url, amount_msat).await;
+        }
+        crate::lnurl::fetch_invoice(&self.inner.http, lightning_address, amount_msat).await
+    }
+
+    /// Whether the payout's invoice pays the configured payee, as far as its key tells.
+    async fn payee_check_of(&self, payout: &PayoutSeen) -> PayeeCheck {
+        let expected = self.expected_payee_pubkey().await;
         match (expected, &payout.payee_pubkey) {
             (Some(expected), Some(payee)) if &expected == payee => PayeeCheck::Matches,
             (Some(_), Some(_)) => PayeeCheck::OtherNode,
@@ -3759,5 +3994,308 @@ mod tests {
             trail.swaps[0].vtxo.as_ref().unwrap().spent,
             "what was seen is kept"
         );
+    }
+
+    fn signed_test_invoice(amount_msat: u64, key_byte: u8) -> (String, String) {
+        use dlctix::bitcoin::hashes::{sha256, Hash};
+        use dlctix::bitcoin::secp256k1::{PublicKey, Secp256k1, SecretKey};
+        use lightning_invoice::{Currency, InvoiceBuilder, PaymentSecret};
+        let secp = Secp256k1::new();
+        let key = SecretKey::from_slice(&[key_byte; 32]).unwrap();
+        let pubkey = PublicKey::from_secret_key(&secp, &key).to_string();
+        let created = OffsetDateTime::now_utc().unix_timestamp() as u64;
+        let pr = InvoiceBuilder::new(Currency::Signet)
+            .description("synthetic expiry refund".into())
+            .payment_hash(sha256::Hash::from_byte_array([key_byte; 32]))
+            .payment_secret(PaymentSecret([key_byte; 32]))
+            .duration_since_epoch(Duration::from_secs(created))
+            .min_final_cltv_expiry_delta(144)
+            .expiry_time(Duration::from_secs(600))
+            .amount_milli_satoshis(amount_msat)
+            .build_signed(|hash| secp.sign_ecdsa_recoverable(hash, &key))
+            .unwrap()
+            .to_string();
+        (pr, pubkey)
+    }
+
+    #[tokio::test]
+    async fn expired_competition_submits_signed_invoice_fallback_and_respects_cooldown() {
+        use axum::extract::Query;
+        use coordinator_escrow::payout_protocol::SignedInvoiceAuthorization;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        #[derive(Deserialize)]
+        struct SubmittedFallback {
+            invoice: String,
+            authorization: SignedInvoiceAuthorization,
+        }
+
+        let competition_id = Uuid::now_v7();
+        let entry_id = Uuid::now_v7();
+        let ticket_id = Uuid::now_v7();
+        let session_id = coordinator_escrow::SessionId::new_v7();
+        let player = SynthUser::new_random("alice").unwrap();
+        let ephemeral = player.derive_ephemeral_key(&entry_id).unwrap();
+        let expected_pubkey_bytes = hex::decode(&ephemeral.public_key).unwrap();
+        let contract_digest = "ab".repeat(32);
+
+        let lnurl_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let lnurl_base = format!("http://{}", lnurl_listener.local_addr().unwrap());
+        let lnurl_cb = format!("{lnurl_base}/callback");
+        let (expected_pr, payee_pubkey) = signed_test_invoice(5_000_000, 23);
+        let cb_pr = expected_pr.clone();
+        let lnurl_app = Router::new()
+            .route(
+                "/.well-known/lnurlp/alice",
+                get(move || {
+                    let lnurl_cb = lnurl_cb.clone();
+                    async move {
+                        Json(serde_json::json!({
+                            "tag": "payRequest",
+                            "callback": lnurl_cb,
+                            "minSendable": 1_000,
+                            "maxSendable": 100_000_000,
+                        }))
+                    }
+                }),
+            )
+            .route(
+                "/callback",
+                get(move |Query(q): Query<HashMap<String, String>>| {
+                    let cb_pr = cb_pr.clone();
+                    async move {
+                        assert_eq!(q.get("amount").map(String::as_str), Some("5000000"));
+                        Json(serde_json::json!({ "pr": cb_pr }))
+                    }
+                }),
+            );
+        tokio::spawn(async move { axum::serve(lnurl_listener, lnurl_app).await.unwrap() });
+
+        let submitted = Arc::new(AtomicUsize::new(0));
+        let submitted_post = submitted.clone();
+        let session_id_get = session_id.clone();
+        let session_id_post = session_id.clone();
+        let contract_digest_get = contract_digest.clone();
+        let contract_digest_post = contract_digest.clone();
+        let expected_pr_post = expected_pr.clone();
+        let router = Router::new().route(
+            &format!(
+                "/api/v1/competitions/{competition_id}/entries/{entry_id}/payout-authorization"
+            ),
+            get(move || {
+                let session_id_get = session_id_get.clone();
+                let contract_digest_get = contract_digest_get.clone();
+                async move {
+                    Json(serde_json::json!({
+                        "keygen_session_id": session_id_get.to_string(),
+                        "user_id": ticket_id,
+                        "competition_id": competition_id,
+                        "entry_id": entry_id,
+                        "contract_digest": contract_digest_get,
+                        "amount_msat": 5_000_000u64,
+                        "automatic_lightning_address": "alice@lnurl.example.com",
+                        "allow_invoice_fallback": true,
+                        "status": "Awaiting payout",
+                    }))
+                }
+            })
+            .post(move |Json(body): Json<SubmittedFallback>| {
+                let submitted_post = submitted_post.clone();
+                let expected_pubkey_bytes = expected_pubkey_bytes.clone();
+                let session_id_post = session_id_post.clone();
+                let contract_digest_post = contract_digest_post.clone();
+                let expected_pr_post = expected_pr_post.clone();
+                async move {
+                    assert_eq!(body.invoice, expected_pr_post);
+                    let now = OffsetDateTime::now_utc().unix_timestamp() as u64;
+                    let expected = InvoiceAuthorizationContext {
+                        keygen_session_id: session_id_post,
+                        user_id: coordinator_escrow::UserId::from(ticket_id),
+                        claim_id: body.authorization.context.claim_id,
+                        competition_id,
+                        entry_id,
+                        contract_digest: contract_digest_post,
+                        invoice_digest: coordinator_escrow::payout::invoice_digest(&body.invoice),
+                        amount_msat: 5_000_000,
+                        expires_at: body.authorization.context.expires_at,
+                    };
+                    body.authorization
+                        .verify(&expected_pubkey_bytes, &expected, now)
+                        .expect("valid signed invoice authorization");
+                    submitted_post.fetch_add(1, Ordering::SeqCst);
+                    Json(expected.claim_id)
+                }
+            }),
+        );
+        let mut f = fixture(router, false, false).await;
+        {
+            let inner = Arc::get_mut(&mut f.tracker.inner).unwrap();
+            inner.lnurl_base_override = Some(lnurl_base);
+            inner.payee_pubkey = Some(payee_pubkey);
+        }
+
+        // First call submits a valid, coordinator-verifiable fallback invoice claim.
+        f.tracker
+            .maybe_claim_expired_refund(
+                competition_id,
+                entry_id,
+                &player,
+                &ephemeral.public_key,
+                Some("alice@lnurl.example.com"),
+            )
+            .await;
+        assert_eq!(submitted.load(Ordering::SeqCst), 1);
+
+        // Immediate second call is suppressed by the per-entry cooldown.
+        f.tracker
+            .maybe_claim_expired_refund(
+                competition_id,
+                entry_id,
+                &player,
+                &ephemeral.public_key,
+                Some("alice@lnurl.example.com"),
+            )
+            .await;
+        assert_eq!(submitted.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn expired_claim_skips_when_already_queued_or_key_or_payee_mismatches() {
+        use axum::extract::Query;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let competition_id = Uuid::now_v7();
+        let queued_entry = Uuid::now_v7();
+        let bad_key_entry = Uuid::now_v7();
+        let bad_payee_entry = Uuid::now_v7();
+        let player = SynthUser::new_random("bob").unwrap();
+        let bad_payee_ephemeral = player.derive_ephemeral_key(&bad_payee_entry).unwrap();
+
+        let lnurl_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let lnurl_base = format!("http://{}", lnurl_listener.local_addr().unwrap());
+        let lnurl_cb = format!("{lnurl_base}/callback");
+        let (wrong_payee_pr, _) = signed_test_invoice(5_000_000, 41);
+        let (_, expected_payee) = signed_test_invoice(5_000_000, 42);
+        let lnurl_app = Router::new()
+            .route(
+                "/.well-known/lnurlp/bob",
+                get(move || {
+                    let lnurl_cb = lnurl_cb.clone();
+                    async move {
+                        Json(serde_json::json!({
+                            "tag": "payRequest",
+                            "callback": lnurl_cb,
+                            "minSendable": 1_000,
+                            "maxSendable": 100_000_000,
+                        }))
+                    }
+                }),
+            )
+            .route(
+                "/callback",
+                get(move |Query(_): Query<HashMap<String, String>>| {
+                    let wrong_payee_pr = wrong_payee_pr.clone();
+                    async move { Json(serde_json::json!({ "pr": wrong_payee_pr })) }
+                }),
+            );
+        tokio::spawn(async move { axum::serve(lnurl_listener, lnurl_app).await.unwrap() });
+
+        let submitted = Arc::new(AtomicUsize::new(0));
+        let submitted_post = submitted.clone();
+        let make_info = move |entry_id: Uuid, status: &'static str| {
+            Json(serde_json::json!({
+                "keygen_session_id": coordinator_escrow::SessionId::new_v7().to_string(),
+                "user_id": Uuid::now_v7(),
+                "competition_id": competition_id,
+                "entry_id": entry_id,
+                "contract_digest": "cd".repeat(32),
+                "amount_msat": 5_000_000u64,
+                "automatic_lightning_address": "bob@lnurl.example.com",
+                "allow_invoice_fallback": true,
+                "status": status,
+            }))
+        };
+        let router = Router::new()
+            .route(
+                &format!("/api/v1/competitions/{competition_id}/entries/{queued_entry}/payout-authorization"),
+                get(move || async move { make_info(queued_entry, "Queued automatically") })
+                    .post({
+                        let s = submitted_post.clone();
+                        move || {
+                            let s = s.clone();
+                            async move {
+                                s.fetch_add(1, Ordering::SeqCst);
+                                Json(Uuid::now_v7())
+                            }
+                        }
+                    }),
+            )
+            .route(
+                &format!("/api/v1/competitions/{competition_id}/entries/{bad_key_entry}/payout-authorization"),
+                get(move || async move { make_info(bad_key_entry, "Awaiting payout") })
+                    .post({
+                        let s = submitted_post.clone();
+                        move || {
+                            let s = s.clone();
+                            async move {
+                                s.fetch_add(1, Ordering::SeqCst);
+                                Json(Uuid::now_v7())
+                            }
+                        }
+                    }),
+            )
+            .route(
+                &format!("/api/v1/competitions/{competition_id}/entries/{bad_payee_entry}/payout-authorization"),
+                get(move || async move { make_info(bad_payee_entry, "Awaiting payout") })
+                    .post(move || {
+                        let s = submitted_post.clone();
+                        async move {
+                            s.fetch_add(1, Ordering::SeqCst);
+                            Json(Uuid::now_v7())
+                        }
+                    }),
+            );
+        let mut f = fixture(router, false, false).await;
+        {
+            let inner = Arc::get_mut(&mut f.tracker.inner).unwrap();
+            inner.lnurl_base_override = Some(lnurl_base);
+            inner.payee_pubkey = Some(expected_payee);
+        }
+
+        // 1. Already queued payout job is skipped.
+        let queued_key = player.derive_ephemeral_key(&queued_entry).unwrap();
+        f.tracker
+            .maybe_claim_expired_refund(
+                competition_id,
+                queued_entry,
+                &player,
+                &queued_key.public_key,
+                Some("bob@lnurl.example.com"),
+            )
+            .await;
+
+        // 2. Mismatched ephemeral pubkey refuses to sign.
+        f.tracker
+            .maybe_claim_expired_refund(
+                competition_id,
+                bad_key_entry,
+                &player,
+                "02deadbeef",
+                Some("bob@lnurl.example.com"),
+            )
+            .await;
+
+        // 3. Invoice targeting an unexpected payee pubkey refuses to sign.
+        f.tracker
+            .maybe_claim_expired_refund(
+                competition_id,
+                bad_payee_entry,
+                &player,
+                &bad_payee_ephemeral.public_key,
+                Some("bob@lnurl.example.com"),
+            )
+            .await;
+
+        assert_eq!(submitted.load(Ordering::SeqCst), 0);
     }
 }

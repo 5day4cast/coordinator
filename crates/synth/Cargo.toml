@@ -16,6 +16,8 @@ path = "src/bin/coord.rs"
 
 [dependencies]
 coordinator-core = { workspace = true, features = ["keymeld"] }
+# Signs player-authorized expiry-refund invoice fallbacks for synthetic entries.
+coordinator-escrow.workspace = true
 # Reads an entry's Arkade escrow terms from the payout policy it signs.
 coordinator-ark-escrow.workspace = true
 coordinator-ark.workspace = true

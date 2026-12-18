@@ -312,6 +312,28 @@ pub enum TicketStatus {
     Cancelled,
 }
 
+/// Payout authorization context returned by
+/// `GET /api/v1/competitions/{competitionId}/entries/{entryId}/payout-authorization`.
+#[derive(Debug, Clone, Deserialize)]
+pub struct PayoutAuthorizationInfo {
+    pub keygen_session_id: String,
+    pub user_id: Uuid,
+    pub competition_id: Uuid,
+    pub entry_id: Uuid,
+    pub contract_digest: String,
+    pub amount_msat: u64,
+    pub automatic_lightning_address: Option<String>,
+    pub allow_invoice_fallback: bool,
+    pub status: String,
+}
+
+/// Request body for `POST /api/v1/competitions/{competitionId}/entries/{entryId}/payout-authorization`.
+#[derive(Debug, Clone, Serialize)]
+pub struct InvoiceFallbackRequest {
+    pub invoice: String,
+    pub authorization: coordinator_escrow::payout_protocol::SignedInvoiceAuthorization,
+}
+
 impl CoordinatorClient {
     /// Request a competition ticket (requires Nostr auth)
     pub async fn request_ticket(
@@ -563,6 +585,68 @@ impl CoordinatorClient {
             .map(|id| vec![("event_id", id.to_string())])
             .unwrap_or_default();
         self.list_page("entries", &query, Some(keys)).await
+    }
+
+    /// Fetch payout authorization metadata for an entry (requires Nostr auth).
+    pub async fn get_payout_authorization(
+        &self,
+        keys: &Keys,
+        competition_id: Uuid,
+        entry_id: Uuid,
+    ) -> Result<PayoutAuthorizationInfo> {
+        let url = format!(
+            "{}/api/v1/competitions/{competition_id}/entries/{entry_id}/payout-authorization",
+            self.base_url()
+        );
+        let auth = create_auth_header(keys, "GET", &url, None).await?;
+        let resp = self
+            .http()
+            .get(&url)
+            .header("Authorization", auth)
+            .send()
+            .await
+            .context("Failed to fetch payout authorization")?;
+        if !resp.status().is_success() {
+            let status = resp.status();
+            let body = resp.text().await.unwrap_or_default();
+            return Err(ApiRejection::new(status, body).into());
+        }
+        resp.json()
+            .await
+            .context("Failed to parse payout authorization response")
+    }
+
+    /// Submit a player-authorized fallback invoice for an entry payout or expiry refund.
+    pub async fn submit_invoice_fallback(
+        &self,
+        keys: &Keys,
+        competition_id: Uuid,
+        entry_id: Uuid,
+        request: &InvoiceFallbackRequest,
+    ) -> Result<Uuid> {
+        let url = format!(
+            "{}/api/v1/competitions/{competition_id}/entries/{entry_id}/payout-authorization",
+            self.base_url()
+        );
+        let body = serde_json::to_vec(request)?;
+        let auth = create_auth_header(keys, "POST", &url, Some(&body)).await?;
+        let resp = self
+            .http()
+            .post(&url)
+            .header("Authorization", auth)
+            .header("Content-Type", "application/json")
+            .body(body)
+            .send()
+            .await
+            .context("Failed to submit invoice fallback")?;
+        if !resp.status().is_success() {
+            let status = resp.status();
+            let body = resp.text().await.unwrap_or_default();
+            return Err(ApiRejection::new(status, body).into());
+        }
+        resp.json()
+            .await
+            .context("Failed to parse invoice fallback response")
     }
 }
 
