@@ -142,11 +142,21 @@ impl Coordinator {
         let context = entry
             .keymeld_registration_context
             .ok_or_else(|| Error::BadRequest("Missing Keymeld registration".into()))?;
+        let ark_funded = policy.ark_escrow.is_some()
+            || self.competition_store.is_ark_funded(competition_id).await?;
+        let funding_outpoint = if ark_funded {
+            // Arkade-funded pools bind their contract with a null outpoint before the batch
+            // commitment transaction exists, and the enclave verifies invoice authorizations
+            // against that bound `contract_digest`.
+            OutPoint::null()
+        } else {
+            competition
+                .funding_outpoint
+                .ok_or_else(|| Error::BadRequest("Missing funding outpoint".into()))?
+        };
         let contract = ContractCommitment {
             contract_parameters: params,
-            funding_outpoint: competition
-                .funding_outpoint
-                .ok_or_else(|| Error::BadRequest("Missing funding outpoint".into()))?,
+            funding_outpoint,
         };
         // The split transaction does not close the window: winners may be paid until they could
         // claim on chain (`payout_watcher::classify_output`).
@@ -902,6 +912,36 @@ impl Coordinator {
                 .await?;
             return Ok(());
         }
+        if let PayoutMethod::Invoice {
+            invoice,
+            authorization,
+        } = &method
+        {
+            let now = OffsetDateTime::now_utc().unix_timestamp() as u64;
+            if authorization.context.expires_at < now {
+                warn!(
+                    "Payout job {} for entry {} has an expired invoice authorization and is retired",
+                    job.id, job.entry_id
+                );
+                self.competition_store
+                    .fail_payout_job_with_reason(
+                        job.id,
+                        "Invoice authorization expired before preparation".into(),
+                    )
+                    .await?;
+                return Ok(());
+            }
+            if let Err(error) = validate_invoice(invoice, owed, self.bitcoin.get_network(), now) {
+                warn!(
+                    "Payout job {} for entry {} has an invalid or expired invoice and is retired: {}",
+                    job.id, job.entry_id, error
+                );
+                self.competition_store
+                    .fail_payout_job_with_reason(job.id, error.to_string())
+                    .await?;
+                return Ok(());
+            }
+        }
         if self.competition_store.payout_held(entry.id).await? {
             warn!(
                 "Skipping payout job {} for entry {}: Lightning payout is held",
@@ -917,6 +957,7 @@ impl Coordinator {
                 commitment_tx: done.commitment_tx,
                 vout: done.funding_vout,
             });
+        let is_invoice_method = matches!(method, PayoutMethod::Invoice { .. });
         let prepared = match self
             .keymeld
             .prepare_payout(
@@ -934,9 +975,13 @@ impl Coordinator {
             .await
         {
             Ok(prepared) => prepared,
-            Err(error) if preparation_capacity_exhausted(&error) => {
-                // The enclave will never prepare this claim, nor another one for the entry.
-                // Retrying cannot change that; the entry is settled on-chain.
+            Err(error)
+                if preparation_capacity_exhausted(&error)
+                    || (is_invoice_method && permanent_invoice_rejection(&error)) =>
+            {
+                // Either the release permission has no preparation capacity left, or the enclave
+                // permanently rejected this immutable player-authorized invoice claim. Retrying
+                // cannot change the verdict; retiring it lets a fresh claim proceed if allowed.
                 warn!(
                     "Payout job {} for entry {} cannot be prepared and is retired: {}",
                     job.id, job.entry_id, error
@@ -979,6 +1024,22 @@ fn preparation_capacity_exhausted(error: &KeymeldError) -> bool {
         error,
         KeymeldError::Sdk(keymeld_sdk::SdkError::EscrowPreparationExhausted { .. })
     ) || error.to_string().contains("capacity exhausted")
+}
+
+/// Whether the enclave permanently rejected a player-authorized invoice claim because its
+/// authorization, invoice, or fallback permission is invalid.
+///
+/// Retrying the same immutable `PayoutMethod::Invoice` job cannot change the enclave's verdict;
+/// retiring it frees the entry for a fresh claim. Transient timing checks (`NotExpired`) and
+/// missing commitment state are excluded so they continue retrying.
+fn permanent_invoice_rejection(error: &KeymeldError) -> bool {
+    let message = error.to_string();
+    if message.contains("NotExpired") || message.contains("needs its commitment transaction") {
+        return false;
+    }
+    message.contains("Invoice authorization context differs or has expired")
+        || message.contains("Invoice fallback was not authorized")
+        || message.contains("Enclave rejected the confidential operation: Validation error:")
 }
 
 /// Ticket UUID order is also NOAA's oracle entry order for new competitions.

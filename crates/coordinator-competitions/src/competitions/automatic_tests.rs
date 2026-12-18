@@ -74,6 +74,8 @@ struct Escrow {
     fail_release: AtomicBool,
     /// The release permission has no preparation left, as after too many renewed claims.
     preparations_exhausted: AtomicBool,
+    /// Optional `SdkError::InvalidInput` returned by `prepare_payout`.
+    prepare_error: Mutex<Option<String>>,
     claims: Mutex<Vec<Uuid>>,
     policies: Mutex<BTreeMap<UserId, coordinator_escrow::escrow::SignedEscrowPolicy>>,
     contract_digest: Mutex<String>,
@@ -109,6 +111,7 @@ impl Escrow {
             fail_prepare: AtomicBool::new(false),
             fail_release: AtomicBool::new(false),
             preparations_exhausted: AtomicBool::new(false),
+            prepare_error: Mutex::new(None),
             claims: Mutex::new(vec![]),
             policies: Mutex::new(BTreeMap::new()),
             contract_digest: Mutex::new(String::new()),
@@ -119,11 +122,15 @@ impl Escrow {
     }
 
     fn invoice(proof: [u8; 32], timestamp: Duration) -> String {
+        Self::invoice_for(proof, 100_000_000, timestamp)
+    }
+
+    fn invoice_for(proof: [u8; 32], amount_msat: u64, timestamp: Duration) -> String {
         InvoiceBuilder::new(Currency::Regtest)
             .description("offline automatic winner".into())
             .payment_hash(bitcoin::hashes::sha256::Hash::hash(&proof))
             .payment_secret(PaymentSecret([8; 32]))
-            .amount_milli_satoshis(100_000_000)
+            .amount_milli_satoshis(amount_msat)
             .duration_since_epoch(timestamp)
             .min_final_cltv_expiry_delta(18)
             .build_signed(|message| {
@@ -159,6 +166,11 @@ impl Keymeld for Escrow {
                     reason: "Release preparation candidate limit reached".into(),
                 },
             ));
+        }
+        if let Some(error) = self.prepare_error.lock().unwrap().clone() {
+            return Err(KeymeldError::Sdk(keymeld_sdk::SdkError::InvalidInput(
+                error,
+            )));
         }
         assert!(matches!(request.method, PayoutMethod::Automatic));
         assert_eq!(request.binding_receipt, hex::encode("bound-contract"));
@@ -817,6 +829,290 @@ async fn expiry_retires_old_automatic_claim_without_rescheduling_or_sending() {
         .unwrap();
     assert!(info.allow_invoice_fallback);
     assert_eq!(info.amount_msat, 50_000_000);
+}
+
+#[tokio::test]
+async fn ark_funded_payout_authorization_info_uses_null_outpoint_digest() {
+    let f = Fixture::with_expiry(true).await;
+    let store = &f.coordinator.competition_store;
+    let mut competition = store.get_competition(f.event_id).await.unwrap();
+    let real_outpoint = OutPoint::new(bitcoin::Txid::from_byte_array([7; 32]), 3);
+    competition.funding_outpoint = Some(real_outpoint);
+    let params = competition.contract_parameters.clone().unwrap();
+    store.update_competitions(vec![competition]).await.unwrap();
+
+    let funded_digest = coordinator_escrow::payout::contract_digest(&ContractCommitment {
+        contract_parameters: params.clone(),
+        funding_outpoint: real_outpoint,
+    })
+    .unwrap();
+    let null_digest = coordinator_escrow::payout::contract_digest(&ContractCommitment {
+        contract_parameters: params,
+        funding_outpoint: OutPoint::null(),
+    })
+    .unwrap();
+    assert_ne!(funded_digest, null_digest);
+
+    // Non-Arkade entry keeps the real funding outpoint digest.
+    let info = f
+        .coordinator
+        .payout_authorization_info("offline-owner", f.event_id, f.winner)
+        .await
+        .unwrap();
+    assert_eq!(info.contract_digest, funded_digest);
+
+    // Arkade-escrow entry returns the `OutPoint::null()` bound digest and accepts authorizations
+    // signed against it.
+    let mut policy: PayoutPolicy =
+        serde_json::from_str(&store.entry_payout_policy(f.winner).await.unwrap().unwrap()).unwrap();
+    policy.ark_escrow = Some(coordinator_escrow::authorization::ArkEscrowPolicy {
+        escrow_tap_tree: "00".into(),
+        max_fee_sats: 100,
+        max_refund_fee_sats: 100,
+        checkpoint_exit_script: "51".into(),
+    });
+    let policy_json = serde_json::to_string(&policy).unwrap();
+    let winner_id = f.winner.to_string();
+    f.database
+        .execute_write(move |conn| {
+            Box::pin(async move {
+                sqlx::query("UPDATE entry_payout_policies SET policy_json = ? WHERE entry_id = ?")
+                    .bind(policy_json)
+                    .bind(winner_id)
+                    .execute(&mut *conn)
+                    .await?;
+                Ok(())
+            })
+        })
+        .await
+        .unwrap();
+
+    let ark_info = f
+        .coordinator
+        .payout_authorization_info("offline-owner", f.event_id, f.winner)
+        .await
+        .unwrap();
+    assert_eq!(ark_info.contract_digest, null_digest);
+
+    let now = OffsetDateTime::now_utc().unix_timestamp() as u64;
+    let invoice = Escrow::invoice_for([17; 32], ark_info.amount_msat, Duration::from_secs(now));
+    let authorization = coordinator_escrow::payout_protocol::SignedInvoiceAuthorization::sign(
+        &[1; 32],
+        coordinator_escrow::payout_protocol::InvoiceAuthorizationContext {
+            keygen_session_id: SessionId::parse(&ark_info.keygen_session_id).unwrap(),
+            user_id: UserId::from(ark_info.user_id),
+            claim_id: Uuid::now_v7(),
+            competition_id: f.event_id,
+            entry_id: f.winner,
+            contract_digest: ark_info.contract_digest.clone(),
+            invoice_digest: coordinator_escrow::payout::invoice_digest(&invoice),
+            amount_msat: ark_info.amount_msat,
+            expires_at: now + 300,
+        },
+    )
+    .unwrap();
+    let claim_id = f
+        .coordinator
+        .submit_invoice_fallback(
+            "offline-owner",
+            f.event_id,
+            f.winner,
+            InvoiceFallbackRequest {
+                invoice,
+                authorization,
+            },
+        )
+        .await
+        .unwrap();
+    assert!(store.has_live_payout_job(f.winner).await.unwrap());
+    assert_eq!(claim_id, store.due_payout_jobs().await.unwrap()[0].id);
+}
+
+#[tokio::test]
+async fn expired_invoice_fallback_job_retires_before_prepare_payout() {
+    let f = Fixture::with_expiry(true).await;
+    let store = &f.coordinator.competition_store;
+    let info = f
+        .coordinator
+        .payout_authorization_info("offline-owner", f.event_id, f.winner)
+        .await
+        .unwrap();
+    let now = OffsetDateTime::now_utc().unix_timestamp() as u64;
+
+    // 1. Authorization expired before worker runs.
+    let fresh_invoice = Escrow::invoice_for([21; 32], info.amount_msat, Duration::from_secs(now));
+    let expired_auth_claim = Uuid::now_v7();
+    let expired_auth = coordinator_escrow::payout_protocol::SignedInvoiceAuthorization::sign(
+        &[1; 32],
+        coordinator_escrow::payout_protocol::InvoiceAuthorizationContext {
+            keygen_session_id: SessionId::parse(&info.keygen_session_id).unwrap(),
+            user_id: UserId::from(info.user_id),
+            claim_id: expired_auth_claim,
+            competition_id: f.event_id,
+            entry_id: f.winner,
+            contract_digest: info.contract_digest.clone(),
+            invoice_digest: coordinator_escrow::payout::invoice_digest(&fresh_invoice),
+            amount_msat: info.amount_msat,
+            expires_at: now.saturating_sub(60),
+        },
+    )
+    .unwrap();
+    store
+        .queue_invoice_fallback(
+            expired_auth_claim,
+            f.winner,
+            serde_json::to_string(&PayoutMethod::Invoice {
+                invoice: fresh_invoice,
+                authorization: expired_auth,
+            })
+            .unwrap(),
+        )
+        .await
+        .unwrap();
+
+    f.tick().await;
+    let reason: String = sqlx::query_scalar(
+        "SELECT last_error FROM payout_jobs WHERE id = ? AND failed_at IS NOT NULL",
+    )
+    .bind(expired_auth_claim.to_string())
+    .fetch_one(f.database.read())
+    .await
+    .unwrap();
+    assert!(reason.contains("expired before preparation"), "{reason}");
+    assert_eq!(f.escrow.prepare_calls.load(Ordering::SeqCst), 0);
+
+    // 2. BOLT11 invoice expired even though authorization timestamp is still in the future.
+    let expired_invoice = Escrow::invoice_for([22; 32], info.amount_msat, Duration::from_secs(1));
+    let expired_inv_claim = Uuid::now_v7();
+    let valid_auth = coordinator_escrow::payout_protocol::SignedInvoiceAuthorization::sign(
+        &[1; 32],
+        coordinator_escrow::payout_protocol::InvoiceAuthorizationContext {
+            keygen_session_id: SessionId::parse(&info.keygen_session_id).unwrap(),
+            user_id: UserId::from(info.user_id),
+            claim_id: expired_inv_claim,
+            competition_id: f.event_id,
+            entry_id: f.winner,
+            contract_digest: info.contract_digest.clone(),
+            invoice_digest: coordinator_escrow::payout::invoice_digest(&expired_invoice),
+            amount_msat: info.amount_msat,
+            expires_at: now + 300,
+        },
+    )
+    .unwrap();
+    store
+        .queue_invoice_fallback(
+            expired_inv_claim,
+            f.winner,
+            serde_json::to_string(&PayoutMethod::Invoice {
+                invoice: expired_invoice,
+                authorization: valid_auth,
+            })
+            .unwrap(),
+        )
+        .await
+        .unwrap();
+
+    f.tick().await;
+    let inv_reason: String = sqlx::query_scalar(
+        "SELECT last_error FROM payout_jobs WHERE id = ? AND failed_at IS NOT NULL",
+    )
+    .bind(expired_inv_claim.to_string())
+    .fetch_one(f.database.read())
+    .await
+    .unwrap();
+    assert!(!inv_reason.is_empty());
+    assert_eq!(f.escrow.prepare_calls.load(Ordering::SeqCst), 0);
+    assert!(!store.has_live_payout_job(f.winner).await.unwrap());
+
+    let after = f
+        .coordinator
+        .payout_authorization_info("offline-owner", f.event_id, f.winner)
+        .await
+        .unwrap();
+    assert!(after.allow_invoice_fallback);
+    assert_eq!(after.status, "Awaiting payout");
+}
+
+#[tokio::test]
+async fn permanent_enclave_invoice_rejection_retires_job_while_not_expired_retries() {
+    let f = Fixture::with_expiry(true).await;
+    let store = &f.coordinator.competition_store;
+    let info = f
+        .coordinator
+        .payout_authorization_info("offline-owner", f.event_id, f.winner)
+        .await
+        .unwrap();
+    let now = OffsetDateTime::now_utc().unix_timestamp() as u64;
+    let invoice = Escrow::invoice_for([23; 32], info.amount_msat, Duration::from_secs(now));
+    let claim_id = Uuid::now_v7();
+    let authorization = coordinator_escrow::payout_protocol::SignedInvoiceAuthorization::sign(
+        &[1; 32],
+        coordinator_escrow::payout_protocol::InvoiceAuthorizationContext {
+            keygen_session_id: SessionId::parse(&info.keygen_session_id).unwrap(),
+            user_id: UserId::from(info.user_id),
+            claim_id,
+            competition_id: f.event_id,
+            entry_id: f.winner,
+            contract_digest: info.contract_digest.clone(),
+            invoice_digest: coordinator_escrow::payout::invoice_digest(&invoice),
+            amount_msat: info.amount_msat,
+            expires_at: now + 300,
+        },
+    )
+    .unwrap();
+    f.coordinator
+        .submit_invoice_fallback(
+            "offline-owner",
+            f.event_id,
+            f.winner,
+            InvoiceFallbackRequest {
+                invoice,
+                authorization,
+            },
+        )
+        .await
+        .unwrap();
+
+    // Transient clock skew (`NotExpired`) must keep retrying instead of retiring.
+    *f.escrow.prepare_error.lock().unwrap() =
+        Some("Enclave rejected the confidential operation: Validation error: NotExpired".into());
+    f.tick().await;
+    let (failed_at, attempts): (Option<String>, i64) =
+        sqlx::query_as("SELECT failed_at, attempts FROM payout_jobs WHERE id = ?")
+            .bind(claim_id.to_string())
+            .fetch_one(f.database.read())
+            .await
+            .unwrap();
+    assert!(failed_at.is_none());
+    assert_eq!(attempts, 1);
+
+    // Permanent invoice authorization rejection must retire the job immediately.
+    *f.escrow.prepare_error.lock().unwrap() = Some(
+        "Enclave rejected the confidential operation: Validation error: Invoice authorization context differs or has expired"
+            .into(),
+    );
+    f.ready_retries().await;
+    f.tick().await;
+    let reason: String = sqlx::query_scalar(
+        "SELECT last_error FROM payout_jobs WHERE id = ? AND failed_at IS NOT NULL",
+    )
+    .bind(claim_id.to_string())
+    .fetch_one(f.database.read())
+    .await
+    .unwrap();
+    assert!(
+        reason.contains("Invoice authorization context differs or has expired"),
+        "{reason}"
+    );
+    assert!(!store.has_live_payout_job(f.winner).await.unwrap());
+
+    let after = f
+        .coordinator
+        .payout_authorization_info("offline-owner", f.event_id, f.winner)
+        .await
+        .unwrap();
+    assert!(after.allow_invoice_fallback);
+    assert_eq!(after.status, "Awaiting payout");
 }
 
 #[test]
