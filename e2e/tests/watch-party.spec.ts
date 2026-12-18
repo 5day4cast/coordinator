@@ -68,7 +68,7 @@ type Contest = {
 // no entries. `boards` and `progress` answer for their leaderboards and entries, by id.
 async function openWith(
   page: Page,
-  contests: (Contest & { start?: string })[],
+  contests: (Contest & { start?: string; end?: string })[],
   boards: Record<string, unknown> = {},
   progress: Record<string, unknown> = {},
 ): Promise<string[]> {
@@ -663,7 +663,12 @@ test("the map opens the tuner for the city pressed, from one screen's plate or t
 });
 
 test("each city's monitor has its live weather, until the player hides it", async ({ page }) => {
-  const ago = (minutes: number) => new Date(Date.now() - minutes * 60_000).toISOString();
+  // Pin a 2-digit-hour EST time (10:25 AM EST) so the live clock stays at its widest width.
+  const fixedNow = Date.UTC(2026, 11, 18, 15, 25, 0);
+  await page.clock.install({ time: fixedNow });
+  await page.clock.resume();
+  const ago = (minutes: number) => new Date(fixedNow - minutes * 60_000).toISOString();
+  const ahead = (count: number) => new Date(fixedNow + count * 3_600_000).toISOString();
   const reading = (minutes: number, speed: number | null) => ({
     properties: {
       timestamp: ago(minutes),
@@ -680,7 +685,7 @@ test("each city's monitor has its live weather, until the player hides it", asyn
     const { pathname } = new URL(route.request().url());
     if (down) return route.abort();
     if (pathname === "/alerts/active") {
-      const warning = { event: "Winter Storm Warning", severity: "Severe", ends: hours(5) };
+      const warning = { event: "Winter Storm Warning", severity: "Severe", ends: ahead(5) };
       return route.fulfill({ json: { features: [{ properties: warning }] } });
     }
     if (pathname.endsWith("/observations")) {
@@ -693,13 +698,23 @@ test("each city's monitor has its live weather, until the player hides it", asyn
     route.fulfill({ json: [{ latest_temp: 41, latest_temp_time: ago(20) }] }),
   );
   const cities = ["Berlin, NH"];
-  await openWith(page, [{ id: "live", label: "Lake Effect", mine: [], cities, station: "KBML" }]);
+  await openWith(page, [
+    {
+      id: "live",
+      label: "Lake Effect",
+      mine: [],
+      cities,
+      station: "KBML",
+      start: ahead(-1),
+      end: ahead(23),
+    },
+  ]);
   const monitors = page.locator("#watchRoom .monitor");
   const line = monitors.first().locator(".live");
   await expect(line).toContainText(/Winter Storm Warning/);
   await expect(line).toContainText(/30°NW 14 kt2 min ago/);
   await expect(line).toContainText("Cloudy");
-  await expect(line).toContainText(/\d:\d\d [AP]M E[SD]T/);
+  await expect(line).toContainText(/10:2\d AM EST/);
 
   // A contest's own screens have none, and its city's do.
   await page.locator("[data-set-screens='4']").click();
