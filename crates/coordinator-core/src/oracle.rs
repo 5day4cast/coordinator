@@ -48,6 +48,88 @@ impl ValueOptions {
             _ => None,
         }
     }
+
+    pub fn from_phase_str(value: &str) -> Option<Self> {
+        let trimmed = value.trim();
+        if trimmed.eq_ignore_ascii_case("dry") {
+            Some(Self::Dry)
+        } else if trimmed.eq_ignore_ascii_case("rain") {
+            Some(Self::Rain)
+        } else if trimmed.eq_ignore_ascii_case("mix") {
+            Some(Self::Mix)
+        } else if trimmed.eq_ignore_ascii_case("snow") {
+            Some(Self::Snow)
+        } else {
+            None
+        }
+    }
+}
+
+/// Deserializes an optional `precip_phase` field from the oracle's weather endpoints.
+///
+/// The oracle serializes `precip_phase` as a lowercase string (`"dry"`, `"rain"`, `"mix"`,
+/// `"snow"`) on `/stations/forecasts`, `/stations/eligible/forecasts`, and
+/// `/stations/observations`, while numeric phase codes (`0.0`–`3.0`) appear in internal readings
+/// and fixtures. Unknown strings or out-of-range numbers decode as `None` so an unrecognized
+/// phase never fails decoding the rest of a weather response.
+pub fn deserialize_optional_precip_phase<'de, D>(deserializer: D) -> Result<Option<f64>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    struct PhaseVisitor;
+
+    impl<'de> serde::de::Visitor<'de> for PhaseVisitor {
+        type Value = Option<f64>;
+
+        fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            formatter.write_str("null, a precipitation phase string, or a numeric phase code")
+        }
+
+        fn visit_none<E: serde::de::Error>(self) -> Result<Self::Value, E> {
+            Ok(None)
+        }
+
+        fn visit_unit<E: serde::de::Error>(self) -> Result<Self::Value, E> {
+            Ok(None)
+        }
+
+        fn visit_some<D2: serde::Deserializer<'de>>(
+            self,
+            deserializer: D2,
+        ) -> Result<Self::Value, D2::Error> {
+            deserializer.deserialize_any(self)
+        }
+
+        fn visit_str<E: serde::de::Error>(self, value: &str) -> Result<Self::Value, E> {
+            Ok(ValueOptions::from_phase_str(value).and_then(|option| option.as_phase_code()))
+        }
+
+        fn visit_f64<E: serde::de::Error>(self, value: f64) -> Result<Self::Value, E> {
+            Ok(ValueOptions::from_phase_code(value).and_then(|option| option.as_phase_code()))
+        }
+
+        fn visit_i64<E: serde::de::Error>(self, value: i64) -> Result<Self::Value, E> {
+            Ok(match value {
+                0 => Some(0.0),
+                1 => Some(1.0),
+                2 => Some(2.0),
+                3 => Some(3.0),
+                _ => None,
+            })
+        }
+
+        fn visit_u64<E: serde::de::Error>(self, value: u64) -> Result<Self::Value, E> {
+            Ok(match value {
+                0 => Some(0.0),
+                1 => Some(1.0),
+                2 => Some(2.0),
+                3 => Some(3.0),
+                _ => None,
+            })
+        }
+    }
+
+    deserializer.deserialize_option(PhaseVisitor)
 }
 
 impl std::fmt::Display for ValueOptions {
@@ -478,5 +560,60 @@ pub mod ndfd {
 
     fn byte(value: f64) -> u8 {
         value.round().clamp(0.0, f64::from(MISSING - 1)) as u8
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[derive(Debug, Deserialize)]
+    struct PhaseWrapper {
+        #[serde(default, deserialize_with = "deserialize_optional_precip_phase")]
+        precip_phase: Option<f64>,
+    }
+
+    #[test]
+    fn precip_phase_deserializes_oracle_strings_numbers_and_nulls() {
+        for (raw, expected) in [
+            (r#"{}"#, None),
+            (r#"{"precip_phase": null}"#, None),
+            (r#"{"precip_phase": "dry"}"#, Some(0.0)),
+            (r#"{"precip_phase": "rain"}"#, Some(1.0)),
+            (r#"{"precip_phase": "mix"}"#, Some(2.0)),
+            (r#"{"precip_phase": "snow"}"#, Some(3.0)),
+            (r#"{"precip_phase": " SNOW "}"#, Some(3.0)),
+            (r#"{"precip_phase": "Dry"}"#, Some(0.0)),
+            (r#"{"precip_phase": 0}"#, Some(0.0)),
+            (r#"{"precip_phase": 1}"#, Some(1.0)),
+            (r#"{"precip_phase": 2}"#, Some(2.0)),
+            (r#"{"precip_phase": 3}"#, Some(3.0)),
+            (r#"{"precip_phase": 0.0}"#, Some(0.0)),
+            (r#"{"precip_phase": 1.0}"#, Some(1.0)),
+            (r#"{"precip_phase": 2.0}"#, Some(2.0)),
+            (r#"{"precip_phase": 3.0}"#, Some(3.0)),
+            // Unrecognized strings and out-of-range codes degrade to None instead of failing decode.
+            (r#"{"precip_phase": ""}"#, None),
+            (r#"{"precip_phase": "over"}"#, None),
+            (r#"{"precip_phase": "sleet"}"#, None),
+            (r#"{"precip_phase": -1}"#, None),
+            (r#"{"precip_phase": 4}"#, None),
+            (r#"{"precip_phase": 1.5}"#, None),
+        ] {
+            let decoded: PhaseWrapper =
+                serde_json::from_str(raw).unwrap_or_else(|e| panic!("failed on {raw}: {e}"));
+            assert_eq!(decoded.precip_phase, expected, "input: {raw}");
+        }
+
+        for invalid in [
+            r#"{"precip_phase": true}"#,
+            r#"{"precip_phase": {}}"#,
+            r#"{"precip_phase": []}"#,
+        ] {
+            assert!(
+                serde_json::from_str::<PhaseWrapper>(invalid).is_err(),
+                "expected error for {invalid}"
+            );
+        }
     }
 }

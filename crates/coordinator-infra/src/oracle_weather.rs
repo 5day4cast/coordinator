@@ -269,7 +269,10 @@ impl OracleWeather {
             mix_amt: Option<f64>,
             #[serde(default)]
             snow_amt: Option<f64>,
-            #[serde(default)]
+            #[serde(
+                default,
+                deserialize_with = "coordinator_core::oracle::deserialize_optional_precip_phase"
+            )]
             precip_phase: Option<f64>,
         }
         if stations.is_empty() || start >= end {
@@ -385,7 +388,10 @@ struct DailyForecast {
     mix_amt: Option<f64>,
     #[serde(default)]
     snow_amt: Option<f64>,
-    #[serde(default)]
+    #[serde(
+        default,
+        deserialize_with = "coordinator_core::oracle::deserialize_optional_precip_phase"
+    )]
     precip_phase: Option<f64>,
 }
 
@@ -662,6 +668,136 @@ mod tests {
             observations[0].latest_report,
             Some(OffsetDateTime::parse("2026-09-24T11:51:00Z", &Rfc3339).unwrap())
         );
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn forecasts_and_observations_decode_string_precip_phase_from_oracle() {
+        use axum::{routing::get, Json, Router};
+        use serde_json::json;
+
+        let app = Router::new()
+            .route(
+                "/stations/forecasts",
+                get(|| async {
+                    Json(json!([
+                        {
+                            "station_id": "KDEN",
+                            "date": "2026-12-19 00:00:00",
+                            "temp_high": 45,
+                            "temp_low": 22,
+                            "wind_speed": 10,
+                            "precip_amt": 0.0,
+                            "rain_amt": 0.0,
+                            "mix_amt": 0.0,
+                            "snow_amt": 0.0,
+                            "precip_phase": "dry"
+                        },
+                        {
+                            "station_id": "KDEN",
+                            "date": "2026-12-20 00:00:00",
+                            "temp_high": 32,
+                            "temp_low": 15,
+                            "wind_speed": 14,
+                            "precip_amt": 0.4,
+                            "rain_amt": 0.0,
+                            "mix_amt": 0.0,
+                            "snow_amt": 4.0,
+                            "precip_phase": "snow"
+                        },
+                        {
+                            "station_id": "KSEA",
+                            "date": "2026-12-19 00:00:00",
+                            "temp_high": 48,
+                            "temp_low": 38,
+                            "wind_speed": 8,
+                            "precip_amt": 0.2,
+                            "rain_amt": 0.2,
+                            "mix_amt": 0.0,
+                            "snow_amt": 0.0,
+                            "precip_phase": "rain"
+                        },
+                        {
+                            "station_id": "KSEA",
+                            "date": "2026-12-20 00:00:00",
+                            "temp_high": 34,
+                            "temp_low": 28,
+                            "wind_speed": 12,
+                            "precip_amt": 0.3,
+                            "rain_amt": 0.0,
+                            "mix_amt": 0.0,
+                            "snow_amt": 3.0,
+                            "precip_phase": "snow"
+                        }
+                    ]))
+                }),
+            )
+            .route(
+                "/stations/observations",
+                get(|| async {
+                    Json(json!([
+                        {
+                            "station_id": "KDEN",
+                            "start_time": "2026-12-19T00:00:00Z",
+                            "end_time": "2026-12-19T12:00:00Z",
+                            "temp_high": 36.5,
+                            "temp_low": 20.0,
+                            "wind_speed": 11,
+                            "precip_amt": 0.25,
+                            "snow_amt": 2.5,
+                            "precip_phase": "snow"
+                        },
+                        {
+                            "station_id": "KSEA",
+                            "start_time": "2026-12-19T00:00:00Z",
+                            "end_time": "2026-12-19T12:00:00Z",
+                            "temp_high": 47.0,
+                            "temp_low": 39.0,
+                            "wind_speed": 7,
+                            "precip_amt": 0.12,
+                            "rain_amt": 0.12,
+                            "precip_phase": "rain"
+                        }
+                    ]))
+                }),
+            );
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let oracle =
+            OracleWeather::new(&format!("http://{}", listener.local_addr().unwrap())).unwrap();
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+
+        let start = OffsetDateTime::parse("2026-12-19T00:00:00Z", &Rfc3339).unwrap();
+        let end = OffsetDateTime::parse("2026-12-21T00:00:00Z", &Rfc3339).unwrap();
+        let stations = vec!["KDEN".to_owned(), "KSEA".to_owned()];
+
+        let readings = oracle
+            .forecast_baselines(&stations, start, end)
+            .await
+            .unwrap();
+        let kden: Vec<_> = readings
+            .iter()
+            .filter(|r| r.target == "KDEN")
+            .cloned()
+            .collect();
+        let ksea: Vec<_> = readings
+            .iter()
+            .filter(|r| r.target == "KSEA")
+            .cloned()
+            .collect();
+        assert_eq!(baseline(&kden, "temp_high"), Some(45.0));
+        // Dry + Snow combines to Snow (3.0).
+        assert_eq!(baseline(&kden, "precip_phase"), Some(3.0));
+        // Rain + Snow combines to Mix (2.0).
+        assert_eq!(baseline(&ksea, "precip_phase"), Some(2.0));
+
+        let obs = oracle.observations(&stations, start, end).await.unwrap();
+        assert_eq!(obs.len(), 2);
+        assert_eq!(obs[0].station_id, "KDEN");
+        assert_eq!(obs[0].precip_phase, Some(3.0));
+        assert_eq!(obs[1].station_id, "KSEA");
+        assert_eq!(obs[1].precip_phase, Some(1.0));
+
         server.abort();
     }
 }

@@ -39,7 +39,10 @@ pub struct Forecast {
     pub mix_amt: Option<f64>,
     #[serde(default)]
     pub snow_amt: Option<f64>,
-    #[serde(default)]
+    #[serde(
+        default,
+        deserialize_with = "crate::oracle::deserialize_optional_precip_phase"
+    )]
     pub precip_phase: Option<f64>,
 }
 

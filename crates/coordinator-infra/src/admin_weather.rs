@@ -219,9 +219,9 @@ mod tests {
                     {"station_id":"KPDX","station_name":"Portland","state":"OR","iata_id":"PDX","latitude":45.58,"longitude":-122.6,"clean_days":3,"days_checked":3,"last_report":"2026-10-02T10:00:00Z","forecast_through":"2026-10-03T00:00:00Z"}
                 ],
                 "forecasts": [
-                    {"station_id":"KSEA", "temp_high":68, "temp_low":50},
-                    {"station_id":"KPDX", "temp_high":95, "temp_low":50},
-                    {"station_id":"KORD", "temp_high":100, "temp_low":30}
+                    {"station_id":"KSEA", "temp_high":68, "temp_low":50, "precip_phase":"dry"},
+                    {"station_id":"KPDX", "temp_high":95, "temp_low":50, "precip_phase":"rain"},
+                    {"station_id":"KORD", "temp_high":100, "temp_low":30, "precip_phase":"snow"}
                 ]
             }))
         }));
@@ -237,6 +237,7 @@ mod tests {
         assert_eq!(data.eligible_count, 1);
         assert_eq!(data.candidates[0].wind_knots, None);
         assert_eq!(data.candidates[0].rain_chance, None);
+        assert_eq!(data.candidates[0].forecasts[0].precip_phase, Some(0.0));
         assert_eq!(
             Filters {
                 location: "washington".into(),
