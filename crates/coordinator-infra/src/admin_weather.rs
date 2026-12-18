@@ -410,4 +410,77 @@ mod tests {
         .window(now)
         .is_err());
     }
+
+    #[tokio::test]
+    async fn window_compatibility_decodes_real_oracle_response() {
+        use axum::{routing::get, Json, Router};
+        let app = Router::new().route(
+            "/stations/window-compatibility",
+            get(|| async {
+                Json(serde_json::json!({
+                    "source": "noaa_weather",
+                    "requested_window": {
+                        "start": "2026-12-18T06:00:00Z",
+                        "end": "2026-12-19T06:00:00Z",
+                        "station_ids": ["KORD", "KDEN"],
+                        "metrics": ["precip_amt", "snow_amt"]
+                    },
+                    "evaluated_at": "2026-12-18T04:00:00Z",
+                    "forecasts": [
+                        {"station_id": "KORD", "metric": "precip_amt", "unit": "inches", "baseline_available": true, "baseline": 0.2, "reason": null, "native_intervals": []},
+                        {"station_id": "KORD", "metric": "snow_amt", "unit": "inches", "baseline_available": true, "baseline": 1.0, "reason": null, "native_intervals": []},
+                        {"station_id": "KDEN", "metric": "precip_amt", "unit": "inches", "baseline_available": true, "baseline": 0.0, "reason": null, "native_intervals": []},
+                        {"station_id": "KDEN", "metric": "snow_amt", "unit": "inches", "baseline_available": false, "baseline": null, "reason": "native forecast value is missing", "native_intervals": []}
+                    ],
+                    "observations": "pending",
+                    "stations": [
+                        {"station_id": "KORD", "fixed_hour_precipitation_source": "recently_observed", "mrms_precipitation_source": "recently_observed", "climate_snow_source": "recently_observed"},
+                        {"station_id": "KDEN", "fixed_hour_precipitation_source": "unknown", "mrms_precipitation_source": "unknown", "climate_snow_source": "unknown"}
+                    ],
+                    "settlement_ready": false,
+                    "precipitation_capability_warning": null,
+                    "notice": "Forecast compatibility is provisional."
+                }))
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let service =
+            WeatherDiscovery::new(&format!("http://{}", listener.local_addr().unwrap())).unwrap();
+        let server = tokio::spawn(async move {
+            axum::serve(listener, app).await.unwrap();
+        });
+        let start = OffsetDateTime::parse("2026-12-18T06:00:00Z", &Rfc3339).unwrap();
+        let end = OffsetDateTime::parse("2026-12-19T06:00:00Z", &Rfc3339).unwrap();
+        let metrics = vec!["precip_amt".to_string(), "snow_amt".to_string()];
+        let report = service
+            .window_compatibility(
+                &["KORD".to_string(), "KDEN".to_string()],
+                start,
+                end,
+                &metrics,
+            )
+            .await
+            .unwrap();
+        assert!(report.is_station_compatible("KORD", &metrics));
+        let kden_reasons = report.incompatibility_reasons("KDEN", &metrics);
+        assert!(
+            kden_reasons
+                .iter()
+                .any(|r| r.contains("native forecast value is missing")),
+            "{kden_reasons:?}"
+        );
+        assert!(
+            kden_reasons
+                .iter()
+                .any(|r| r.contains("no recent RCC-ACIS snowfall capability")),
+            "{kden_reasons:?}"
+        );
+        assert!(
+            kden_reasons
+                .iter()
+                .any(|r| r.contains("no recent MRMS precipitation capability")),
+            "{kden_reasons:?}"
+        );
+        server.abort();
+    }
 }

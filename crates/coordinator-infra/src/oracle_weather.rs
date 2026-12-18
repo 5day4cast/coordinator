@@ -155,18 +155,9 @@ impl StationObservations {
 }
 
 /// Station capability report from `GET /stations/window-compatibility`.
-#[derive(Debug, Clone, Deserialize)]
-pub struct WindowCompatibilityReport {
-    pub stations: Vec<WindowCompatibilityStation>,
-}
-
-#[derive(Debug, Clone, Deserialize)]
-pub struct WindowCompatibilityStation {
-    pub station_id: String,
-    pub compatible: bool,
-    #[serde(default)]
-    pub reasons: Vec<String>,
-}
+pub use coordinator_core::oracle::{
+    MetricCompatibility, PrecipitationCapability, StationCapability, WindowCompatibilityReport,
+};
 
 /// A time for a query string: UTC, so no `+` offset is read back as a space.
 fn query_time(time: OffsetDateTime) -> anyhow::Result<String> {

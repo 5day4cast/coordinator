@@ -447,11 +447,14 @@ pub async fn admin_create_competition_handler(
                 .await
             {
                 Ok(report) => {
-                    let bad: Vec<String> = report
-                        .stations
-                        .into_iter()
-                        .filter(|s| !s.compatible)
-                        .map(|s| format!("{} ({})", s.station_id, s.reasons.join("; ")))
+                    let bad: Vec<String> = form
+                        .locations
+                        .iter()
+                        .filter_map(|station_id| {
+                            let reasons = report.incompatibility_reasons(station_id, &metric_ids);
+                            (!reasons.is_empty())
+                                .then(|| format!("{station_id} ({})", reasons.join("; ")))
+                        })
                         .collect();
                     if !bad.is_empty() {
                         return Html(

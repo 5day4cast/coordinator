@@ -485,6 +485,146 @@ pub struct PastDay {
     pub observed: f64,
 }
 
+/// Recent observation capability reported by `noaa-oracle`'s `GET /stations/window-compatibility`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PrecipitationCapability {
+    RecentlyObserved,
+    #[default]
+    #[serde(other)]
+    Unknown,
+}
+
+/// Per-`(station_id, metric)` forecast assessment from `GET /stations/window-compatibility`.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct MetricCompatibility {
+    pub station_id: String,
+    pub metric: String,
+    pub baseline_available: bool,
+    #[serde(default)]
+    pub reason: Option<String>,
+}
+
+/// Per-station recent precipitation/snow source capabilities from `GET /stations/window-compatibility`.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct StationCapability {
+    pub station_id: String,
+    #[serde(default)]
+    pub fixed_hour_precipitation_source: PrecipitationCapability,
+    #[serde(default)]
+    pub mrms_precipitation_source: PrecipitationCapability,
+    #[serde(default)]
+    pub climate_snow_source: PrecipitationCapability,
+}
+
+/// Planning report returned by `noaa-oracle`'s `GET /stations/window-compatibility`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+pub struct WindowCompatibilityReport {
+    #[serde(default)]
+    pub forecasts: Vec<MetricCompatibility>,
+    #[serde(default)]
+    pub stations: Vec<StationCapability>,
+    #[serde(default)]
+    pub precipitation_capability_warning: Option<String>,
+}
+
+impl WindowCompatibilityReport {
+    /// Reasons why `station_id` is not compatible with `metrics` over the assessed window.
+    /// Empty when every requested metric has an available forecast baseline and the station's
+    /// recent observation source capabilities cover every requested precipitation/snow metric.
+    pub fn incompatibility_reasons(&self, station_id: &str, metrics: &[String]) -> Vec<String> {
+        let mut reasons = Vec::new();
+        if metrics.is_empty() {
+            let mut found_any = false;
+            for row in self.forecasts.iter().filter(|r| r.station_id == station_id) {
+                found_any = true;
+                if !row.baseline_available {
+                    let detail = row
+                        .reason
+                        .as_deref()
+                        .filter(|r| !r.trim().is_empty())
+                        .unwrap_or("baseline unavailable");
+                    reasons.push(format!("{}: {detail}", row.metric));
+                }
+            }
+            if !found_any {
+                reasons.push("missing from window-compatibility response".into());
+            }
+            return reasons;
+        }
+
+        for metric in metrics {
+            match self
+                .forecasts
+                .iter()
+                .find(|row| row.station_id == station_id && row.metric == *metric)
+            {
+                Some(row) if row.baseline_available => {}
+                Some(row) => {
+                    let detail = row
+                        .reason
+                        .as_deref()
+                        .filter(|r| !r.trim().is_empty())
+                        .unwrap_or("baseline unavailable");
+                    reasons.push(format!("{metric}: {detail}"));
+                }
+                None => {
+                    reasons.push(format!(
+                        "{metric}: missing from window-compatibility response"
+                    ));
+                }
+            }
+        }
+
+        let capability = self.stations.iter().find(|s| s.station_id == station_id);
+        let mrms = capability.map_or(PrecipitationCapability::Unknown, |s| {
+            s.mrms_precipitation_source
+        });
+        let fixed_hour = capability.map_or(PrecipitationCapability::Unknown, |s| {
+            s.fixed_hour_precipitation_source
+        });
+        let climate_snow =
+            capability.map_or(PrecipitationCapability::Unknown, |s| s.climate_snow_source);
+
+        if metrics.iter().any(|m| m == "snow_amt")
+            && climate_snow != PrecipitationCapability::RecentlyObserved
+        {
+            reasons.push("snow_amt: no recent RCC-ACIS snowfall capability".into());
+        }
+        if metrics
+            .iter()
+            .any(|m| matches!(m.as_str(), "precip_amt" | "mix_amt" | "precip_phase"))
+            && mrms != PrecipitationCapability::RecentlyObserved
+        {
+            reasons.push("no recent MRMS precipitation capability".into());
+        }
+        if metrics.iter().any(|m| m == "rain_amt")
+            && mrms != PrecipitationCapability::RecentlyObserved
+            && fixed_hour != PrecipitationCapability::RecentlyObserved
+        {
+            reasons.push("rain_amt: no recent precipitation capability".into());
+        }
+
+        reasons
+    }
+
+    pub fn is_station_compatible(&self, station_id: &str, metrics: &[String]) -> bool {
+        self.incompatibility_reasons(station_id, metrics).is_empty()
+    }
+
+    pub fn compatible_stations(
+        &self,
+        station_ids: &[String],
+        metrics: &[String],
+    ) -> std::collections::HashSet<String> {
+        station_ids
+            .iter()
+            .filter(|id| self.is_station_compatible(id, metrics))
+            .cloned()
+            .collect()
+    }
+}
+
 /// Pure data types for NOAA's National Digital Forecast Database hourly grid.
 pub mod ndfd {
     use time::OffsetDateTime;
@@ -615,5 +755,91 @@ mod tests {
                 "expected error for {invalid}"
             );
         }
+    }
+
+    #[test]
+    fn window_compatibility_decodes_noaa_oracle_schema_and_gates_capabilities() {
+        let payload = r#"{
+            "source": "noaa_weather",
+            "requested_window": {
+                "start": "2026-12-18T06:00:00Z",
+                "end": "2026-12-19T06:00:00Z",
+                "station_ids": ["KORD", "KDEN", "KLAX", "KBML", "KJFK"],
+                "metrics": ["temp_high", "precip_amt", "rain_amt", "snow_amt", "precip_phase"]
+            },
+            "evaluated_at": "2026-12-18T04:00:00Z",
+            "forecasts": [
+                {"station_id": "KORD", "metric": "temp_high", "unit": "fahrenheit", "baseline_available": true, "baseline": 34.0, "reason": null, "native_intervals": []},
+                {"station_id": "KORD", "metric": "precip_amt", "unit": "inches", "baseline_available": true, "baseline": 0.25, "reason": null, "native_intervals": []},
+                {"station_id": "KORD", "metric": "rain_amt", "unit": "inches", "baseline_available": true, "baseline": 0.1, "reason": null, "native_intervals": []},
+                {"station_id": "KORD", "metric": "snow_amt", "unit": "inches", "baseline_available": true, "baseline": 1.2, "reason": null, "native_intervals": []},
+                {"station_id": "KORD", "metric": "precip_phase", "unit": "category", "baseline_available": true, "baseline": 2.0, "reason": null, "native_intervals": []},
+                {"station_id": "KDEN", "metric": "temp_high", "unit": "fahrenheit", "baseline_available": true, "baseline": 40.0, "reason": null, "native_intervals": []},
+                {"station_id": "KDEN", "metric": "precip_amt", "unit": "inches", "baseline_available": true, "baseline": 0.0, "reason": null, "native_intervals": []},
+                {"station_id": "KDEN", "metric": "rain_amt", "unit": "inches", "baseline_available": true, "baseline": 0.0, "reason": null, "native_intervals": []},
+                {"station_id": "KDEN", "metric": "snow_amt", "unit": "inches", "baseline_available": true, "baseline": 0.0, "reason": null, "native_intervals": []},
+                {"station_id": "KDEN", "metric": "precip_phase", "unit": "category", "baseline_available": true, "baseline": 0.0, "reason": null, "native_intervals": []},
+                {"station_id": "KLAX", "metric": "rain_amt", "unit": "inches", "baseline_available": true, "baseline": 0.0, "reason": null, "native_intervals": []},
+                {"station_id": "KBML", "metric": "rain_amt", "unit": "inches", "baseline_available": false, "baseline": null, "reason": "native forecast value is missing", "native_intervals": []},
+                {"station_id": "KJFK", "metric": "temp_high", "unit": "fahrenheit", "baseline_available": true, "baseline": 45.0, "reason": null, "native_intervals": []}
+            ],
+            "observations": "pending",
+            "stations": [
+                {"station_id": "KORD", "fixed_hour_precipitation_source": "recently_observed", "mrms_precipitation_source": "recently_observed", "climate_snow_source": "recently_observed"},
+                {"station_id": "KDEN", "fixed_hour_precipitation_source": "unknown", "mrms_precipitation_source": "recently_observed", "climate_snow_source": "unknown"},
+                {"station_id": "KLAX", "fixed_hour_precipitation_source": "recently_observed", "mrms_precipitation_source": "unknown", "climate_snow_source": "future_variant"},
+                {"station_id": "KBML", "fixed_hour_precipitation_source": "recently_observed", "mrms_precipitation_source": "recently_observed", "climate_snow_source": "recently_observed"},
+                {"station_id": "KJFK", "fixed_hour_precipitation_source": "unknown", "mrms_precipitation_source": "unknown", "climate_snow_source": "unknown"}
+            ],
+            "settlement_ready": false,
+            "precipitation_capability_warning": null,
+            "notice": "Forecast compatibility is provisional."
+        }"#;
+        let report: WindowCompatibilityReport = serde_json::from_str(payload).unwrap();
+        let all_metrics: Vec<String> = [
+            "temp_high",
+            "precip_amt",
+            "rain_amt",
+            "snow_amt",
+            "precip_phase",
+        ]
+        .into_iter()
+        .map(String::from)
+        .collect();
+        assert!(report.is_station_compatible("KORD", &all_metrics));
+        assert_eq!(
+            report.incompatibility_reasons("KDEN", &all_metrics),
+            vec!["snow_amt: no recent RCC-ACIS snowfall capability"]
+        );
+        // Without snow_amt, KDEN has MRMS + baselines so it is compatible.
+        let mrms_metrics: Vec<String> = ["temp_high", "precip_amt", "rain_amt", "precip_phase"]
+            .into_iter()
+            .map(String::from)
+            .collect();
+        assert!(report.is_station_compatible("KDEN", &mrms_metrics));
+
+        // KLAX has fixed-hour precip capability so rain_amt alone passes, but precip_phase requires MRMS.
+        let rain_only = vec!["rain_amt".to_string()];
+        assert!(report.is_station_compatible("KLAX", &rain_only));
+        assert!(!report.is_station_compatible("KLAX", &["precip_phase".to_string()]));
+
+        // KBML has capabilities but missing forecast baseline.
+        assert_eq!(
+            report.incompatibility_reasons("KBML", &rain_only),
+            vec!["rain_amt: native forecast value is missing"]
+        );
+
+        // Non-precip metrics ignore unknown precipitation/snow capabilities.
+        assert!(report.is_station_compatible("KJFK", &["temp_high".to_string()]));
+
+        // Station omitted from report is never silently treated as compatible.
+        assert!(!report.is_station_compatible("KSEA", &rain_only));
+
+        let requested: Vec<String> = ["KORD", "KDEN", "KLAX", "KBML", "KSEA"]
+            .into_iter()
+            .map(String::from)
+            .collect();
+        let ok = report.compatible_stations(&requested, &all_metrics);
+        assert_eq!(ok, std::collections::HashSet::from(["KORD".to_string()]));
     }
 }
