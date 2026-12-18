@@ -297,9 +297,15 @@ test("the tuner searches every city, and the room swaps monitors and goes theate
   await expect(first.locator(".plate")).toBeHidden();
   await expect(tiles.filter({ visible: true })).toHaveCount(1);
 
-  // Fullscreen has no theater button.
+  // Fullscreen has no theater button, and its one way out is in the bar's top right corner.
   await page.locator("#roomFullscreen").click();
   await expect(page.locator("#watchRoom [data-theater]").filter({ visible: true })).toHaveCount(0);
+  const exit = page.locator("#watchRoom [data-fullscreen]").filter({ visible: true });
+  await expect(exit).toHaveCount(1);
+  await expect(exit).toHaveId("roomFullscreen");
+  const corner = await page.locator("#watchRoom .room-bar").boundingBox();
+  const out = await exit.boundingBox();
+  expect(corner!.x + corner!.width - (out!.x + out!.width)).toBeLessThan(24);
 });
 
 test("Street Level opens a list of the cities with cameras, and plays the one picked", async ({
@@ -312,7 +318,7 @@ test("Street Level opens a list of the cities with cameras, and plays the one pi
   const first = page.locator("#watchRoom .monitor").first();
   await expect(first).toBeVisible({ timeout: 10000 });
 
-  // Only a city with its own camera offers Street Level.
+  // A city without its own camera shows Street Level, but it can't be picked.
   const tuner = page.locator("#tuner");
   const streetLevel = tuner.locator("[data-channel=cam]");
   const pick = async (city: string) => {
@@ -323,7 +329,8 @@ test("Street Level opens a list of the cities with cameras, and plays the one pi
   };
   await pick("Kansas City, MO");
   await expect(tuner.locator("[data-channel=city]")).toBeVisible();
-  await expect(streetLevel).toBeHidden();
+  await expect(streetLevel).toBeDisabled();
+  await expect(streetLevel).toContainText("No camera here");
 
   // Change city lists every city that has one, and picking it there plays it.
   await tuner.getByRole("button", { name: "Change city" }).click();
@@ -335,6 +342,7 @@ test("Street Level opens a list of the cities with cameras, and plays the one pi
 
   // From the city itself it plays at once.
   await pick("Seattle, WA");
+  await expect(streetLevel).toContainText("Live camera");
   await streetLevel.click();
 
   await expect(first.locator(".plate-city")).toHaveText("Seattle, WA");

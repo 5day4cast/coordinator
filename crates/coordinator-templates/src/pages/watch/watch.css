@@ -421,6 +421,12 @@ html.site .watch-ask button:hover {
   margin-left: auto;
 }
 
+/* Only full screen lays these out as groups. */
+.bar-settings,
+.bar-buttons {
+  display: contents;
+}
+
 .room-bar .bar-button {
   background: var(--stripe-b);
   color: #1b1b1b;
@@ -2824,6 +2830,50 @@ body:has(#watchRoom.is-fullscreen) {
 
 #watchRoom.is-fullscreen [data-theater] {
   display: none !important;
+}
+
+/* Full screen's way out sits in its bar's top right corner, whatever the screens, so one screen's
+   plate drops its own. watch.js hides the bar's button for one screen. */
+#watchRoom.is-fullscreen #roomFullscreen {
+  display: inline-block;
+  white-space: nowrap;
+}
+
+#watchRoom.is-fullscreen .plate-fullscreen {
+  display: none;
+}
+
+/* Full screen puts the music in the middle of its bar: the groups either side of it share the rest
+   equally, unless the settings need more, which pushes it right. */
+@media (min-width: 1024px) {
+  #watchRoom.is-fullscreen .bar-actions {
+    display: contents;
+  }
+
+  #watchRoom.is-fullscreen :is(.bar-settings, .bar-buttons) {
+    display: flex;
+    flex: 1 0 0;
+    align-items: center;
+    gap: 0.5rem 1.25rem;
+    white-space: nowrap;
+  }
+
+  #watchRoom.is-fullscreen .bar-buttons {
+    justify-content: flex-end;
+    gap: 0.5rem;
+  }
+}
+
+/* Below this width the labels would leave the settings too wide for the music to be centered. */
+@media (min-width: 1024px) and (max-width: 1639px) {
+  #watchRoom.is-fullscreen .room-bar .bar-label {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
 }
 
 /* After the fullscreen rules, so hiding the chat wins there too. */
