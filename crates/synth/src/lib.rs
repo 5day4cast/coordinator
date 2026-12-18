@@ -7,6 +7,7 @@ pub mod crypto;
 pub mod db;
 pub mod events;
 pub mod lnd;
+pub mod lnurl;
 pub mod payment;
 pub mod picker;
 pub mod rebalance;

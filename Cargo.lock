@@ -2106,6 +2106,7 @@ dependencies = [
  "coordinator-ark",
  "coordinator-ark-escrow",
  "coordinator-core",
+ "coordinator-escrow",
  "dashmap",
  "dlctix",
  "fern",
