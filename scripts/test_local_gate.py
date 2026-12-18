@@ -3,7 +3,10 @@
 import os
 from pathlib import Path
 import shlex
+import shutil
+import stat
 import subprocess
+import tempfile
 import unittest
 
 SCRIPT = Path(__file__).with_name("local-gate.sh")
@@ -1152,6 +1155,82 @@ class LocalGateScopingTest(unittest.TestCase):
                 ],
             ],
         )
+
+
+class FuzzScriptCachedirTagTest(unittest.TestCase):
+    FUZZ_SCRIPT = REPO_ROOT / "scripts" / "fuzz" / "fuzz.sh"
+    CARGO_TAG_HEADER = (
+        "Signature: 8a477f597d28d172789f06886806bc55\n"
+        "# This file is a cache directory tag created by cargo.\n"
+    )
+
+    def _make_temp_checkout(self):
+        tmp = tempfile.TemporaryDirectory()
+        root = Path(tmp.name)
+        fuzz_script_dst = root / "scripts" / "fuzz" / "fuzz.sh"
+        fuzz_script_dst.parent.mkdir(parents=True)
+        shutil.copy2(self.FUZZ_SCRIPT, fuzz_script_dst)
+        targets_dir = root / "fuzz" / "fuzz_targets"
+        targets_dir.mkdir(parents=True)
+        (targets_dir / "sample.rs").write_text("fn main() {}\n", encoding="utf-8")
+        stub_bin = root / "stub-bin"
+        stub_bin.mkdir()
+        stub_cargo = stub_bin / "cargo"
+        stub_cargo.write_text("#!/usr/bin/env bash\nexit 0\n", encoding="utf-8")
+        stub_cargo.chmod(stub_cargo.stat().st_mode | stat.S_IXUSR)
+        return tmp, root, fuzz_script_dst, stub_bin
+
+    def test_fuzz_check_creates_cargo_cachedir_tag_in_target(self):
+        tmp, root, fuzz_script, stub_bin = self._make_temp_checkout()
+        self.addCleanup(tmp.cleanup)
+        env = os.environ.copy()
+        env["PATH"] = f"{stub_bin}:{env.get('PATH', '')}"
+
+        proc = subprocess.run(
+            ["bash", str(fuzz_script), "check"],
+            cwd=root,
+            env=env,
+            text=True,
+            capture_output=True,
+            check=False,
+        )
+        self.assertEqual(proc.returncode, 0, f"stdout={proc.stdout}\nstderr={proc.stderr}")
+        tag = root / "target" / "CACHEDIR.TAG"
+        self.assertTrue(tag.is_file(), "fuzz.sh check must tag target/ with CACHEDIR.TAG")
+        self.assertTrue(tag.read_text(encoding="utf-8").startswith(self.CARGO_TAG_HEADER))
+        self.assertTrue((root / "target" / "fuzz" / "logs").is_dir())
+
+    def test_fuzz_list_does_not_create_target_and_existing_tag_is_preserved(self):
+        tmp, root, fuzz_script, stub_bin = self._make_temp_checkout()
+        self.addCleanup(tmp.cleanup)
+        env = os.environ.copy()
+        env["PATH"] = f"{stub_bin}:{env.get('PATH', '')}"
+
+        proc_list = subprocess.run(
+            ["bash", str(fuzz_script), "list"],
+            cwd=root,
+            env=env,
+            text=True,
+            capture_output=True,
+            check=False,
+        )
+        self.assertEqual(proc_list.returncode, 0, proc_list.stderr)
+        self.assertEqual(proc_list.stdout.strip(), "sample")
+        self.assertFalse((root / "target").exists())
+
+        (root / "target").mkdir()
+        existing = root / "target" / "CACHEDIR.TAG"
+        existing.write_text("custom-tag\n", encoding="utf-8")
+        proc_check = subprocess.run(
+            ["bash", str(fuzz_script), "check"],
+            cwd=root,
+            env=env,
+            text=True,
+            capture_output=True,
+            check=False,
+        )
+        self.assertEqual(proc_check.returncode, 0, proc_check.stderr)
+        self.assertEqual(existing.read_text(encoding="utf-8"), "custom-tag\n")
 
 
 if __name__ == "__main__":
