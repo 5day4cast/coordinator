@@ -4005,7 +4005,10 @@ mod startup_tests {
         )
         .await;
         assert_eq!(status, StatusCode::OK);
-        assert!(body.contains(">2</span>"), "{body}");
+        assert!(
+            body.contains(r#">2<span class="is-sr-only"> unread</span></span>"#),
+            "{body}"
+        );
         let (status, _, body) = send(&admin, request("GET", "/admin/feedback", &bearer, "")).await;
         assert_eq!(status, StatusCode::OK);
         assert!(
@@ -4068,7 +4071,10 @@ mod startup_tests {
             request("GET", "/admin/feedback/unread", &bearer, ""),
         )
         .await;
-        assert!(body.contains(">1</span>"), "{body}");
+        assert!(
+            body.contains(r#">1<span class="is-sr-only"> unread</span></span>"#),
+            "{body}"
+        );
         test.stop().await;
     }
 

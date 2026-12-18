@@ -232,6 +232,49 @@ mod tests {
     }
 
     #[test]
+    fn admin_focus_danger_secondary_and_muted_tokens_meet_wcag_aa() {
+        let styles = include_str!("../static/styles.css");
+        let light_root = rule(styles, r#"[data-theme="light"]"#);
+        let light_muted = rgba(value(light_root, "--app-text-muted")).0;
+        assert!(contrast(light_muted, rgba("#ffffff").0) >= 4.5);
+        assert!(contrast(light_muted, rgba("#fafafa").0) >= 4.5);
+
+        let light_shell = rule(WORKSPACE_CSS, ".admin-shell");
+        let light_panel = rgba("#ffffff").0;
+        let light_ink = rgba(value(light_shell, "--ink")).0;
+        let light_accent = rgba(value(light_shell, "--accent")).0;
+        let light_accent_ink = rgba(value(light_shell, "--accent-ink")).0;
+        let light_focus = rgba(value(light_shell, "--focus")).0;
+        let light_danger = rgba(value(light_shell, "--danger")).0;
+        let light_danger_ink = rgba(value(light_shell, "--danger-ink")).0;
+        assert!(contrast(light_ink, light_panel) >= 4.5);
+        assert!(contrast(light_accent_ink, light_accent) >= 4.5);
+        assert!(contrast(light_focus, light_panel) >= 4.5);
+        assert!(contrast(light_danger_ink, light_danger) >= 4.5);
+
+        let dark_shell = rule(WORKSPACE_CSS, r#":root[data-theme="dark"] .admin-shell"#);
+        let dark_panel = rgba(value(dark_shell, "--panel")).0;
+        let dark_ink = rgba(value(dark_shell, "--ink")).0;
+        let dark_accent = rgba(value(dark_shell, "--accent")).0;
+        let dark_accent_ink = rgba(value(dark_shell, "--accent-ink")).0;
+        let dark_focus = rgba(value(dark_shell, "--focus")).0;
+        let dark_danger = rgba(value(dark_shell, "--danger")).0;
+        let dark_danger_ink = rgba(value(dark_shell, "--danger-ink")).0;
+        assert!(contrast(dark_ink, dark_panel) >= 4.5);
+        assert!(contrast(dark_accent_ink, dark_accent) >= 4.5);
+        assert!(contrast(dark_focus, dark_panel) >= 4.5);
+        assert!(contrast(dark_danger_ink, dark_danger) >= 4.5);
+
+        // Regression guard: dark-mode secondary buttons must never inherit dark accent-ink.
+        assert!(
+            !WORKSPACE_CSS.contains(r#":root[data-theme="dark"] .admin-workspace button {"#),
+            "dark button text must use --accent-ink so secondary buttons keep --ink"
+        );
+        let secondary = rule(WORKSPACE_CSS, ".admin-workspace button.video-secondary");
+        assert_eq!(value(secondary, "color"), "var(--ink)");
+    }
+
+    #[test]
     fn strip_and_flow_render_without_inline_handlers() {
         let strip = andon_strip(
             "Test strip",

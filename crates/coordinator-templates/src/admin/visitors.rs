@@ -227,7 +227,7 @@ fn timeline(report: &Report, session: &Session, logs: &VisitorLogsView, window: 
                         td { (source_name(&line.source)) }
                         td { (line_summary(line)) }
                         td { @if let Some(status) = line.status() { @if status >= 500 { strong { (status) } } @else { (status) } } }
-                        td { @if let Some(ms) = line.ms() { @if ms > SLOW_MS { strong title="Over 400 ms" { (ms) " ⚠" } } @else { (ms) } } }
+                        td { @if let Some(ms) = line.ms() { @if ms > SLOW_MS { strong { (ms) } " " span.slow-badge { "Slow" span.is-sr-only { " (over 400 ms)" } } } @else { (ms) } } }
                         td {
                             @if let Some(rid) = line.get("rid") {
                                 @match logs.explore_rid(rid, window) {
@@ -267,7 +267,7 @@ fn performance(session: &Session) -> Markup {
                                 tr {
                                     td { (route.source) } td { code { (route.route) } } td { (route.count) }
                                     td { (route.p50) } td { (route.p95) }
-                                    td { @if route.max > SLOW_MS { strong { (route.max) " ⚠" } } @else { (route.max) } }
+                                    td { @if route.max > SLOW_MS { strong { (route.max) } " " span.slow-badge { "Slow" span.is-sr-only { " (over 400 ms)" } } } @else { (route.max) } }
                                 }
                             }
                         }
@@ -338,7 +338,7 @@ pub fn visitors_results(
                                 td { @if session.errors > 0 { strong { (session.errors) } } @else { "0" } }
                                 td {
                                     @if let Some((ms, what)) = &session.slowest {
-                                        @if session.slow() { strong title="Over 400 ms" { (ms) " ms ⚠" } } @else { (ms) " ms" }
+                                        @if session.slow() { strong { (ms) " ms" } " " span.slow-badge { "Slow" span.is-sr-only { " (over 400 ms)" } } } @else { (ms) " ms" }
                                         br; code { (what) }
                                     }
                                 }
@@ -407,7 +407,7 @@ mod tests {
         let html = visitors_results(&report, &logs(), &search, &query).into_string();
         assert!(!html.contains("<script>") && !html.contains("<b>Go</b>"));
         assert!(html.contains("&lt;script&gt;"));
-        assert!(html.contains("600 ms ⚠"));
+        assert!(html.contains("600 ms</strong> <span class=\"slow-badge\">Slow"));
         assert!(html.contains("1 lab or synthetic sessions hidden"));
         assert!(!html.contains("wp-login.php"));
         assert!(html.contains("https://grafana.example.com/explore?"));

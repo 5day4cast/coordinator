@@ -327,9 +327,9 @@ pub fn wallet_outputs_rows(outputs: &[WalletOutput]) -> Markup {
 /// Send result success fragment
 pub fn send_success(txid: &str) -> Markup {
     html! {
-        div class="notification is-info is-light" {
+        div class="notification is-info is-light" role="status" {
             p { "Transaction sent successfully!" }
-            pre class="has-background-white" {
+            pre {
                 code { (txid) }
             }
         }
@@ -339,7 +339,7 @@ pub fn send_success(txid: &str) -> Markup {
 /// Send result error fragment
 pub fn send_error(message: &str) -> Markup {
     html! {
-        div class="notification is-danger is-light" {
+        div class="notification is-danger is-light" role="alert" {
             p { "Failed to send: " (message) }
         }
     }

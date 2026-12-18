@@ -37,7 +37,7 @@ pub fn recovery_section(status: Option<&RecoveryStatus>) -> Markup {
                                         td {
                                             form hx-post="/admin/api/recovery/republish" hx-target=(format!("#{result}")) hx-swap="innerHTML" hx-confirm=(format!("Offer every live recovery record to {} again? They go out a few every few seconds.", relay.url)) {
                                                 input type="hidden" name="relay" value=(relay.url);
-                                                button type="submit" { "Republish" }
+                                                button type="submit" class="button-secondary" { "Republish" }
                                             }
                                             div id=(result) role="status" {}
                                         }
@@ -46,7 +46,7 @@ pub fn recovery_section(status: Option<&RecoveryStatus>) -> Markup {
                             }
                         } }
                         form hx-post="/admin/api/recovery/republish" hx-target="#recovery-all-result" hx-swap="innerHTML" hx-confirm="Offer every live recovery record to every relay again?" {
-                            button type="submit" { "Republish to every relay" }
+                            button type="submit" class="button-secondary" { "Republish to every relay" }
                         }
                         div id="recovery-all-result" role="status" {}
                     }

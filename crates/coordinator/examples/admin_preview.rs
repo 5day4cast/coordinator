@@ -68,6 +68,7 @@ fn main() -> anyhow::Result<()> {
             explorer_url: "",
             network: "signet",
             csrf_token: None,
+            active: None,
         },
         content,
     )
@@ -129,6 +130,7 @@ fn main() -> anyhow::Result<()> {
             explorer_url: "",
             network: "signet",
             csrf_token: None,
+            active: None,
         },
         content,
     )
@@ -261,6 +263,7 @@ fn funds_preview(out: &std::path::Path, tx: &bitcoin::Transaction) -> anyhow::Re
             explorer_url: "",
             network: "signet",
             csrf_token: None,
+            active: None,
         },
         content,
     )
@@ -302,6 +305,7 @@ fn funds_preview(out: &std::path::Path, tx: &bitcoin::Transaction) -> anyhow::Re
                 explorer_url: "",
                 network: "signet",
                 csrf_token: None,
+                active: None,
             },
             content,
         )
@@ -344,6 +348,7 @@ fn funds_preview(out: &std::path::Path, tx: &bitcoin::Transaction) -> anyhow::Re
                 explorer_url: "",
                 network: "signet",
                 csrf_token: None,
+                active: None,
             },
             content,
         )
@@ -388,6 +393,7 @@ fn large_pools_preview(
                 explorer_url: "",
                 network: "signet",
                 csrf_token: None,
+                active: None,
             },
             content,
         )
@@ -579,7 +585,7 @@ fn wallet_preview(out: &std::path::Path) -> anyhow::Result<()> {
             },
         ),
     ] {
-        let page = admin_base(&AdminPageConfig { title: "Node & wallets preview", api_base:"", oracle_base:"", explorer_url:"", network:"signet", csrf_token:None }, maud::html! { p.notice { "Synthetic layout preview · balances are examples" } (wallet_page("signet", &data)) }).into_string();
+        let page = admin_base(&AdminPageConfig { title: "Node & wallets preview", active: None, api_base:"", oracle_base:"", explorer_url:"", network:"signet", csrf_token:None }, maud::html! { p.notice { "Synthetic layout preview · balances are examples" } (wallet_page("signet", &data)) }).into_string();
         std::fs::write(out.join(format!("{name}.html")), page)?;
     }
     Ok(())
@@ -721,6 +727,7 @@ fn payments_preview(out: &std::path::Path) -> anyhow::Result<()> {
             explorer_url: "",
             network: "signet",
             csrf_token: None,
+            active: None,
         },
         maud::html! {
             p.notice { "Synthetic layout preview · no real payments or refunds" }
@@ -890,6 +897,7 @@ fn scorecard_preview(out: &std::path::Path) -> anyhow::Result<()> {
             explorer_url: "",
             network: "signet",
             csrf_token: None,
+            active: None,
         },
         maud::html! {
             p.notice { "Synthetic layout preview · no real competitions or payouts" }
@@ -1112,6 +1120,7 @@ fn stats_preview(out: &std::path::Path) -> anyhow::Result<()> {
             explorer_url: "",
             network: "signet",
             csrf_token: None,
+            active: None,
         },
         maud::html! {
             p.notice { "Synthetic layout preview · no real entries or scores" }
@@ -1245,6 +1254,7 @@ fn visitors_ux_preview(out: &std::path::Path) -> anyhow::Result<()> {
             explorer_url: "",
             network: "signet",
             csrf_token: None,
+            active: None,
         },
         maud::html! {
             p.notice { "Synthetic layout preview · no real browser sessions" }

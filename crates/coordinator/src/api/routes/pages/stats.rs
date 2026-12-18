@@ -67,5 +67,12 @@ pub async fn stats_page_handler(
             }
         }
     };
-    render_admin_fragment(&headers, &state, &csrf, "Stats", content)
+    render_admin_fragment(
+        &headers,
+        &state,
+        &csrf,
+        "Stats",
+        crate::templates::layouts::admin::AdminNav::Stats,
+        content,
+    )
 }

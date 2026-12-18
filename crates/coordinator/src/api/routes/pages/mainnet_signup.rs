@@ -212,6 +212,7 @@ pub async fn admin_mainnet_signups(
             &state,
             &csrf,
             "Mainnet signups",
+            crate::templates::layouts::admin::AdminNav::MainnetSignups,
             mainnet_signups(
                 &rows,
                 total,

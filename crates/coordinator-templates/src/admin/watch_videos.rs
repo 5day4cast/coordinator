@@ -191,9 +191,10 @@ pub fn highlights_form(section: &HighlightsSection<'_>) -> Markup {
                         button type="submit" { "Save curated clips" }
                     }
                     @if section.state.selection.is_curated() {
-                        button type="button" class="video-secondary"
+                        button type="button" class="button-danger"
                                hx-post="/admin/watch-videos/highlights/reset"
-                               hx-target="#watch-highlights-form" hx-swap="outerHTML" {
+                               hx-target="#watch-highlights-form" hx-swap="outerHTML"
+                               hx-confirm="Reset Satellite Classics to play all clips in the folder? Your curated selection will be cleared." {
                             "Use all clips in folder"
                         }
                     }
@@ -320,9 +321,10 @@ pub fn live_form(section: &LiveSection<'_>) -> Markup {
                 div.video-save-actions {
                     button type="submit" { "Save custom lineup" }
                     @if section.state.selection.is_curated() {
-                        button type="button" class="video-secondary"
+                        button type="button" class="button-danger"
                                hx-post="/admin/watch-videos/live/reset"
-                               hx-target="#watch-live-form" hx-swap="outerHTML" {
+                               hx-target="#watch-live-form" hx-swap="outerHTML"
+                               hx-confirm="Reset Orbit Today to the default NOAA lineup? Your custom lineup will be cleared." {
                             "Reset to default lineup"
                         }
                     }

@@ -43,5 +43,12 @@ pub async fn payments_page_handler(
             }
         }
     };
-    render_admin_fragment(&headers, &state, &csrf, "Payments & refunds", content)
+    render_admin_fragment(
+        &headers,
+        &state,
+        &csrf,
+        "Payments & refunds",
+        crate::templates::layouts::admin::AdminNav::Payments,
+        content,
+    )
 }
