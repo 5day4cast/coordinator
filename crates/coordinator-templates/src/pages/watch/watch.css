@@ -2744,10 +2744,15 @@ body:has(#watchRoom.is-fullscreen) {
   }
 }
 
-/* Four small screens in theater need the second line for the weather alone. */
+/* Four small screens in theater need the second line for the weather alone, and a third when a
+   warning joins it. */
 @media (min-width: 1024px) and (max-width: 1279px), (min-width: 1024px) and (max-height: 52rem) {
   #watchRoom.is-theater:has(.wall[data-screens="4"]):not(.is-fullscreen) {
     --live-h: 2.5rem;
+  }
+
+  #watchRoom.is-theater:has(.wall[data-screens="4"]):has(.live-warning):not(.is-fullscreen) {
+    --live-h: 3.6rem;
   }
 }
 
