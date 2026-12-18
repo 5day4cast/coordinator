@@ -235,7 +235,28 @@ tmin() {
     echo "minimized to $output ($(wc -c <"$output") bytes)"
 }
 
-mkdir -p "$work/logs"
+# Cargo only writes target/CACHEDIR.TAG when it creates an empty target/ directory.
+# Pre-creating target/fuzz/logs before Cargo runs would leave target/ untagged and
+# invisible to builder cache GC, so write the standard Cargo tag first.
+ensure_target_cachedir_tag() {
+    local target_dir=$PWD/target
+    [[ $work == "$target_dir" || $work == "$target_dir/"* ]] || return 0
+    if [[ ! -e $target_dir ]]; then
+        mkdir -p "$target_dir"
+    fi
+    if [[ -d $target_dir && ! -L $target_dir && ! -e $target_dir/CACHEDIR.TAG ]]; then
+        cat >"$target_dir/CACHEDIR.TAG" <<'EOF'
+Signature: 8a477f597d28d172789f06886806bc55
+# This file is a cache directory tag created by cargo.
+# For information about cache directory tags see https://bford.info/cachedir/
+EOF
+    fi
+}
+
+if [[ $command != list && $command != clean ]]; then
+    ensure_target_cachedir_tag
+    mkdir -p "$work/logs"
+fi
 case $command in
     list) targets ;;
     check)
