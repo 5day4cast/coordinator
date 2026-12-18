@@ -433,7 +433,7 @@ pub fn pool_funds(c: &FundsCompetitionView, page: &FundsPageView, explorer: &str
                             span.pool-cell { span.pool-cell-label { "Out" } strong { (amount(out.0)) } small { (out.1) } }
                         }
                         div.pool-entry-detail {
-                            p { (position(&flow.flow)) " · " a href=(format!("/admin/funds?competition={}&ticket={}",c.id,t.ticket_id)) { "Open full entry trace ↗" } }
+                            p { (position(&flow.flow)) " · " a href=(format!("/admin/funds?competition={}&ticket={}",c.id,t.ticket_id)) { "Open full entry trace " span aria-hidden="true" { "↗" } } }
                             div.pool-entry-nodes {
                                 div { h3 { "Payment → escrow" } (payment_nodes(c,flow,explorer)) }
                                 div { h3 { "Payout / return" } (payout_nodes(flow)) }

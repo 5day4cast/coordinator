@@ -53,7 +53,14 @@ pub async fn admin_feedback_list(
         .inspect_err(|e| error!("Feedback list failed: {e}"))
         .ok();
     let content = feedback_list(rows.as_deref(), selected, state.feedback.enabled);
-    render_admin_fragment(&headers, &state, &csrf, "Feedback", content)
+    render_admin_fragment(
+        &headers,
+        &state,
+        &csrf,
+        "Feedback",
+        crate::templates::layouts::admin::AdminNav::Feedback,
+        content,
+    )
 }
 
 /// The unread count the navigation loads beside Feedback.
@@ -74,6 +81,7 @@ pub async fn admin_feedback_detail(
             &state,
             &csrf,
             "Feedback",
+            crate::templates::layouts::admin::AdminNav::Feedback,
             feedback_detail(&row, false),
         )
         .into_response(),

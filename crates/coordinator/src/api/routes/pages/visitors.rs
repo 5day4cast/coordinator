@@ -86,7 +86,14 @@ pub async fn visitors_page_handler(
     };
     let logs_view = state.visitor_logs.view();
     let content = visitors_page_with_ux(&logs_view, &query, ux.as_ref());
-    render_admin_fragment(&headers, &state, &csrf, "Visitors", content)
+    render_admin_fragment(
+        &headers,
+        &state,
+        &csrf,
+        "Visitors",
+        crate::templates::layouts::admin::AdminNav::Visitors,
+        content,
+    )
 }
 
 /// Async fragment listing recent stuck or errored browser sessions from Loki.

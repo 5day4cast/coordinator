@@ -66,7 +66,14 @@ pub async fn services_page(
         (signals(&state, Panel::Services, &data, "/admin/services", None))
         (crate::templates::admin::recovery::recovery_section(recovery.as_ref().ok()))
     }};
-    render_admin_fragment(&headers, &state, &csrf, "Services", content)
+    render_admin_fragment(
+        &headers,
+        &state,
+        &csrf,
+        "Services",
+        crate::templates::layouts::admin::AdminNav::Services,
+        content,
+    )
 }
 
 pub async fn keymeld_page(
@@ -118,7 +125,14 @@ pub async fn keymeld_page(
             Err(_) => p.notice { "Competition records are unavailable. Monitoring cannot determine which entries are affected." },
         }
     }};
-    render_admin_fragment(&headers, &state, &csrf, "Keymeld & enclaves", content)
+    render_admin_fragment(
+        &headers,
+        &state,
+        &csrf,
+        "Keymeld & enclaves",
+        crate::templates::layouts::admin::AdminNav::Keymeld,
+        content,
+    )
 }
 
 fn lookup(value: &str) -> Markup {

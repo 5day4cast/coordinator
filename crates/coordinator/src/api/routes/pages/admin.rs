@@ -29,7 +29,7 @@ use crate::{
                 wallet_outputs_rows, wallet_page, WalletBalance, WalletOutput,
             },
         },
-        layouts::admin::{admin_base, AdminPageConfig},
+        layouts::admin::{admin_base, AdminNav, AdminPageConfig},
     },
 };
 
@@ -39,6 +39,7 @@ pub(super) fn render_admin_fragment(
     state: &AppState,
     csrf: &AdminCsrf,
     title: &str,
+    active: AdminNav,
     content: Markup,
 ) -> Html<String> {
     let is_htmx = headers.get("HX-Request").is_some();
@@ -48,6 +49,7 @@ pub(super) fn render_admin_fragment(
     } else {
         let config = AdminPageConfig {
             title,
+            active: Some(active),
             api_base: &state.private_url,
             oracle_base: &state.oracle_url,
             explorer_url: &state.explorer_url,
@@ -99,7 +101,14 @@ async fn admin_discovery(
             maud::html! { main.admin-workspace { h1 { "Check the discovery filters" } p { (error) } a href="/admin/competition" { "Start again" } } }
         }
     };
-    render_admin_fragment(headers, state, csrf, "Weather discovery", content)
+    render_admin_fragment(
+        headers,
+        state,
+        csrf,
+        "Weather discovery",
+        AdminNav::Discover,
+        content,
+    )
 }
 
 /// The discovery map, loaded after the discovery page. It reads the same cached
@@ -115,15 +124,29 @@ pub async fn admin_competition_map(
         Ok(window) => window,
         Err(error) => {
             let content = maud::html! { p.notice { (error) } };
-            return render_admin_fragment(&headers, &state, &csrf, "Station map", content)
-                .into_response();
+            return render_admin_fragment(
+                &headers,
+                &state,
+                &csrf,
+                "Station map",
+                AdminNav::Discover,
+                content,
+            )
+            .into_response();
         }
     };
     let data = state.admin_weather.read(window.clone()).await;
     let Some(latest) = data.latest else {
         let content = maud::html! { p.notice role="status" { "The map appears when the discovery results are ready." } };
-        return render_admin_fragment(&headers, &state, &csrf, "Station map", content)
-            .into_response();
+        return render_admin_fragment(
+            &headers,
+            &state,
+            &csrf,
+            "Station map",
+            AdminNav::Discover,
+            content,
+        )
+        .into_response();
     };
     let usable = latest.age().as_secs() <= 900;
     let standalone = headers.get("HX-Request").is_none();
@@ -157,7 +180,14 @@ pub async fn admin_competition_map(
     };
     (
         revalidate,
-        render_admin_fragment(&headers, &state, &csrf, "Station map", content),
+        render_admin_fragment(
+            &headers,
+            &state,
+            &csrf,
+            "Station map",
+            AdminNav::Discover,
+            content,
+        ),
     )
         .into_response()
 }
@@ -187,7 +217,14 @@ pub async fn admin_wallet_fragment(
 ) -> Html<String> {
     let overview = state.coordinator.admin_wallet_overview().await;
     let content = wallet_page(&state.network, &overview);
-    render_admin_fragment(&headers, &state, &csrf, "Node & wallets", content)
+    render_admin_fragment(
+        &headers,
+        &state,
+        &csrf,
+        "Node & wallets",
+        AdminNav::Wallet,
+        content,
+    )
 }
 
 /// Wallet balance fragment (for HTMX refresh)

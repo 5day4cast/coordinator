@@ -73,7 +73,7 @@ pub fn feedback_list(
 pub fn unread_badge(count: Option<i64>) -> Markup {
     html! {
         @if let Some(count) = count.filter(|count| *count > 0) {
-            " " span.tag.is-warning aria-label=(format!("{count} unread")) { (count) }
+            " " span.tag.is-warning { (count) span.is-sr-only { " unread" } }
         }
     }
 }
@@ -196,6 +196,8 @@ mod tests {
         assert!(html.contains(r#"<option value="new" selected>"#));
         assert_eq!(unread_badge(Some(0)).into_string(), "");
         assert_eq!(unread_badge(None).into_string(), "");
-        assert!(unread_badge(Some(3)).into_string().contains(">3</span>"));
+        assert!(unread_badge(Some(3))
+            .into_string()
+            .contains(r#">3<span class="is-sr-only"> unread</span></span>"#));
     }
 }

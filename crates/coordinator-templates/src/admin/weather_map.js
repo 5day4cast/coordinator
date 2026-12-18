@@ -10,7 +10,7 @@ function initWeatherMaps() {
     // Outside the game form (the map's own page) station links keep their nearby search.
     const inputs = new Map(form ? [...form.querySelectorAll('input[name="locations"]')].map(el => [el.value, el]) : []);
     const records = new Map(markers.map(el => [el, JSON.parse(el.dataset.forecasts).map(f => ({...f, start: Date.parse(f.start_time), end: Date.parse(f.end_time)}))]));
-    const palette = ['#6865c7','#408cca','#39a99b','#dfbb4d','#ed853c','#d34857'];
+    const palette = ['#6865c7','#408cca','#39a99b','#c48f00','#ed853c','#d34857'];
     const scales = {high:[32,50,65,80,95], low:[32,50,65,80,95], wind:[5,10,20,30,40], rain:[10,25,50,75,90]};
     const units = {high:'°F',low:'°F',wind:'mph',rain:'%'};
     map.querySelectorAll('.map-controls [disabled]').forEach(el => el.disabled = false);
@@ -53,29 +53,55 @@ function initWeatherMaps() {
     markers.forEach(el => {
       el.addEventListener('pointerenter',() => inspector.textContent = description(el));
       el.addEventListener('focus',() => inspector.textContent = description(el));
-      if (form) el.addEventListener('click',event => {
-        if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
-        event.preventDefault();
-        if (map.dataset.usable !== 'true') { inspector.textContent = 'Refresh stale forecasts before selecting stations.'; return; }
-        let input = inputs.get(el.dataset.station);
-        if (!input) {
-          const label = document.createElement('label'); input = document.createElement('input');
-          input.type='checkbox';input.name='locations';input.value=el.dataset.station;
-          label.append(input,` ${el.dataset.station} · ${el.dataset.name}`);form.querySelector('#map-selections').append(label);inputs.set(input.value,input);
-        }
-        if (!input.checked && [...inputs.values()].filter(el => el.checked).length >= 50) { inspector.textContent='Select at most 50 stations.'; return; }
-        input.checked=!input.checked;input.dispatchEvent(new Event('change',{bubbles:true}));inspector.textContent=description(el)+(input.checked ? ' · added to game' : ' · removed');
-      });
+      if (form) {
+        const toggleStation = () => {
+          if (map.dataset.usable !== 'true') { inspector.textContent = 'Refresh stale forecasts before selecting stations.'; return; }
+          let input = inputs.get(el.dataset.station);
+          if (!input) {
+            const label = document.createElement('label'); input = document.createElement('input');
+            input.type='checkbox';input.name='locations';input.value=el.dataset.station;
+            label.append(input,` ${el.dataset.station} · ${el.dataset.name}`);form.querySelector('#map-selections').append(label);inputs.set(input.value,input);
+          }
+          if (!input.checked && [...inputs.values()].filter(el => el.checked).length >= 50) { inspector.textContent='Select at most 50 stations.'; return; }
+          input.checked=!input.checked;input.dispatchEvent(new Event('change',{bubbles:true}));inspector.textContent=description(el)+(input.checked ? ' · added to game' : ' · removed');
+        };
+        el.addEventListener('click',event => {
+          if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+          event.preventDefault();
+          toggleStation();
+        });
+        el.addEventListener('keydown',event => {
+          if (event.key === ' ') {
+            event.preventDefault();
+            toggleStation();
+          }
+        });
+      }
     });
     [layer,time,wind].forEach(el => el.addEventListener('change',render));
     form?.addEventListener('change',selected);
     const setView = view => svg.setAttribute('viewBox',view.join(' '));
-    map.querySelectorAll('[data-map-zoom]').forEach(button => button.addEventListener('click',() => {
-      const [x,y,w,h]=svg.getAttribute('viewBox').split(' ').map(Number), scale=Number(button.dataset.mapZoom);
+    const zoomBy = scale => {
+      const [x,y,w,h]=svg.getAttribute('viewBox').split(' ').map(Number);
       if(w*scale<1 || w*scale>360) return;
       setView([x+w*(1-scale)/2,y+h*(1-scale)/2,w*scale,h*scale]);
+    };
+    map.querySelectorAll('[data-map-zoom]').forEach(button => button.addEventListener('click',() => {
+      zoomBy(Number(button.dataset.mapZoom));
     }));
     map.querySelector('[data-map-reset]').addEventListener('click',() => setView(initial));
+    svg.addEventListener('keydown', event => {
+      if (event.target !== svg) return;
+      const [x,y,w,h] = svg.getAttribute('viewBox').split(' ').map(Number);
+      const step = 0.12;
+      if (event.key === 'ArrowLeft') { event.preventDefault(); setView([x - w * step, y, w, h]); }
+      else if (event.key === 'ArrowRight') { event.preventDefault(); setView([x + w * step, y, w, h]); }
+      else if (event.key === 'ArrowUp') { event.preventDefault(); setView([x, y - h * step, w, h]); }
+      else if (event.key === 'ArrowDown') { event.preventDefault(); setView([x, y + h * step, w, h]); }
+      else if (event.key === '+' || event.key === '=') { event.preventDefault(); zoomBy(0.6); }
+      else if (event.key === '-' || event.key === '_') { event.preventDefault(); zoomBy(1.6); }
+      else if (event.key === '0') { event.preventDefault(); setView(initial); }
+    });
     let drag;
     svg.addEventListener('pointerdown',event => {
       if(event.target.closest('[data-station]')) return;

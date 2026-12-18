@@ -93,7 +93,14 @@ pub async fn funds_page(
             }
         }
     };
-    render_admin_fragment(&headers, &state, &csrf, "Funds support", content)
+    render_admin_fragment(
+        &headers,
+        &state,
+        &csrf,
+        "Funds support",
+        crate::templates::layouts::admin::AdminNav::Funds,
+        content,
+    )
 }
 pub async fn funds_ticket(
     State(state): State<Arc<AppState>>,
@@ -104,14 +111,21 @@ pub async fn funds_ticket(
     let content = match state.coordinator.competition_store.funds_ticket(id).await {
         Ok(Some(flow)) => {
             let facts = state.coordinator.inspect_funds(&flow).await;
-            html! { section.live-facts { h3 { "Current service evidence" } p.note { "Checked " (time::OffsetDateTime::now_utc().format(&time::format_description::well_known::Rfc3339).unwrap_or_default()) }
+            html! { section.live-facts { h4 { "Current service evidence" } p.note { "Checked " (time::OffsetDateTime::now_utc().format(&time::format_description::well_known::Rfc3339).unwrap_or_default()) }
                 a href=(format!("/admin/funds?competition={}&ticket={id}",flow.ticket.competition_id)) { "Full ticket trace" }
                 @for fact in facts { p { strong { (fact.source) ": " } (fact.text) } }
             } }
         }
         _ => html! { p.notice { "Ticket evidence unavailable." } },
     };
-    render_admin_fragment(&headers, &state, &csrf, "Funds support", content)
+    render_admin_fragment(
+        &headers,
+        &state,
+        &csrf,
+        "Funds support",
+        crate::templates::layouts::admin::AdminNav::Funds,
+        content,
+    )
 }
 pub async fn funds_chain(
     State(state): State<Arc<AppState>>,
@@ -180,5 +194,12 @@ pub async fn funds_chain(
         }
         _ => html! { p.notice { "Competition evidence unavailable." } },
     };
-    render_admin_fragment(&headers, &state, &csrf, "Funds support", content)
+    render_admin_fragment(
+        &headers,
+        &state,
+        &csrf,
+        "Funds support",
+        crate::templates::layouts::admin::AdminNav::Funds,
+        content,
+    )
 }

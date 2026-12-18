@@ -365,29 +365,30 @@ fn login_page(error: Option<&str>) -> Html<String> {
     Html(
         html! {
             (DOCTYPE)
-            html lang="en" {
+            html lang="en" data-theme="dark" {
                 head {
                     meta charset="UTF-8";
                     meta name="viewport" content="width=device-width, initial-scale=1.0";
                     title { "5day4cast Admin - Sign in" }
+                    script src=(crate::templates::assets::ADMIN_THEME_JS.url) {}
                     link rel="stylesheet" href=(crate::templates::assets::BULMA_CSS.url);
+                    link rel="stylesheet" href=(crate::templates::assets::STYLES_CSS.url);
                 }
-                body {
-                    section class="section" {
-                        div class="container" style="max-width: 420px" {
-                            h1 class="title" { "Operator sign in" }
+                body.admin-shell {
+                    main.admin-workspace.admin-login {
+                        div.admin-login-card {
+                            p.eyebrow { "5day4cast / Admin" }
+                            h1 { "Operator sign in" }
                             @if let Some(error) = error {
-                                div class="notification is-danger" { (error) }
+                                div class="notification is-danger" role="alert" { (error) }
                             }
                             form method="post" action="/admin/login" {
-                                div class="field" {
-                                    label class="label" for="token" { "Admin token" }
-                                    div class="control" {
-                                        input class="input" id="token" name="token" type="password"
-                                              autocomplete="off" required;
-                                    }
+                                label for="token" {
+                                    "Admin token"
+                                    input id="token" name="token" type="password"
+                                          autocomplete="current-password" required;
                                 }
-                                button class="button is-primary" type="submit" { "Sign in" }
+                                button.admin-login-submit type="submit" { "Sign in" }
                             }
                         }
                     }

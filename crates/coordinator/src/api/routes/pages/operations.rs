@@ -670,7 +670,14 @@ pub async fn operations_page(
             html! { main.admin-workspace { h1 { "Competition operations" } p.notice { "Competition or refund records could not be loaded. Retry shortly." } } }
         }
     };
-    render_admin_fragment(&headers, &state, &csrf, "Competition operations", content)
+    render_admin_fragment(
+        &headers,
+        &state,
+        &csrf,
+        "Competition operations",
+        crate::templates::layouts::admin::AdminNav::Operations,
+        content,
+    )
 }
 
 pub async fn operation_detail(
@@ -757,7 +764,7 @@ pub async fn operation_detail(
                             p.note { "The coordinator rechecks that nobody has paid before deleting." }
                             form hx-post="/admin/api/competitions/delete" hx-target="#delete-result" hx-swap="innerHTML" hx-confirm="Delete this unpaid competition? This cannot be undone." {
                                 input type="hidden" name="competition_id" value=(id);
-                                button type="submit" { "Delete competition" }
+                                button type="submit" class="button-danger" { "Delete competition" }
                             }
                             div id="delete-result" role="status" {}
                         }
@@ -770,7 +777,14 @@ pub async fn operation_detail(
             html! { main.admin-workspace { h1 { "Competition unavailable" } p { "The competition or its refund evidence could not be loaded." } a href="/admin/operations" { "Return to operations" } } }
         }
     };
-    render_admin_fragment(&headers, &state, &csrf, "Competition funds", content)
+    render_admin_fragment(
+        &headers,
+        &state,
+        &csrf,
+        "Competition detail",
+        crate::templates::layouts::admin::AdminNav::Operations,
+        content,
+    )
 }
 
 async fn transaction(

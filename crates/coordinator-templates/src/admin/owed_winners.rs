@@ -73,14 +73,14 @@ fn owed_winner_row(winner: &OwedWinner) -> Markup {
                 @if winner.claimed_on_chain_at.is_none() && winner.sweep_approved_at.is_none() && winner.swept_at.is_none() {
                     form hx-post="/admin/api/owed-winners/approve-sweep" hx-target=(format!("#{result}")) hx-swap="innerHTML" hx-confirm="Sweep this winner's output to the coordinator's key once its delay has passed? The winner stays owed until you record paying them." {
                         input type="hidden" name="entry_id" value=(entry);
-                        button type="submit" { "Approve sweep" }
+                        button type="submit" class="button-danger" { "Approve sweep" }
                     }
                 }
                 @if winner.is_owed() {
                     form hx-post="/admin/api/owed-winners/settle" hx-target=(format!("#{result}")) hx-swap="innerHTML" hx-confirm="Record that this winner was paid? This also approves sweeping their output." {
                         input type="hidden" name="entry_id" value=(entry);
                         label { "How they were paid" input name="note" required maxlength="500" placeholder="Payment hash or note"; }
-                        button type="submit" { "Record paid" }
+                        button type="submit" class="button-danger" { "Record paid" }
                     }
                 }
                 div id=(result) role="status" {}

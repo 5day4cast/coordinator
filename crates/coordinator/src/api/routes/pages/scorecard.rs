@@ -49,5 +49,12 @@ pub async fn scorecard_page_handler(
             }
         }
     };
-    render_admin_fragment(&headers, &state, &csrf, "Scorecard", content)
+    render_admin_fragment(
+        &headers,
+        &state,
+        &csrf,
+        "Scorecard",
+        crate::templates::layouts::admin::AdminNav::Scorecard,
+        content,
+    )
 }

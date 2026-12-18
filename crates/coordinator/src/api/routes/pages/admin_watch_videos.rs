@@ -139,6 +139,7 @@ pub async fn admin_watch_videos_page(
         &state,
         &csrf,
         "Watch videos",
+        crate::templates::layouts::admin::AdminNav::WatchVideos,
         watch_videos_page(&highlights, &live),
     )
 }

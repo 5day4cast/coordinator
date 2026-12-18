@@ -244,7 +244,7 @@ pub fn services_card(late: &[(&Competition, LateResult)]) -> Markup {
     html! {
         article.service-signal id="late-results" {
             div.signal-heading {
-                h3 { "Results past signing" }
+                h2 { "Results past signing" }
                 span class=(if late.is_empty() { "signal-status signal-ok" } else { "signal-status signal-review" }) {
                     @if late.is_empty() { "OK" } @else { "Review" }
                 }

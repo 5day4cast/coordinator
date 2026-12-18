@@ -106,7 +106,9 @@ pub fn weather_map(
                 }
             }
             div.map-legend data-map-legend { "Temperature °F: <32 · 32–49 · 50–64 · 65–79 · 80–94 · ≥95" }
-            svg.weather-canvas xmlns="http://www.w3.org/2000/svg" viewBox=(view) aria-label="Eligible weather stations on a geographic map" {
+            svg.weather-canvas xmlns="http://www.w3.org/2000/svg" viewBox=(view)
+                role="region" tabindex="0"
+                aria-label="Eligible weather stations on a geographic map; use arrow keys to pan and plus or minus to zoom" {
                 path.map-land d=(include_str!("map-land.path")) {}
                 @for lon in (-180..180).step_by(10) { path.map-grid d=(format!("M{lon},-180V180")) {} }
                 @for lat in (-80..81).step_by(10) { @let y = project(0.0,f64::from(lat)).1; path.map-grid d=(format!("M-180,{y}H180")) {} }
@@ -114,6 +116,7 @@ pub fn weather_map(
                     @let s = &c.eligible.station;
                     @let (x,y) = project(s.longitude,s.latitude);
                     a.map-station href=(super::discovery::nearby_link(filters,window,&s.station_id,&filters.weather))
+                        aria-label=(format!("{} {}, {} to {} degrees Fahrenheit", s.station_id, s.station_name, c.low, c.high))
                         data-station=(s.station_id) data-name=(s.station_name) data-high=(c.high) data-low=(c.low)
                         data-wind=[c.wind_knots] data-rain=[c.rain_chance]
                         data-forecasts=(serde_json::to_string(&c.forecasts).unwrap_or_default()) transform=(format!("translate({x},{y})")) {
@@ -135,7 +138,7 @@ fn temperature_color(value: i64) -> &'static str {
         ..=31 => "#6865c7",
         32..=49 => "#408cca",
         50..=64 => "#39a99b",
-        65..=79 => "#dfbb4d",
+        65..=79 => "#c48f00",
         80..=94 => "#ed853c",
         _ => "#d34857",
     }
