@@ -363,11 +363,21 @@ impl DlcWalletCore {
         )
         .map_err(|e| reject(e.to_string()))?;
         let now = ::nostr::Timestamp::now().as_secs();
+        let funded_digest =
+            payout::contract_digest(&consent.contract).map_err(|e| reject(e.to_string()))?;
+        // Arkade-funded pools bind their contract with `OutPoint::null()` before the batch
+        // commitment transaction exists, while `consent.contract` carries the real funding
+        // outpoint verified above against `consent.signatures`.
+        let ark_bound_digest = payout::contract_digest(&payout::ContractCommitment {
+            contract_parameters: consent.contract.contract_parameters.clone(),
+            funding_outpoint: OutPoint::null(),
+        })
+        .map_err(|e| reject(e.to_string()))?;
         if consent.context.entry_id != consent.entry_id
             || consent.context.competition_id != consent.competition_id
             || consent.context.invoice_digest != payout::invoice_digest(&consent.invoice)
-            || consent.context.contract_digest
-                != payout::contract_digest(&consent.contract).map_err(|e| reject(e.to_string()))?
+            || (consent.context.contract_digest != funded_digest
+                && consent.context.contract_digest != ark_bound_digest)
             || Some(consent.context.amount_msat) != owed.checked_mul(1000)
             || consent.context.expires_at <= now
             || consent.context.expires_at > now.saturating_add(600)
@@ -1443,6 +1453,13 @@ mod tests {
     }
 
     fn invoice_consent(f: &mut Fixture) -> PayoutInvoiceConsent {
+        invoice_consent_with_outpoint(f, OutPoint::null())
+    }
+
+    fn invoice_consent_with_outpoint(
+        f: &mut Fixture,
+        funding_outpoint: OutPoint,
+    ) -> PayoutInvoiceConsent {
         let attestation = Scalar::from_slice(&[8; 32]).unwrap();
         f.params.event.locking_points[0] = MaybePoint::Valid(attestation.base_point_mul());
         for weights in f.params.outcome_payouts.values_mut() {
@@ -1452,9 +1469,9 @@ mod tests {
         }
         let contract = payout::ContractCommitment {
             contract_parameters: f.params.clone(),
-            funding_outpoint: OutPoint::null(),
+            funding_outpoint,
         };
-        let dlc = TicketedDLC::new(f.params.clone(), OutPoint::null()).unwrap();
+        let dlc = TicketedDLC::new(f.params.clone(), funding_outpoint).unwrap();
         let key = f.wallet.entry_key(f.entry_id).unwrap();
         let ours =
             SigningSession::<NonceSharingRound>::new(dlc.clone(), &mut rand::rng(), key.scalar())
@@ -1548,5 +1565,37 @@ mod tests {
             mutate(&mut bad);
             assert!(f.wallet.authorize_payout_invoice(bad).is_err());
         }
+    }
+
+    #[test]
+    fn invoice_authorization_accepts_arkade_null_bound_digest_for_funded_contract() {
+        let mut f = fixture();
+        let funded_outpoint = OutPoint::new(dlctix::bitcoin::Txid::from_byte_array([7; 32]), 2);
+        let mut consent = invoice_consent_with_outpoint(&mut f, funded_outpoint);
+        let funded_digest = consent.context.contract_digest.clone();
+        let ark_bound_digest = payout::contract_digest(&payout::ContractCommitment {
+            contract_parameters: consent.contract.contract_parameters.clone(),
+            funding_outpoint: OutPoint::null(),
+        })
+        .unwrap();
+        assert_ne!(funded_digest, ark_bound_digest);
+
+        consent.context.contract_digest = ark_bound_digest;
+        let signed = f.wallet.authorize_payout_invoice(consent.clone()).unwrap();
+        signed
+            .verify(
+                &f.wallet.entry_key(f.entry_id).unwrap().point().serialize(),
+                &consent.context,
+                ::nostr::Timestamp::now().as_secs(),
+            )
+            .unwrap();
+
+        let mut bad_digest = consent.clone();
+        bad_digest.context.contract_digest = "00".repeat(32);
+        assert!(f.wallet.authorize_payout_invoice(bad_digest).is_err());
+
+        let mut bad_sigs = consent;
+        bad_sigs.signatures.outcome_tx_signatures.clear();
+        assert!(f.wallet.authorize_payout_invoice(bad_sigs).is_err());
     }
 }
