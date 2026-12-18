@@ -102,6 +102,7 @@ impl WindowShape {
     }
 
     /// Whether `start` and `end` align on 6-hour UTC synoptic boundaries (`00/06/12/18 UTC`).
+    #[cfg(feature = "server")]
     fn is_six_hour_aligned(start: OffsetDateTime, end: OffsetDateTime) -> bool {
         let s = start.to_offset(time::UtcOffset::UTC);
         let e = end.to_offset(time::UtcOffset::UTC);
@@ -120,6 +121,7 @@ impl WindowShape {
 
     /// Whether `[start, end)` is a `ClimateDay` window (exact 24-hour multiples starting at
     /// `06:00:00 UTC`), required for RCC-ACIS / NWS CLI measured snowfall (`snow_amt`).
+    #[cfg(feature = "server")]
     fn is_climate_day(start: OffsetDateTime, end: OffsetDateTime) -> bool {
         let s = start.to_offset(time::UtcOffset::UTC);
         let e = end.to_offset(time::UtcOffset::UTC);

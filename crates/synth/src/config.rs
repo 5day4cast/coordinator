@@ -171,7 +171,7 @@ impl KeepOpenConfig {
             name
         );
         anyhow::ensure!(
-            lane.align == crate::runner::lanes::Align::Interval,
+            lane.align != crate::runner::lanes::Align::UtcHalf,
             "scheduler.keep_open.lane {} must not be aligned to the UTC halves, whose runs \
              cannot start whenever one is needed",
             name
@@ -722,6 +722,13 @@ deadline_margin_secs = 60
         lanes[1].scenarios = vec!["queued_streak".into()];
         lanes[1].streak = Some(Default::default());
         dual.validate(&lanes).unwrap();
+
+        // ClimateDay (06:00 UTC) and UtcSixHour lanes can be kept open; UtcHalf stays rejected.
+        lanes[0].align = crate::runner::lanes::Align::ClimateDay;
+        lanes[1].align = crate::runner::lanes::Align::ClimateDay;
+        dual.validate(&lanes).unwrap();
+        lanes[0].align = crate::runner::lanes::Align::UtcHalf;
+        assert!(dual.validate(&lanes).is_err());
 
         // Not backfilled: refused with the reason.
         std::fs::write(&path, config("", "\"queued_one_pool\"")).unwrap();
