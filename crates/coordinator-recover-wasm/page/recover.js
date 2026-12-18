@@ -31,6 +31,30 @@ const GOOGLE_OAUTH_DEFAULT_URL = "https://accounts.google.com/o/oauth2/v2/auth";
 const GOOGLE_DRIVE_API_DEFAULT_URL = "https://www.googleapis.com";
 const GOOGLE_DRIVE_SCOPE = "https://www.googleapis.com/auth/drive.file";
 
+let dynamicControlSeq = 0;
+
+function bindLabelControl(lbl, control, prefix) {
+  dynamicControlSeq += 1;
+  const id = `recover-dyn-${prefix}-${dynamicControlSeq}`;
+  control.id = id;
+  lbl.htmlFor = id;
+}
+
+async function withBusyButton(button, busyText, work) {
+  if (!button) return work();
+  const prevText = button.textContent;
+  button.disabled = true;
+  button.setAttribute("aria-busy", "true");
+  if (busyText) button.textContent = busyText;
+  try {
+    return await work();
+  } finally {
+    button.disabled = false;
+    button.removeAttribute("aria-busy");
+    if (busyText) button.textContent = prevText;
+  }
+}
+
 // If this window was opened as the OAuth 2.0 redirect popup for Google Drive recovery,
 // hand the access token back to the opener on the same origin, clear the URL fragment, and close.
 if (window.opener && window.location.protocol !== "file:" && window.location.hash) {
@@ -770,6 +794,7 @@ function renderCpfpBumpSection(container, wasm, esplora, step, defaultFeeRate = 
     inp.placeholder = placeholder || "";
     inp.autocomplete = "off";
     inp.spellcheck = false;
+    bindLabelControl(lbl, inp, name);
     wrap.append(lbl, inp);
     form.append(wrap);
     return inp;
@@ -849,6 +874,7 @@ function renderCpfpBumpSection(container, wasm, esplora, step, defaultFeeRate = 
       hexArea.className = "tx-hex";
       hexArea.readOnly = true;
       hexArea.value = child.hex;
+      bindLabelControl(hexLabel, hexArea, "cpfp-hex");
       box.append(hexLabel, hexArea);
 
       const actions = document.createElement("div");
@@ -981,6 +1007,7 @@ function renderPreview(container, wasm, esplora, plan, defaultFeeRate = 2) {
     hexArea.className = "tx-hex";
     hexArea.readOnly = true;
     hexArea.value = step.hex;
+    bindLabelControl(hexLabel, hexArea, "tx-hex");
     box.append(hexLabel, hexArea);
 
     if (step.bump_status && step.bump_status.kind === "anchor") {
@@ -1309,6 +1336,7 @@ function renderArkRefundCardSection(card, wasm, report, escrowTarget, defaultArk
     inp.placeholder = placeholder || "";
     inp.autocomplete = "off";
     inp.spellcheck = false;
+    bindLabelControl(lbl, inp, name);
     wrap.append(lbl, inp);
     form.append(wrap);
     return inp;
@@ -1519,6 +1547,7 @@ function renderArkUnrollCardSection(card, wasm, esplora, report, escrowTarget, d
     inp.placeholder = placeholder || "";
     inp.autocomplete = "off";
     inp.spellcheck = false;
+    bindLabelControl(lbl, inp, name);
     wrap.append(lbl, inp);
     form.append(wrap);
     return inp;
@@ -1667,6 +1696,7 @@ function renderArkUnrollCardSection(card, wasm, esplora, report, escrowTarget, d
         hexArea.className = "tx-hex";
         hexArea.readOnly = true;
         hexArea.value = sweep.hex;
+        bindLabelControl(hexLabel, hexArea, "sweep-hex");
         box.append(hexLabel, hexArea);
 
         const actions = document.createElement("div");
@@ -1799,6 +1829,7 @@ function renderArkUnrollCardSection(card, wasm, esplora, report, escrowTarget, d
       hexArea.className = "tx-hex";
       hexArea.readOnly = true;
       hexArea.value = stepObj.hex;
+      bindLabelControl(hexLabel, hexArea, "virtual-hex");
       box.append(hexLabel, hexArea);
 
       if (stepObj.bump_status && stepObj.bump_status.kind === "anchor") {
@@ -1915,6 +1946,7 @@ function renderEntryCard(wasm, esplora, text, report, escrowTarget, defaultArkdU
     inp.placeholder = placeholder || "";
     inp.autocomplete = "off";
     inp.spellcheck = false;
+    bindLabelControl(lbl, inp, name);
     wrap.append(lbl, inp);
     form.append(wrap);
     return inp;
@@ -1943,23 +1975,26 @@ function renderEntryCard(wasm, esplora, text, report, escrowTarget, defaultArkdU
   form.addEventListener("submit", async (ev) => {
     ev.preventDefault();
     previewHost.replaceChildren();
-    try {
-      const claimed = await settleChainQueries(wasm, esplora, () =>
-        wasm.call({
-          op: "claim",
-          entry_id: report.entry_id,
-          address: addrInput.value.trim(),
-          fee_rate_sat_vb: Number(feeInput.value || "2"),
-          ticket_preimage: preimageInput.value.trim(),
-        }),
-      );
-      renderPreview(previewHost, wasm, esplora, claimed.plan, Number(feeInput.value || "2"));
-    } catch (err) {
-      const errEl = document.createElement("p");
-      errEl.className = "warning-banner";
-      errEl.textContent = `Cannot build transaction: ${err && err.message ? err.message : String(err)}`;
-      previewHost.append(errEl);
-    }
+    await withBusyButton(previewBtn, "Building preview…", async () => {
+      try {
+        const claimed = await settleChainQueries(wasm, esplora, () =>
+          wasm.call({
+            op: "claim",
+            entry_id: report.entry_id,
+            address: addrInput.value.trim(),
+            fee_rate_sat_vb: Number(feeInput.value || "2"),
+            ticket_preimage: preimageInput.value.trim(),
+          }),
+        );
+        renderPreview(previewHost, wasm, esplora, claimed.plan, Number(feeInput.value || "2"));
+      } catch (err) {
+        const errEl = document.createElement("p");
+        errEl.className = "warning-banner";
+        errEl.setAttribute("role", "alert");
+        errEl.textContent = `Cannot build transaction: ${err && err.message ? err.message : String(err)}`;
+        previewHost.append(errEl);
+      }
+    });
   });
 
   return card;
@@ -2289,6 +2324,14 @@ async function runRecovery(auth) {
   const entriesSection = byId("recover-entries-section");
   const entriesEl = byId("recover-entries");
   const warningsEl = byId("recover-warnings");
+  const startBtn = byId("recover-start");
+  const busyButtons = [startBtn, byId("recover-passkey-btn"), byId("recover-extension-btn")].filter(Boolean);
+  const prevStartText = startBtn ? startBtn.textContent : "";
+  busyButtons.forEach((btn) => {
+    btn.disabled = true;
+    btn.setAttribute("aria-busy", "true");
+  });
+  if (startBtn) startBtn.textContent = "Searching…";
   entriesEl.replaceChildren();
   warningsEl.replaceChildren();
   entriesSection.hidden = true;
@@ -2653,6 +2696,12 @@ async function runRecovery(auth) {
     }
   } catch (err) {
     setStatus(`Stopped: ${err && err.message ? err.message : String(err)}`);
+  } finally {
+    busyButtons.forEach((btn) => {
+      btn.disabled = false;
+      btn.removeAttribute("aria-busy");
+    });
+    if (startBtn) startBtn.textContent = prevStartText;
   }
 }
 
@@ -2764,10 +2813,16 @@ document.addEventListener("DOMContentLoaded", () => {
     keyFileInput.addEventListener("change", async () => {
       const file = keyFileInput.files && keyFileInput.files[0];
       if (!file) return;
-      const key = parseRecoveryKeyText(await file.text());
-      nsecInput.value = key;
-      if (keyFileStatus) {
-        keyFileStatus.textContent = `Loaded recovery key from ${file.name} locally (never uploaded).`;
+      try {
+        const key = parseRecoveryKeyText(await file.text());
+        nsecInput.value = key;
+        if (keyFileStatus) {
+          keyFileStatus.textContent = `Loaded recovery key from ${file.name} locally (never uploaded).`;
+        }
+      } catch (err) {
+        if (keyFileStatus) {
+          keyFileStatus.textContent = `Could not read recovery key file: ${err && err.message ? err.message : String(err)}`;
+        }
       }
     });
   }

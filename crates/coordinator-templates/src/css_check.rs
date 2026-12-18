@@ -88,3 +88,64 @@ fn contrast_matches_known_pairs() {
     let red = rgba("hsl(0, 100%, 50%)").0;
     assert!((red[0] - 1.0).abs() < 1e-9 && red[1].abs() < 1e-9 && red[2].abs() < 1e-9);
 }
+
+#[test]
+fn public_badges_map_key_and_recover_theme_meet_wcag_aa() {
+    let competitions_css = include_str!("pages/competitions/competitions.css");
+    let badge_live = rule(competitions_css, ".badge-live");
+    let badge_bg = rgba(value(badge_live, "background")).0;
+    assert!(
+        contrast(rgba("#ffffff").0, badge_bg) >= 4.5,
+        "badge-live white on {} must meet WCAG AA",
+        value(badge_live, "background")
+    );
+
+    let entry_css = include_str!("fragments/entry_form/entry_form.css");
+    let key_rule = rule(entry_css, ".station-map-key");
+    assert_eq!(value(key_rule, "color"), "var(--gold-ink)");
+    let amber_dark = rgba("#e06a00").0;
+    for selector in [
+        ".station-map-key .metric-low",
+        ".station-map-key .metric-high",
+        ".station-map-key .metric-wind",
+    ] {
+        let hex = value(rule(entry_css, selector), "color");
+        assert!(
+            contrast(rgba(hex).0, amber_dark) >= 4.5,
+            "{selector} ({hex}) on #e06a00 must meet WCAG AA"
+        );
+    }
+
+    let recover_css = include_str!("../../coordinator-recover-wasm/page/recover.css");
+    let root = rule(recover_css, ":root");
+    let bg = rgba(value(root, "--bg")).0;
+    let slab = rgba(value(root, "--slab")).0;
+    let gold = rgba(value(root, "--gold")).0;
+    let gold_ink = rgba(value(root, "--gold-ink")).0;
+    let input_bg = rgba(value(root, "--input-bg")).0;
+    let input_ink = rgba(value(root, "--input-ink")).0;
+    for token in ["--text", "--muted", "--gold", "--ok", "--err"] {
+        let fg = rgba(value(root, token)).0;
+        assert!(
+            contrast(fg, bg) >= 4.5,
+            "recover.css {token} on --bg must meet WCAG AA"
+        );
+        assert!(
+            contrast(fg, slab) >= 4.5,
+            "recover.css {token} on --slab must meet WCAG AA"
+        );
+    }
+    assert!(
+        contrast(gold_ink, gold) >= 4.5,
+        "recover.css gold button ink"
+    );
+    assert!(
+        contrast(input_ink, input_bg) >= 4.5,
+        "recover.css paper input ink"
+    );
+    assert_eq!(
+        value(rule(recover_css, "[hidden]"), "display"),
+        "none !important",
+        "recover.css must keep [hidden] elements hidden even when styled with display: flex/inline-flex"
+    );
+}

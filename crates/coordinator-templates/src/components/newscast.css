@@ -5,6 +5,8 @@
 .help-page,
 #feedbackModal,
 #ticketPaymentModal,
+#payoutModal,
+#entryScore,
 .auth-modal,
 .featured-card,
 .contest-card,
@@ -154,7 +156,7 @@ html.site :is(#feedbackModal, .auth-modal) .modal-card-title {
 }
 
 /* Cream on a dark page: the browser's own marks need their light look. */
-html.site :is(.feedback-form, .auth-modal) :is(.input, .textarea, .select select) {
+html.site :is(.feedback-form, .auth-modal, #payoutModal) :is(.input, .textarea, .select select) {
   color-scheme: light;
   border: 0;
   border-radius: 0;
@@ -163,22 +165,61 @@ html.site :is(.feedback-form, .auth-modal) :is(.input, .textarea, .select select
   color: var(--night);
 }
 
-html.site :is(.feedback-form, .auth-modal) :is(.input, .textarea)::placeholder {
+html.site :is(.feedback-form, .auth-modal, #payoutModal) :is(.input, .textarea)::placeholder {
   color: rgb(8 18 48 / 0.5);
 }
 
-html.site :is(.feedback-form, .auth-modal) :is(.input, .textarea, .select select):focus-visible {
+html.site :is(.feedback-form, .auth-modal, #payoutModal) :is(.input, .textarea, .select select):focus-visible {
   outline: 2px solid var(--gold);
   outline-offset: 2px;
 }
 
-html.site :is(.feedback-form, .auth-modal) .button {
+html.site :is(.feedback-form, .auth-modal, #payoutModal) .button {
   height: 2.75rem;
   border: 0;
   border-radius: 0;
   font-size: 1.2rem;
   font-style: italic;
   transform: skewX(-10deg);
+}
+
+html.site :is(#payoutModal, #entryScore) .box {
+  --app-modal-text: var(--card-ink);
+  --app-modal-muted: #c9d5f5;
+  --app-modal-link: var(--stripe-a);
+  padding: 1.5rem;
+  border: 0;
+  border-radius: 0;
+  box-shadow: none;
+  background: var(--slab);
+  color: var(--card-ink);
+}
+
+html.site #payoutModal .title {
+  width: fit-content;
+  margin-bottom: 1.1rem;
+  padding-bottom: 17px;
+  background: linear-gradient(
+      var(--stripe-a) 33.4%,
+      var(--stripe-b) 33.4% 66.7%,
+      var(--stripe-c) 66.7%
+    )
+    left bottom / 100% 12px no-repeat;
+  font-family: var(--font-display);
+  font-size: 1.7rem;
+  font-style: italic;
+  font-weight: 700;
+  line-height: 1.1;
+  color: var(--card-ink);
+}
+
+html.site #payoutModal .label {
+  color: var(--card-ink);
+}
+
+html.site #payoutModal .button.is-light {
+  background: var(--card-ink);
+  color: var(--night);
 }
 
 /* Titles with the stripes under them. */
@@ -331,6 +372,12 @@ html.site .board :is(.copy-button, .tip, summary) {
 
 @media (pointer: coarse) {
   html.site .account-page .button {
+    min-height: 44px;
+  }
+
+  html.site .modal-card-head .delete,
+  html.site .modal-close {
+    min-width: 44px;
     min-height: 44px;
   }
 }

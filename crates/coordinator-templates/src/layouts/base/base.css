@@ -431,10 +431,36 @@ html.site .site-account .button.is-ghost-line:hover {
     padding: 1.25rem 1rem 2rem;
   }
 
-  /* Room for the tab bar. */
+  /* Room for the tab bar so sticky bottom nav never obscures keyboard focus. */
+  html.site {
+    scroll-padding-bottom: calc(5.5rem + env(safe-area-inset-bottom, 0px));
+  }
+
   .site-footer {
     padding-bottom: calc(5.5rem + env(safe-area-inset-bottom, 0px));
   }
+}
+
+.skip-link {
+  position: fixed;
+  left: 0.75rem;
+  top: -3.5rem;
+  z-index: 100;
+  padding: 0.55rem 0.95rem;
+  background: var(--gold);
+  color: var(--gold-ink);
+  font-weight: 700;
+  text-decoration: none;
+}
+
+.skip-link:focus {
+  top: 0.5rem;
+  outline: 3px solid #fff4dc;
+  outline-offset: 2px;
+}
+
+#main-content:focus {
+  outline: none;
 }
 
 /* A logged-in player's two buttons fit beside the name. */

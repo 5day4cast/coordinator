@@ -179,7 +179,7 @@ pub fn payouts_page(
                     }
                 }
 
-                div id="payoutsError" class="notification is-danger hidden" {}
+                div id="payoutsError" class="notification is-danger is-hidden" role="alert" {}
             }
         }
     }

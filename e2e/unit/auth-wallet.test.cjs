@@ -263,3 +263,42 @@ test("cancelling forgot password or failing login frees and replaces session.nos
   assert.equal(manager.authorizedClient, null);
   assert.equal(constructed, 3);
 });
+
+test("resetLoginModal and handleUsernameLogin restore is-danger after a password reset success notice", async () => {
+  const classes = new Set(["help", "is-success"]);
+  const usernameError = {
+    textContent: "Password reset successful. Please log in.",
+    classList: {
+      add: (c) => classes.add(c),
+      remove: (c) => classes.delete(c),
+      contains: (c) => classes.has(c),
+    },
+  };
+  const { AuthManager, resetLoginModal } = loadBundle(
+    ["components/modals/modals.js"],
+    {
+      window: {},
+      session: { dlcWallet: null, nostrClient: null, wasm: null },
+      console,
+      document: {
+        querySelector: (sel) => (sel === "#usernameLoginError" ? usernameError : null),
+        getElementById: () => null,
+      },
+    },
+    ["AuthManager", "resetLoginModal"],
+  );
+
+  resetLoginModal();
+  assert.equal(usernameError.textContent, "");
+  assert.equal(classes.has("is-success"), false);
+  assert.equal(classes.has("is-danger"), true);
+
+  classes.delete("is-danger");
+  classes.add("is-success");
+  const manager = new AuthManager("https://coordinator.example", "signet");
+  manager.walletReady = async () => true;
+  await manager.handleUsernameLogin();
+  assert.equal(usernameError.textContent, "Please enter username and password");
+  assert.equal(classes.has("is-success"), false);
+  assert.equal(classes.has("is-danger"), true);
+});

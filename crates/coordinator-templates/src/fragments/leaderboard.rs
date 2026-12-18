@@ -968,7 +968,8 @@ fn leaderboard_row(
             }
             td data-label="Player" {
                 span class="player" {
-                    span class="player-name" title=(row.player) { (row.player) }
+                    button type="button" class="player-name player-picks-trigger" title=(row.player)
+                           aria-label=(format!("View picks for {}", row.player)) { (row.player) }
                     @if avatars {
                         span class="player-avatar" {
                             @if let Some(avatar) = row.avatar.as_deref().and_then(assets::avatar) {

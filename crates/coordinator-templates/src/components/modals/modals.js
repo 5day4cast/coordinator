@@ -1,6 +1,16 @@
+function setButtonBusy(button, busy) {
+  if (!button) return;
+  button.disabled = Boolean(busy);
+  button.classList?.toggle?.("is-loading", Boolean(busy));
+}
+
 function resetLoginModal() {
   const usernameError = document.querySelector("#usernameLoginError");
-  if (usernameError) usernameError.textContent = "";
+  if (usernameError) {
+    usernameError.textContent = "";
+    usernameError.classList?.remove?.("is-success");
+    usernameError.classList?.add?.("is-danger");
+  }
 
   const extensionError = document.querySelector("#extensionLoginError");
   if (extensionError) extensionError.textContent = "";
@@ -678,6 +688,15 @@ class AuthManager {
     document
       .getElementById("usernameRegisterStep2Button")
       ?.addEventListener("click", () => this.handleUsernameRegisterStep2());
+    document
+      .getElementById("usernameRegisterStep2BackButton")
+      ?.addEventListener("click", () => {
+        document.getElementById("usernameRegisterStep2")?.classList.add("is-hidden");
+        document.getElementById("usernameRegisterStep1")?.classList.remove("is-hidden");
+        const step2Error = document.querySelector("#usernameRegisterStep2Error");
+        if (step2Error) step2Error.textContent = "";
+        document.getElementById("registerUsernameInput")?.focus?.();
+      });
 
     document
       .getElementById("passkeyRegisterButton")
@@ -836,7 +855,12 @@ class AuthManager {
 
   async handleUsernameLogin() {
     const errorElement = document.querySelector("#usernameLoginError");
-    if (errorElement) errorElement.textContent = "";
+    const button = document.getElementById("usernameLoginButton");
+    if (errorElement) {
+      errorElement.textContent = "";
+      errorElement.classList?.remove?.("is-success");
+      errorElement.classList?.add?.("is-danger");
+    }
     if (!(await this.walletReady(errorElement))) return;
 
     const username = document.getElementById("loginUsername")?.value?.trim();
@@ -849,10 +873,12 @@ class AuthManager {
     }
 
     window.fdcMark?.("login_start");
+    setButtonBusy(button, true);
     // The password stays in the browser: the server only sees the derived
     // auth key, and the nsec is unsealed inside WASM.
-    const credentials = await deriveLoginCredentials(username, password);
+    let credentials = null;
     try {
+      credentials = await deriveLoginCredentials(username, password);
       const response = await fetch(
         `${this.apiBase}/api/v1/users/username/login`,
         {
@@ -906,16 +932,19 @@ class AuthManager {
           : "Log-in failed. Please try again.";
       }
     } finally {
-      credentials.free();
+      credentials?.free();
+      setButtonBusy(button, false);
     }
   }
 
   async handleExtensionLogin() {
     const errorElement = document.querySelector("#extensionLoginError");
+    const button = document.getElementById("extensionLoginButton");
     if (errorElement) errorElement.textContent = "";
     if (!(await this.walletReady(errorElement))) return;
 
     window.fdcMark?.("login_start");
+    setButtonBusy(button, true);
     try {
       await session.nostrClient.initialize(session.wasm.SignerType.NIP07, null);
       this.authorizedClient = new AuthorizedClient(
@@ -938,12 +967,15 @@ class AuthManager {
           errorElement.textContent = "Log-in failed. Please try again.";
         }
       }
+    } finally {
+      setButtonBusy(button, false);
     }
   }
 
   async handleUsernameRegisterStep1() {
     window.fdcMark?.("signup_start");
     const errorElement = document.querySelector("#usernameRegisterError");
+    const button = document.getElementById("usernameRegisterStep1Button");
     if (errorElement) errorElement.textContent = "";
 
     const username = document
@@ -992,9 +1024,10 @@ class AuthManager {
       return;
     }
 
-    if (!(await this.walletReady(errorElement))) return;
+    setButtonBusy(button, true);
     let credentials = null;
     try {
+      if (!(await this.walletReady(errorElement))) return;
       session.nostrClient.initialize(session.wasm.SignerType.PrivateKey, null);
       credentials = await deriveLoginCredentials(username, password);
 
@@ -1037,6 +1070,7 @@ class AuthManager {
         errorElement.textContent = "Failed to generate keys. Please try again.";
     } finally {
       credentials?.free();
+      setButtonBusy(button, false);
     }
   }
 
@@ -1129,6 +1163,7 @@ class AuthManager {
   async handleExtensionRegistration() {
     window.fdcMark?.("signup_start");
     const errorElement = document.querySelector("#extensionRegisterError");
+    const button = document.getElementById("extensionRegisterButton");
     if (errorElement) errorElement.textContent = "";
 
     let lightningAddress = normalizeLightningAddress(
@@ -1141,9 +1176,10 @@ class AuthManager {
       if (errorElement) errorElement.textContent = addressError;
       return;
     }
-    if (!(await this.walletReady(errorElement))) return;
 
+    setButtonBusy(button, true);
     try {
+      if (!(await this.walletReady(errorElement))) return;
       await session.nostrClient.initialize(session.wasm.SignerType.NIP07, null);
       if (useSatchel) {
         const setup = document.getElementById("extensionSatchelSetup");
@@ -1151,7 +1187,7 @@ class AuthManager {
         // synchronous click to open Satchel without a popup blocker.
         if (setup?.classList.contains("is-hidden")) {
           setup.classList.remove("is-hidden");
-          document.getElementById("extensionRegisterButton").textContent = "Finish signup";
+          if (button) button.textContent = "Finish signup";
           return;
         }
         lightningAddress = await signupSatchelAddress();
@@ -1174,6 +1210,8 @@ class AuthManager {
             ? data?.error || error.message
             : "Registration failed. If you have already registered, please log in.";
       }
+    } finally {
+      setButtonBusy(button, false);
     }
   }
 
@@ -1464,6 +1502,7 @@ class AuthManager {
 
   async handleForgotStep1() {
     const errorElement = document.querySelector("#forgotStep1Error");
+    const button = document.getElementById("forgotStep1Button");
     if (errorElement) errorElement.textContent = "";
 
     const username = document.getElementById("forgotUsername")?.value?.trim();
@@ -1472,6 +1511,7 @@ class AuthManager {
       return;
     }
 
+    setButtonBusy(button, true);
     try {
       const response = await fetch(
         `${this.apiBase}/api/v1/users/username/forgot-password`,
@@ -1496,11 +1536,14 @@ class AuthManager {
       console.error("Forgot password step 1 failed:", error);
       if (errorElement)
         errorElement.textContent = "Request failed. Please try again.";
+    } finally {
+      setButtonBusy(button, false);
     }
   }
 
   async handleForgotStep2() {
     const errorElement = document.querySelector("#forgotStep2Error");
+    const button = document.getElementById("forgotStep2Button");
     if (errorElement) errorElement.textContent = "";
 
     const nsecInput = document.getElementById("forgotNsec");
@@ -1517,9 +1560,10 @@ class AuthManager {
       resetForgotPasswordModal();
       return;
     }
-    if (!(await this.walletReady(errorElement))) return;
 
+    setButtonBusy(button, true);
     try {
+      if (!(await this.walletReady(errorElement))) return;
       session.nostrClient.initialize(session.wasm.SignerType.PrivateKey, nsec);
       if (nsecInput) nsecInput.value = "";
       // The anonymous challenge response reveals no account identity. The
@@ -1535,11 +1579,14 @@ class AuthManager {
       console.error("Forgot password step 2 failed:", error);
       if (errorElement)
         errorElement.textContent = "Invalid recovery key. Please try again.";
+    } finally {
+      setButtonBusy(button, false);
     }
   }
 
   async handleForgotStep3() {
     const errorElement = document.querySelector("#forgotStep3Error");
+    const button = document.getElementById("forgotStep3Button");
     if (errorElement) errorElement.textContent = "";
 
     const newPassword = document.getElementById("forgotNewPassword")?.value;
@@ -1570,11 +1617,13 @@ class AuthManager {
       return;
     }
 
-    const credentials = await deriveLoginCredentials(
-      this.forgotUsername,
-      newPassword,
-    );
+    setButtonBusy(button, true);
+    let credentials = null;
     try {
+      credentials = await deriveLoginCredentials(
+        this.forgotUsername,
+        newPassword,
+      );
       // Bind the replacement credentials to the recovered account key. The
       // challenge signature alone does not authenticate the replacement body.
       const resetClient = new AuthorizedClient(session.nostrClient, this.apiBase);
@@ -1608,8 +1657,8 @@ class AuthManager {
       const loginError = document.querySelector("#usernameLoginError");
       if (loginError) {
         loginError.textContent = "Password reset successful. Please log in.";
-        loginError.classList.remove("is-danger");
-        loginError.classList.add("is-success");
+        loginError.classList?.remove?.("is-danger");
+        loginError.classList?.add?.("is-success");
       }
     } catch (error) {
       console.error("Forgot password step 3 failed:", error);
@@ -1617,7 +1666,8 @@ class AuthManager {
         errorElement.textContent =
           error.message || "Password reset failed. Please try again.";
     } finally {
-      credentials.free();
+      credentials?.free();
+      setButtonBusy(button, false);
     }
   }
 

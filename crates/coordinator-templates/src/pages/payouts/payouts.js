@@ -278,7 +278,7 @@ function openPayoutModal(button) {
   if (summary) summary.textContent = `Create an invoice for exactly ${payoutAmount.toLocaleString("en-US")} sats.`;
   if (errorDiv) {
     errorDiv.textContent = "";
-    errorDiv.classList.add("hidden");
+    errorDiv.classList.add("is-hidden");
   }
 
   let warning = document.getElementById("legacyPayoutWarning");
@@ -314,13 +314,13 @@ async function submitPayoutInvoice() {
 
   if (!invoice) {
     errorDiv.textContent = "Please enter a Lightning invoice";
-    errorDiv.classList.remove("hidden");
+    errorDiv.classList.remove("is-hidden");
     return;
   }
 
   if (!currentPayoutData || !payoutsInstance) {
     errorDiv.textContent = "Payout data not available. Please try again.";
-    errorDiv.classList.remove("hidden");
+    errorDiv.classList.remove("is-hidden");
     return;
   }
 
@@ -330,7 +330,7 @@ async function submitPayoutInvoice() {
   const legacyConsent = document.getElementById("legacyPayoutApproved")?.checked === true;
   if (payout.legacy && !legacyConsent) {
     errorDiv.textContent = "Confirm the legacy recovery warning before continuing.";
-    errorDiv.classList.remove("hidden");
+    errorDiv.classList.remove("is-hidden");
     return;
   }
 
@@ -338,7 +338,7 @@ async function submitPayoutInvoice() {
   window.fdcMark?.("payout_submit");
   submitBtn.disabled = true;
   submitBtn.classList.add("is-loading");
-  errorDiv.classList.add("hidden");
+  errorDiv.classList.add("is-hidden");
 
   try {
     // Get payable entries to find the entry details
@@ -373,7 +373,7 @@ async function submitPayoutInvoice() {
     window.fdcMark?.("payout_fail");
     if (isActive()) {
       errorDiv.textContent = error.message || "Failed to submit payout";
-      errorDiv.classList.remove("hidden");
+      errorDiv.classList.remove("is-hidden");
     }
   } finally {
     payoutSubmissionPending = false;
@@ -403,7 +403,7 @@ function showPayoutsError(message) {
   const errorDiv = document.getElementById("payoutsError");
   if (!errorDiv) return;
   errorDiv.textContent = message;
-  errorDiv.classList.toggle("hidden", !message);
+  errorDiv.classList.toggle("is-hidden", !message);
 }
 
 function toggleLightningAddressForm() {

@@ -1139,6 +1139,10 @@ function roomNoteAt(note, at) {
   note.style.top = `${above < ROOM_EDGE_GAP ? at.bottom + ROOM_EDGE_GAP : above}px`;
 }
 
+function prefersReducedMotion() {
+  return typeof window !== "undefined" && Boolean(window.matchMedia?.("(prefers-reduced-motion: reduce)")?.matches);
+}
+
 // Plays the `kind` loops on `monitor`, each for ROOM_LOOP_MS, or stops them when `kind` is null.
 // "live" and "highlights" play in a random order, and a region's in their own.
 function roomPlayLoops(monitor, kind) {
@@ -1161,9 +1165,10 @@ function roomPlayLoops(monitor, kind) {
   if (roomLoopPlayers.get(monitor)?.kind === kind) return;
 
   const started = { kind, order: [], timer: 0, skipTimer: 0, errors: 0, onError: null, onPlaying: null };
-  const play = () => {
+  const play = (auto = false) => {
     // The page was left: htmx swapped the room out.
     if (!monitor.isConnected) return roomPlayLoops(monitor, null);
+    if (auto && prefersReducedMotion() && video.paused) return;
     const list = roomLoopList(kind);
     if (list.length === 0) return roomPlayLoops(monitor, null);
     if (started.order.length === 0) {
@@ -1175,7 +1180,11 @@ function roomPlayLoops(monitor, kind) {
     box.querySelector(".loop-about").textContent = about;
     roomLoading(box, "Loading the satellite…");
     video.src = url;
-    video.play().catch(() => {});
+    if (prefersReducedMotion()) {
+      video.pause();
+    } else {
+      video.play().catch(() => {});
+    }
   };
   started.onPlaying = () => {
     started.errors = 0;
@@ -1187,14 +1196,14 @@ function roomPlayLoops(monitor, kind) {
     const limit = Math.max(roomLoopList(kind).length, 1);
     if (started.errors <= limit) {
       clearTimeout(started.skipTimer);
-      started.skipTimer = setTimeout(play, 500);
+      started.skipTimer = setTimeout(() => play(false), 500);
     }
   };
   video.addEventListener("playing", started.onPlaying);
   video.addEventListener("error", started.onError);
-  started.timer = setInterval(play, ROOM_LOOP_MS);
+  started.timer = setInterval(() => play(true), ROOM_LOOP_MS);
   roomLoopPlayers.set(monitor, started);
-  play();
+  play(false);
 }
 
 function roomHls(url) {
@@ -1270,7 +1279,11 @@ async function roomPlayCam(monitor, cam) {
     player.hls.loadSource(cam.url);
     player.hls.attachMedia(video);
   }
-  video.play().catch(() => {});
+  if (prefersReducedMotion()) {
+    video.pause();
+  } else {
+    video.play().catch(() => {});
+  }
 }
 
 function roomRender(room, state) {
@@ -1569,6 +1582,22 @@ function roomWireTuner(room, state, update) {
     event.preventDefault();
     part("tunerFound").querySelector("button")?.click();
   });
+  tuner.addEventListener("keydown", (event) => {
+    if (event.key !== "Tab" || tuner.hidden) return;
+    const focusables = [
+      ...tuner.querySelectorAll("button:not([disabled]), input:not([disabled]), select:not([disabled]), [tabindex]:not([tabindex='-1'])"),
+    ].filter((el) => !el.hidden && !el.closest("[hidden]") && el.offsetParent !== null);
+    if (focusables.length === 0) return;
+    const first = focusables[0];
+    const last = focusables[focusables.length - 1];
+    if (event.shiftKey && (document.activeElement === first || document.activeElement === tuner)) {
+      event.preventDefault();
+      last.focus();
+    } else if (!event.shiftKey && document.activeElement === last) {
+      event.preventDefault();
+      first.focus();
+    }
+  });
 
   const showNow = () => {
     part("tunerNow").textContent = citiesNow(open.place.city) ?? "";
@@ -1728,6 +1757,8 @@ function roomWireMonitor(room, monitor, index, state, update) {
       return;
     }
     lastTap = event.timeStamp;
+    const pausedVideo = monitor.querySelector(".loop:not([hidden]) video, .cam:not([hidden]) video");
+    if (pausedVideo?.paused) pausedVideo.play().catch(() => {});
     monitor.classList.add("show-controls");
     clearTimeout(hideControls);
     hideControls = setTimeout(() => monitor.classList.remove("show-controls"), ROOM_CONTROLS_MS);

@@ -32,6 +32,11 @@
 .leaderboard-clock {
   color: var(--gold);
   font-size: 1.35rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.leaderboard-scores {
+  min-height: 10rem;
 }
 
 .leaderboard-facts {
@@ -444,6 +449,7 @@ html.site .leaderboard-table td {
   font-family: var(--font-display);
   font-size: 1.25rem;
   font-weight: 700;
+  font-variant-numeric: tabular-nums;
 }
 
 .max-column {
@@ -561,6 +567,21 @@ html.site .leaderboard-table tr.is-own td {
   vertical-align: middle;
 }
 
+.player-picks-trigger {
+  border: 0;
+  padding: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.player-picks-trigger:focus-visible {
+  outline: 2px solid var(--gold);
+  outline-offset: 2px;
+}
+
 /* The name, then the player's avatar. */
 .player {
   display: inline-flex;
@@ -635,6 +656,7 @@ html.site .leaderboard-table tr.is-own td {
   font-size: 1.9rem;
   font-weight: 700;
   line-height: 1.05;
+  font-variant-numeric: tabular-nums;
 }
 
 .podium-player {
@@ -667,7 +689,7 @@ html.site .leaderboard-table tr.is-own td {
 
 @media (prefers-reduced-motion: reduce) {
   .spinner {
-    animation-duration: 2s;
+    animation: none;
   }
 }
 

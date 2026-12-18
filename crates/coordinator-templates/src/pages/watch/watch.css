@@ -646,7 +646,7 @@ html.site .watch-ask button:hover {
   padding: 4cqi 3cqi 2.2cqi;
   background: linear-gradient(transparent, rgb(0 0 0 / 0.8) 45%);
   color: #fff;
-  font-size: clamp(11px, 3cqi, 22px);
+  font-size: clamp(12px, 3cqi, 22px);
   line-height: 1.25;
 }
 
@@ -814,9 +814,17 @@ html.site .watch-ask button:hover {
 }
 
 .monitor.show-controls .screen-theater,
-.monitor.show-controls .screen-fullscreen {
+.monitor.show-controls .screen-fullscreen,
+.screen:focus-within .screen-theater,
+.screen:focus-within .screen-fullscreen {
   opacity: 1;
   visibility: visible;
+}
+
+#watchRoom :is(.screen-theater, .screen-fullscreen, .plate button):focus-visible,
+#tuner :is(button, input, select):focus-visible {
+  outline: 2px solid var(--gold);
+  outline-offset: 2px;
 }
 
 @media (hover: hover) {
@@ -1099,7 +1107,7 @@ html.site #tunerChange {
   #tunerScreens button,
   html.site .watch-ask button,
   html.site #tunerChange {
-    min-height: 2.5rem;
+    min-height: 2.75rem;
   }
 
   #tunerClose,
@@ -1748,7 +1756,7 @@ html.site #tunerChange {
 .city-picks thead th {
   padding-bottom: 0;
   color: var(--stripe-a);
-  font-size: 0.65rem;
+  font-size: 0.75rem;
   font-weight: 600;
   letter-spacing: 0.04em;
   text-transform: uppercase;
