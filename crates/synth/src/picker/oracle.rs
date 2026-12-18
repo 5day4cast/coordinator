@@ -159,17 +159,7 @@ pub struct Forecast {
     pub ice_amt: Option<f64>,
 }
 
-/// Station capability report from `GET /stations/window-compatibility`.
-#[derive(Debug, Clone, Deserialize)]
-struct WindowCompatibilityReport {
-    stations: Vec<WindowCompatibilityStation>,
-}
-
-#[derive(Debug, Clone, Deserialize)]
-struct WindowCompatibilityStation {
-    station_id: String,
-    compatible: bool,
-}
+use coordinator_core::oracle::WindowCompatibilityReport;
 
 /// The oracle's eligible stations and their forecasts, from one request.
 #[derive(Debug, Deserialize)]
@@ -365,21 +355,28 @@ impl OracleClient {
         let metrics_param = metrics.join(",");
         let requests: Vec<_> = station_ids
             .chunks(COMPATIBILITY_BATCH)
-            .map(|batch| self.compatibility_batch(batch.join(","), &start, &end, &metrics_param))
+            .map(|batch| {
+                let ids = batch.join(",");
+                let start = start.as_str();
+                let end = end.as_str();
+                let metrics_param = metrics_param.as_str();
+                async move {
+                    let result = self
+                        .compatibility_batch(ids, start, end, metrics_param)
+                        .await;
+                    (batch, result)
+                }
+            })
             .collect();
         let batches = futures::stream::iter(requests)
             .buffer_unordered(REQUESTS_AT_ONCE)
             .collect::<Vec<_>>()
             .await;
         let mut compatible = std::collections::HashSet::new();
-        for batch in batches {
-            match batch {
+        for (batch, result) in batches {
+            match result {
                 Ok(report) => {
-                    for station in report.stations {
-                        if station.compatible {
-                            compatible.insert(station.station_id);
-                        }
-                    }
+                    compatible.extend(report.compatible_stations(batch, metrics));
                 }
                 Err(error) => {
                     log::warn!("Leaving out stations that failed window-compatibility: {error:#}");
@@ -516,5 +513,69 @@ mod tests {
         assert!(load.most.load(Ordering::SeqCst) <= REQUESTS_AT_ONCE);
         let rows: usize = lanes.into_iter().map(|rows| rows.unwrap().len()).sum();
         assert_eq!(rows, 9, "every batch answered, the shed one on its retry");
+    }
+
+    #[tokio::test]
+    async fn window_compatibility_decodes_oracle_payload_and_filters_by_capabilities() {
+        use axum::{routing::get, Json, Router};
+
+        let app = Router::new().route(
+            "/stations/window-compatibility",
+            get(|| async {
+                Json(serde_json::json!({
+                    "source": "noaa_weather",
+                    "requested_window": {
+                        "start": "2026-12-18T06:00:00Z",
+                        "end": "2026-12-19T06:00:00Z",
+                        "station_ids": ["KORD", "KDEN", "KBML"],
+                        "metrics": ["temp_high", "precip_amt", "snow_amt"]
+                    },
+                    "evaluated_at": "2026-12-18T04:00:00Z",
+                    "forecasts": [
+                        {"station_id": "KORD", "metric": "temp_high", "unit": "fahrenheit", "baseline_available": true, "baseline": 32.0, "reason": null, "native_intervals": []},
+                        {"station_id": "KORD", "metric": "precip_amt", "unit": "inches", "baseline_available": true, "baseline": 0.1, "reason": null, "native_intervals": []},
+                        {"station_id": "KORD", "metric": "snow_amt", "unit": "inches", "baseline_available": true, "baseline": 0.5, "reason": null, "native_intervals": []},
+                        {"station_id": "KDEN", "metric": "temp_high", "unit": "fahrenheit", "baseline_available": true, "baseline": 40.0, "reason": null, "native_intervals": []},
+                        {"station_id": "KDEN", "metric": "precip_amt", "unit": "inches", "baseline_available": true, "baseline": 0.0, "reason": null, "native_intervals": []},
+                        {"station_id": "KDEN", "metric": "snow_amt", "unit": "inches", "baseline_available": true, "baseline": 0.0, "reason": null, "native_intervals": []},
+                        {"station_id": "KBML", "metric": "temp_high", "unit": "fahrenheit", "baseline_available": true, "baseline": 28.0, "reason": null, "native_intervals": []},
+                        {"station_id": "KBML", "metric": "precip_amt", "unit": "inches", "baseline_available": false, "baseline": null, "reason": "native forecast value is missing", "native_intervals": []},
+                        {"station_id": "KBML", "metric": "snow_amt", "unit": "inches", "baseline_available": true, "baseline": 1.0, "reason": null, "native_intervals": []}
+                    ],
+                    "observations": "pending",
+                    "stations": [
+                        {"station_id": "KORD", "fixed_hour_precipitation_source": "recently_observed", "mrms_precipitation_source": "recently_observed", "climate_snow_source": "recently_observed"},
+                        {"station_id": "KDEN", "fixed_hour_precipitation_source": "unknown", "mrms_precipitation_source": "recently_observed", "climate_snow_source": "unknown"},
+                        {"station_id": "KBML", "fixed_hour_precipitation_source": "recently_observed", "mrms_precipitation_source": "recently_observed", "climate_snow_source": "recently_observed"}
+                    ],
+                    "settlement_ready": false,
+                    "precipitation_capability_warning": null,
+                    "notice": "Forecast compatibility is provisional."
+                }))
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+
+        let oracle = OracleClient::new(&url);
+        let stations: Vec<String> = ["KORD", "KDEN", "KBML"]
+            .into_iter()
+            .map(String::from)
+            .collect();
+        let metrics: Vec<String> = ["temp_high", "precip_amt", "snow_amt"]
+            .into_iter()
+            .map(String::from)
+            .collect();
+        let ok = oracle
+            .window_compatibility(
+                &stations,
+                datetime!(2026-12-18 06:00 UTC),
+                datetime!(2026-12-19 06:00 UTC),
+                &metrics,
+            )
+            .await
+            .unwrap();
+        assert_eq!(ok, std::collections::HashSet::from(["KORD".to_string()]));
     }
 }
