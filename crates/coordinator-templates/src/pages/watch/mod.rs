@@ -184,28 +184,31 @@ pub fn watch_page(
                 data-contests=(json(contests)) data-country=(json(&country))
                 data-cams=(json(&cams)) {
                 div class="room-bar" {
-                    span {
-                        span class="bar-label" { "Screens" }
-                        span class="segmented" {
-                            @for screens in [1, 2, 4] {
-                                button type="button" data-set-screens=(screens)
-                                       aria-pressed=(screens == 1) { (screens) }
+                    // Full screen centers the music between these and the buttons after it.
+                    span class="bar-settings" {
+                        span {
+                            span class="bar-label" { "Screens" }
+                            span class="segmented" {
+                                @for screens in [1, 2, 4] {
+                                    button type="button" data-set-screens=(screens)
+                                           aria-pressed=(screens == 1) { (screens) }
+                                }
                             }
                         }
-                    }
-                    // watch.js lists the player's own contests, else the ones being played, and
-                    // hides this while there are none.
-                    label class="room-contest" hidden {
-                        span class="bar-label" { "Contest" }
-                        select id="roomContest" {}
-                    }
-                    label class="switch" {
-                        input type="checkbox" id="roomScanLines";
-                        " CRT scan lines"
-                    }
-                    label class="switch" {
-                        input type="checkbox" id="roomLive" checked;
-                        " Live weather"
+                        // watch.js lists the player's own contests, else the ones being played, and
+                        // hides this while there are none.
+                        label class="room-contest" hidden {
+                            span class="bar-label" { "Contest" }
+                            select id="roomContest" {}
+                        }
+                        label class="switch" {
+                            input type="checkbox" id="roomScanLines";
+                            " CRT scan lines"
+                        }
+                        label class="switch" {
+                            input type="checkbox" id="roomLive" checked;
+                            " Live weather"
+                        }
                     }
                     span class="bar-actions" {
                         // The site's music, which the header's player plays (components/music).
@@ -233,18 +236,20 @@ pub fn watch_page(
                                 }
                             }
                         }
-                        button type="button" class="bar-toggle" id="roomChatShow" hidden {
-                            "Show cities and chat" span class="chat-unread" hidden {}
-                        }
-                        button type="button" class="bar-button" id="roomMap" data-map hidden
-                               aria-haspopup="dialog" { "Map" }
-                        button type="button" class="bar-button" id="roomTheater"
-                               data-theater hidden {
-                            span class="theater-label" { "Theater" }
-                        }
-                        button type="button" class="bar-button" id="roomFullscreen"
-                               data-fullscreen hidden {
-                            span class="fullscreen-label" { "Fullscreen" }
+                        span class="bar-buttons" {
+                            button type="button" class="bar-toggle" id="roomChatShow" hidden {
+                                "Show cities and chat" span class="chat-unread" hidden {}
+                            }
+                            button type="button" class="bar-button" id="roomMap" data-map hidden
+                                   aria-haspopup="dialog" { "Map" }
+                            button type="button" class="bar-button" id="roomTheater"
+                                   data-theater hidden {
+                                span class="theater-label" { "Theater" }
+                            }
+                            button type="button" class="bar-button" id="roomFullscreen"
+                                   data-fullscreen hidden {
+                                span class="fullscreen-label" { "Fullscreen" }
+                            }
                         }
                     }
                 }

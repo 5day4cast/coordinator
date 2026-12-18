@@ -1465,11 +1465,17 @@ function roomWireTuner(room, state, update) {
     part("tunerCams").setAttribute("aria-pressed", String(open.view === "cams"));
     for (const button of tuner.querySelectorAll("[data-channel]")) {
       const { channel } = button.dataset;
-      // Street Level shows only for a city with its own camera. Change city lists those.
-      button.hidden =
-        !roomOffered(channel) || (channel === "cam" && !roomCamOf(open.place.city));
+      button.hidden = !roomOffered(channel);
       button.setAttribute("aria-pressed", String(showing(channel)));
       if (channel === "entry") button.disabled = !open.entry;
+      // A city without its own camera still shows Street Level, greyed out. Change city lists
+      // the cities that have one.
+      if (channel === "cam") {
+        button.disabled = !roomCamOf(open.place.city);
+        button.querySelector("small").textContent = button.disabled
+          ? "No camera here"
+          : "Live camera";
+      }
     }
     part("tunerContest").hidden = !open.contest;
     contests.replaceChildren(...roomContests.map(({ id, label }) => new Option(label, id)));
