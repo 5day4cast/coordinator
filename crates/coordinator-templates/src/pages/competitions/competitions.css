@@ -202,6 +202,12 @@
     order: -1;
   }
 
+  /* Both maps take one shape, whatever their cities and key, so the two cards line up. The map
+     shows more land to fill it. */
+  .featured-pair .featured-map .station-map {
+    aspect-ratio: 3 / 2;
+  }
+
   .featured-pair .featured-main {
     display: flex;
     flex-direction: column;
