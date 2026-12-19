@@ -390,8 +390,9 @@ async function requestErrorMessage(error, fallback) {
   return data?.error || error.message || fallback;
 }
 
-function reloadPayouts() {
-  const payoutsLink = document.querySelector('[hx-get="/payouts"]');
+// Loads the account page at `path` again: the Wallet, or the Profile after a name or avatar save.
+function reloadPayouts(path = "/wallet") {
+  const payoutsLink = document.querySelector(`[hx-get="${path}"]`);
   if (payoutsLink) {
     payoutsLink.click();
   } else {
@@ -432,7 +433,7 @@ async function saveDisplayName() {
   button.classList.add("is-loading");
   try {
     showAccount((await payoutsInstance.saveDisplayName(name || null)).account);
-    reloadPayouts();
+    reloadPayouts("/profile");
   } catch (error) {
     console.error("Saving the leaderboard name failed:", error);
     if (errorElement)
@@ -456,7 +457,7 @@ async function saveAvatar() {
   button.classList.add("is-loading");
   try {
     showAccount((await payoutsInstance.saveAvatar(pickedAvatar("walletAvatar"))).account);
-    reloadPayouts();
+    reloadPayouts("/profile");
   } catch (error) {
     console.error("Saving the avatar failed:", error);
     if (errorElement)

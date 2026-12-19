@@ -47,7 +47,7 @@ function page(main = '') {
 <button id="account" hx-get="/entries?sort=new#private" hx-include="#city" hx-vals='{"page":2}' hx-target="#content" hx-push-url="true">Account</button>
 <a id="leaderboard" href="/competitions/c1/leaderboard" hx-get="/competitions/c1/leaderboard" hx-target="#content" hx-push-url="true">Leaderboard</a>
 <button id="public" hx-get="/competitions/c1/leaderboard/rows" hx-target="#scores">Scores</button>
-<a id="payouts" href="/payouts" hx-get="/payouts" hx-target="#content" hx-push-url="true">Payouts</a>
+<a id="payouts" href="/wallet" hx-get="/wallet" hx-target="#content" hx-push-url="true">Payouts</a>
 <button id="watchTicket" hx-get="/ticket-poller" hx-target="#ticket">Watch ticket</button>
 <button id="watchBoard" hx-get="/board-poller" hx-target="#live">Watch board</button>
 <div id="ticket"></div><div id="live"></div>
@@ -96,7 +96,7 @@ test('htmx 4 signs exact account GETs, never polls, stores nothing and runs no i
       return res.end(polls < 2 ? poller(req.url, 'Scores so far') : '<div id="closed">Window closed</div>');
     }
     if (req.url.startsWith('/competitions/c1/leaderboard/rows')) return res.end('<p>Public scores</p>');
-    if (req.url.startsWith('/payouts')) {
+    if (req.url.startsWith('/wallet')) {
       res.setHeader('Cache-Control', 'private, no-store');
       const content = '<p id="payoutsPage">Private payouts</p>';
       return res.end(full ? page(content) : content);
@@ -136,7 +136,7 @@ test('htmx 4 signs exact account GETs, never polls, stores nothing and runs no i
       // The payouts page is signed too.
       await tab.click('#payouts');
       await tab.waitForSelector('#payoutsPage');
-      assert.equal(requests.filter((r) => r.url === '/payouts').at(-1).authorization, 'Nostr signed-2');
+      assert.equal(requests.filter((r) => r.url === '/wallet').at(-1).authorization, 'Nostr signed-2');
       await tab.goBack();
       await tab.waitForSelector('#private');
       assert.equal(requests.filter((r) => r.restore).at(-1).authorization, 'Nostr signed-3');

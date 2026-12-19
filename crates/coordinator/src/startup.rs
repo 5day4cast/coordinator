@@ -21,10 +21,10 @@ use crate::{
         operator_approve_owed_winner_sweep, operator_competition, operator_competitions,
         operator_delete_competition, operator_owed_winners, operator_payout_holds,
         operator_release_payout_hold, operator_settle_owed_winner, operator_write_off_refunds,
-        payouts_fragment, public_page_handler, register, register_ticket, register_username,
-        request_competition_ticket, send_to_address, set_avatar, set_display_name,
-        set_lightning_address, signup_pow_challenge, submit_final_signatures, submit_public_nonces,
-        submit_ticket_payout, ticket_status_fragment,
+        payouts_fragment, profile_fragment, public_page_handler, register, register_ticket,
+        register_username, request_competition_ticket, send_to_address, set_avatar,
+        set_display_name, set_lightning_address, signup_pow_challenge, submit_final_signatures,
+        submit_public_nonces, submit_ticket_payout, ticket_status_fragment,
     },
     config::Settings,
     domain::{
@@ -1359,7 +1359,13 @@ pub fn app(app_state: Arc<AppState>, api: &APISettings) -> Result<Router, anyhow
             "/entries/{entry_id}/detail/mine",
             get(crate::api::routes::own_entry_detail_fragment),
         )
-        .route("/payouts", get(payouts_fragment))
+        .route("/wallet", get(payouts_fragment))
+        // The Wallet page's old address, for bookmarks.
+        .route(
+            "/payouts",
+            get(|| async { axum::response::Redirect::permanent("/wallet") }),
+        )
+        .route("/profile", get(profile_fragment))
         .route("/watch", get(crate::api::routes::watch_fragment))
         .route(
             "/watch/cities",
@@ -2266,6 +2272,14 @@ mod startup_tests {
     }
 
     #[tokio::test]
+    async fn the_old_payouts_address_moves_to_the_wallet() {
+        let test = TestState::start().await;
+        let (status, headers, _) = send(&test.public(), request("GET", "/payouts", &[], "")).await;
+        assert_eq!(status, StatusCode::PERMANENT_REDIRECT);
+        assert_eq!(headers["location"], "/wallet");
+    }
+
+    #[tokio::test]
     async fn public_pages_carry_the_content_security_policy() {
         let mut test = TestState::start().await;
         Arc::get_mut(&mut test.state).unwrap().keymeld_public_url =
@@ -2275,7 +2289,8 @@ mod startup_tests {
             "/",
             "/competitions",
             "/entries",
-            "/payouts",
+            "/wallet",
+            "/profile",
             "/watch",
             "/help",
         ] {
@@ -2555,11 +2570,11 @@ mod startup_tests {
             }
         };
 
-        // 1. Before downloading, /payouts shows the never-downloaded notice + links.
-        let hdr = sign_get("/payouts").await;
+        // 1. Before downloading, /wallet shows the never-downloaded notice + links.
+        let hdr = sign_get("/wallet").await;
         let (status, _, body) = send(
             &public,
-            request("GET", "/payouts", &[("authorization", &hdr)], ""),
+            request("GET", "/wallet", &[("authorization", &hdr)], ""),
         )
         .await;
         assert_eq!(status, StatusCode::OK);
@@ -2582,10 +2597,10 @@ mod startup_tests {
         .await;
         assert_eq!(status, StatusCode::OK);
 
-        let hdr = sign_get("/payouts").await;
+        let hdr = sign_get("/wallet").await;
         let (status, _, body) = send(
             &public,
-            request("GET", "/payouts", &[("authorization", &hdr)], ""),
+            request("GET", "/wallet", &[("authorization", &hdr)], ""),
         )
         .await;
         assert_eq!(status, StatusCode::OK);
@@ -2615,10 +2630,10 @@ mod startup_tests {
             .await
             .unwrap();
 
-        let hdr = sign_get("/payouts").await;
+        let hdr = sign_get("/wallet").await;
         let (status, _, body) = send(
             &public,
-            request("GET", "/payouts", &[("authorization", &hdr)], ""),
+            request("GET", "/wallet", &[("authorization", &hdr)], ""),
         )
         .await;
         assert_eq!(status, StatusCode::OK);
@@ -2639,10 +2654,10 @@ mod startup_tests {
         .await;
         assert_eq!(status, StatusCode::OK);
 
-        let hdr = sign_get("/payouts").await;
+        let hdr = sign_get("/wallet").await;
         let (status, _, body) = send(
             &public,
-            request("GET", "/payouts", &[("authorization", &hdr)], ""),
+            request("GET", "/wallet", &[("authorization", &hdr)], ""),
         )
         .await;
         assert_eq!(status, StatusCode::OK);
@@ -2858,7 +2873,7 @@ mod startup_tests {
             Some("restricted: paid relay")
         );
 
-        // GET returns both statuses, and /payouts renders them.
+        // GET returns both statuses, and /wallet renders them.
         let hdr = sign("GET", "/api/v1/recovery/destinations", None).await;
         let (status, _, body) = send(
             &public,

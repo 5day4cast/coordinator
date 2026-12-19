@@ -169,7 +169,7 @@ pub fn watch_page(
             @if viewer == Viewer::Unnamed {
                 p class="watch-anonymous" {
                     "Everyone here sees you as your npub. "
-                    a href="/payouts" hx-get="/payouts" hx-target="#main-content"
+                    a href="/profile" hx-get="/profile" hx-target="#main-content"
                       hx-push-url="true" { "Pick a leaderboard name" }
                     " so the other players know who they are up against."
                 }
@@ -726,7 +726,7 @@ mod tests {
             watch_page("lobby", Viewer::Unnamed, &[], &WatchLoops::default()).into_string();
         assert!(anonymous.contains("Everyone here sees you as your npub."));
         // The way to fix it, loaded by htmx like every other navigation.
-        assert!(anonymous.contains(r#"href="/payouts""#));
+        assert!(anonymous.contains(r#"href="/profile""#));
         assert!(anonymous.contains("Pick a leaderboard name"));
 
         let named = watch_page("lobby", Viewer::Named, &[], &WatchLoops::default()).into_string();

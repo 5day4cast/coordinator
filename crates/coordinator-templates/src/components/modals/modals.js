@@ -899,25 +899,16 @@ class AuthManager {
         throw new Error("Log-in failed");
       }
 
-      const { encrypted_nsec, encrypted_bitcoin_private_key, network } =
-        await response.json();
-
-      if (this.network !== network) {
-        throw new Error(
-          `Network mismatch: coordinator ${this.network}, wallet ${network}`,
-        );
-      }
+      const { encrypted_nsec } = await response.json();
 
       session.nostrClient.unlockWithLogin(credentials, encrypted_nsec);
       this.authorizedClient = new AuthorizedClient(
         session.nostrClient,
         this.apiBase,
       );
-      session.dlcWallet = await session.wasm.DlcWallet.load(
-        session.nostrClient,
-        network,
-        encrypted_bitcoin_private_key,
-      );
+      // The signed log-in every other path takes: it loads the wallet and
+      // shows the player's name in the header.
+      await this.loadWallet();
 
       this.onLoginSuccess();
     } catch (error) {
@@ -1859,7 +1850,7 @@ class AuthManager {
       return;
     }
     // Navigate to the Wallet page where "Show my recovery key" lives.
-    document.querySelector('[hx-get="/payouts"]')?.click();
+    document.querySelector('[hx-get="/wallet"]')?.click();
   }
 
   // Keeps this login for reloads and other tabs, then tells those tabs.

@@ -281,7 +281,8 @@ fn canonical_rollup_path<'a>(normalized: &'a str) -> std::borrow::Cow<'a, str> {
     const ALLOWED_PREFIXES: &[&str] = &[
         "/competitions",
         "/entries",
-        "/payouts",
+        "/wallet",
+        "/profile",
         "/watch",
         "/help",
         "/recover",

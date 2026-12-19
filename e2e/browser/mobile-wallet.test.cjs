@@ -83,6 +83,11 @@ ${publicScripts()}
         return new Response(JSON.stringify({ encrypted_nsec, ...backup, network: 'signet' }),
           { status: body.auth_key === authKey ? 200 : 401, headers: { 'Content-Type': 'application/json' } });
       }
+      // The signed log-in that loads the wallet and the header's name.
+      if (String(url).endsWith('/api/v1/users/login')) {
+        return new Response(JSON.stringify({ ...backup, network: 'signet', account: null }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } });
+      }
       return realFetch(url, options);
     };
     const manager = new AuthManager(location.origin, 'signet');

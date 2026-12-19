@@ -85,7 +85,7 @@ use crate::{
                 PAGE_SIZE,
             },
             help::{help_page, help_page_with_terms},
-            payouts::{payouts_page, RecoveryBackupNotice},
+            payouts::{payouts_page, profile_page, RecoveryBackupNotice},
             watch::{watch_page, TuningCity, Viewer, WatchContest},
         },
     },
@@ -670,7 +670,7 @@ pub async fn entries_fragment(
     )
 }
 
-/// Payouts page (requires auth; signed-out visitors get the log-in prompt)
+/// Wallet page (requires auth; signed-out visitors get the log-in prompt)
 pub async fn payouts_fragment(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
@@ -678,15 +678,13 @@ pub async fn payouts_fragment(
 ) -> Response {
     let title = "Wallet · 5day4cast";
     let Some(NostrAuth { pubkey, .. }) = auth else {
-        return signed_out(&headers, &state, title, "/payouts", "your wallet");
+        return signed_out(&headers, &state, title, "/wallet", "your wallet");
     };
     let pubkey_hex = pubkey.to_hex();
     let npub = npub(&pubkey);
-    let (payouts, user, display_name, avatar, downloaded_at, record_summary, player_relays) = tokio::join!(
+    let (payouts, user, downloaded_at, record_summary, player_relays) = tokio::join!(
         state.coordinator.eligible_payouts(&pubkey_hex),
         state.users_info.login(npub.clone()),
-        state.users_info.get_display_name_by_pubkey(&npub),
-        state.users_info.get_avatar_by_pubkey(&npub),
         state.users_info.get_recovery_kit_downloaded_at(&npub),
         state
             .coordinator
@@ -703,14 +701,6 @@ pub async fn payouts_fragment(
     let user = user.ok();
     let username = user.as_ref().and_then(|user| user.username.clone());
     let lightning_address = user.and_then(|user| user.lightning_address);
-    let display_name = display_name
-        .inspect_err(|error| error!("failed to load the leaderboard name: {error}"))
-        .ok()
-        .flatten();
-    let avatar = avatar
-        .inspect_err(|error| error!("failed to load the avatar: {error}"))
-        .ok()
-        .flatten();
     let downloaded_at = downloaded_at
         .inspect_err(|error| error!("failed to load recovery download timestamp: {error}"))
         .ok()
@@ -726,12 +716,44 @@ pub async fn payouts_fragment(
     let content = payouts_page(
         &payouts,
         lightning_address.as_deref(),
-        display_name.as_deref(),
         username.as_deref(),
-        avatar.as_deref(),
         recovery_notice,
         state.satchel_url.as_deref(),
         &player_relays,
+    );
+    page(&headers, &state, title, content, Caching::Private)
+}
+
+/// Profile page: the leaderboard name and avatar (requires auth; signed-out visitors get the
+/// log-in prompt)
+pub async fn profile_fragment(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    MaybeAuth(auth): MaybeAuth,
+) -> Response {
+    let title = "Profile · 5day4cast";
+    let Some(NostrAuth { pubkey, .. }) = auth else {
+        return signed_out(&headers, &state, title, "/profile", "your profile");
+    };
+    let npub = npub(&pubkey);
+    let (user, display_name, avatar) = tokio::join!(
+        state.users_info.login(npub.clone()),
+        state.users_info.get_display_name_by_pubkey(&npub),
+        state.users_info.get_avatar_by_pubkey(&npub),
+    );
+    let username = user.ok().and_then(|user| user.username);
+    let display_name = display_name
+        .inspect_err(|error| error!("failed to load the leaderboard name: {error}"))
+        .ok()
+        .flatten();
+    let avatar = avatar
+        .inspect_err(|error| error!("failed to load the avatar: {error}"))
+        .ok()
+        .flatten();
+    let content = profile_page(
+        display_name.as_deref(),
+        username.as_deref(),
+        avatar.as_deref(),
     );
     page(&headers, &state, title, content, Caching::Private)
 }

@@ -32,8 +32,15 @@ pub fn network_banner(network: &str) -> Markup {
 /// links become the tab bar along the bottom (base.css). `satchel` is the Satchel wallet's
 /// origin, when configured: the signed-in player's menu opens it. `songs` are what the music
 /// button plays. `chat` adds the Watch tab, and is off without a chat relay, so the tab
-/// bar keeps four columns.
-pub fn navbar(network: &str, satchel: Option<&str>, songs: &[String], chat: bool) -> Markup {
+/// bar keeps four columns. `feedback` adds a Feedback button, logged in or out, when the
+/// feedback form is on.
+pub fn navbar(
+    network: &str,
+    satchel: Option<&str>,
+    songs: &[String],
+    chat: bool,
+    feedback: bool,
+) -> Markup {
     html! {
         header class="site-header" {
             (network_banner(network))
@@ -47,13 +54,14 @@ pub fn navbar(network: &str, satchel: Option<&str>, songs: &[String], chat: bool
                         (nav_link("/watch", "watchPartyNavClick", "Watch", tv_icon()))
                     }
                     (nav_link("/entries", "allEntriesNavClick", "My entries", ticket_icon()))
-                    (nav_link("/payouts", "payoutsNavClick", "Wallet", wallet_icon()))
+                    (nav_link("/wallet", "payoutsNavClick", "Wallet", wallet_icon()))
                     (nav_link("/help", "helpNavClick", "How to play", help_icon()))
                 }
 
                 div class="site-account" {
                     // Shown when logged out.
                     div class="buttons" id="authButtons" {
+                        @if feedback { (feedback_button()) }
                         button type="button" class="button is-small is-ghost-line" id="loginNavClick"
                                data-open-modal="loginModal" {
                             "Log in"
@@ -67,18 +75,19 @@ pub fn navbar(network: &str, satchel: Option<&str>, songs: &[String], chat: bool
                     // Shown when logged in.
                     div class="buttons is-hidden" id="logoutContainer" {
                         // The player as others see them, filled in by `showAccount`
-                        // (modals.js). It opens the Wallet page, where both are changed.
-                        a class="account-badge is-hidden" id="accountBadge" href="/payouts"
-                          hx-get="/payouts" hx-target="#main-content" hx-push-url="true" {
+                        // (modals.js). It opens the Profile page, where both are changed.
+                        a class="account-badge is-hidden" id="accountBadge" href="/profile"
+                          hx-get="/profile" hx-target="#main-content" hx-push-url="true" {
                             span class="account-name" id="accountName" {}
                             picture class="is-hidden" id="accountAvatar" {
                                 source media="(prefers-reduced-motion: reduce)";
                                 img alt="";
                             }
                         }
+                        @if feedback { (feedback_button()) }
                         // Signs the player in to Satchel in its own tab (shared/satchel.js).
                         @if let Some(satchel) = satchel {
-                            a class="button is-small is-ghost-line satchel-button" id="openSatchelNavClick"
+                            a class="button is-small satchel-button" id="openSatchelNavClick"
                               href=(format!("{satchel}/wallet")) target="_blank" rel="noopener"
                               data-satchel-next="/wallet" {
                                 (satchel_icon())
@@ -93,6 +102,22 @@ pub fn navbar(network: &str, satchel: Option<&str>, songs: &[String], chat: bool
                     (music(songs))
                 }
             }
+        }
+    }
+}
+
+/// Opens the feedback form, like the footer's link (feedback.js).
+fn feedback_button() -> Markup {
+    html! {
+        a class="button is-small feedback-button" href="/feedback" data-feedback-open {
+            svg class="feedback-icon" viewBox="0 0 24 24" width="18" height="18" fill="none"
+                stroke="currentColor" stroke-width="2.2" stroke-linecap="round"
+                stroke-linejoin="round" aria-hidden="true" {
+                path d="M15.5 3.5l5 5L9 20H4v-5z" {}
+                path d="M13 6l5 5" {}
+                path d="M13 21h8" {}
+            }
+            span { "Feedback" }
         }
     }
 }

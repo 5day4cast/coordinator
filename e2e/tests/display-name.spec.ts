@@ -60,7 +60,7 @@ test("a player is known by their username until they pick another name", async (
   const username = uniqueUsername();
   await registerWithUsername(page, username, "testPassword123!");
 
-  await page.locator("#payoutsNavClick").click();
+  await page.locator("#accountBadge").click();
   // The username is this site's public handle, so a new account is already named.
   await expect(page.locator("#displayName")).toContainText(
     `Your username shows as: ${username}`,
@@ -79,7 +79,7 @@ test("a player is known by their username until they pick another name", async (
   await expect(page.locator("#accountName")).toHaveText(name);
 });
 
-test("a player picks an avatar at sign-up and changes it on the Wallet page", async ({ page }) => {
+test("a player picks an avatar at sign-up and changes it on the Profile page", async ({ page }) => {
   await page.goto("/");
   const username = uniqueUsername();
   await registerWithUsername(page, username, "testPassword123!", "rcrf-windy-sunny");
@@ -91,7 +91,7 @@ test("a player picks an avatar at sign-up and changes it on the Wallet page", as
     /\/assets\/avatar-rcrf-windy-sunny\./,
   );
 
-  await page.locator("#payoutsNavClick").click();
+  await page.locator("#accountBadge").click();
   const picked = page.locator('input[name="walletAvatar"]:checked');
   await expect(picked).toHaveValue("rcrf-windy-sunny");
 
@@ -105,6 +105,6 @@ test("a player picks an avatar at sign-up and changes it on the Wallet page", as
 
   // Rendered again from the server, so the check shows what was saved.
   await page.locator("#allCompetitionsNavClick").click();
-  await page.locator("#payoutsNavClick").click();
+  await page.locator("#accountBadge").click();
   await expect(picked).toHaveValue("");
 });

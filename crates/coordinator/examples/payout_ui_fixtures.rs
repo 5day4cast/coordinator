@@ -91,9 +91,7 @@ fn main() -> Result<(), Box<dyn Error>> {
                 payouts_page(
                     rows,
                     default_address,
-                    Some("Storm Chaser"),
                     Some("stormy"),
-                    Some("rcrf-windy-sunny"),
                     coordinator::templates::pages::RecoveryBackupNotice::ContractSigned,
                     None,
                     &[],

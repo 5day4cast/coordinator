@@ -118,6 +118,7 @@ pub fn base(config: &PageConfig, content: Markup) -> Markup {
                     config.satchel_url,
                     config.songs,
                     config.chat_relay.is_some(),
+                    config.feedback,
                 ))
 
                 section class="section site-main" {
@@ -257,6 +258,12 @@ mod tests {
             .unwrap();
         assert!(link > contact && footer[..footer.find("</footer>").unwrap()].contains("Feedback"));
         assert!(html.contains(r#"id="feedbackModal""#));
+        let header = &html[..html.find("</header>").unwrap()];
+        assert_eq!(
+            header.matches("data-feedback-open").count(),
+            2,
+            "the header's Feedback, logged in and out"
+        );
         // Still no inline style.
         assert!(!html.contains(" style="));
     }

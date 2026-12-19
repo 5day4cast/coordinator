@@ -345,12 +345,40 @@ html.site .site-account .button.is-ghost-line:hover {
   background: var(--slab-hover);
 }
 
-.satchel-button {
+html.site .site-account .button.feedback-button {
+  background: var(--warm);
+  color: var(--night);
+}
+
+html.site .site-account .button.satchel-button {
+  background: #12857e;
+  color: #fff4dc;
+}
+
+html.site .site-account .button:is(.feedback-button, .satchel-button):hover {
+  filter: brightness(1.1);
+}
+
+.satchel-button,
+.feedback-button {
   gap: 0.45em;
 }
 
-.satchel-icon {
+.satchel-icon,
+.feedback-icon {
   flex-shrink: 0;
+}
+
+/* Below this the labels would push the player's name, or Log out, off the header. */
+@media (max-width: 1200px) {
+  .site-header :is(.satchel-button, .feedback-button) span {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
 }
 
 .site-main {
