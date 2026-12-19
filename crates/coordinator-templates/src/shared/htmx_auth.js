@@ -16,7 +16,8 @@
 // Pages that need an account, and pages that personalize when they have one.
 const AUTH_REQUIRED = [
   /^\/entries$/,
-  /^\/payouts$/,
+  /^\/wallet$/,
+  /^\/profile$/,
   /^\/competitions\/[^/]+\/tickets\/[^/]+\/status$/,
 ];
 const AUTH_OPTIONAL = [

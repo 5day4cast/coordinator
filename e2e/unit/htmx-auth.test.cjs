@@ -101,7 +101,7 @@ test("a queue's pools are signed when logged in, to mark the player's pool, and 
 
 test('a signature is never sent to a URL other than the one signed', async () => {
   const page = load();
-  const result = await page.request('/payouts', { sentAction: '/payouts?stolen=1' });
+  const result = await page.request('/wallet', { sentAction: '/wallet?stolen=1' });
   assert.equal(result.sent, false);
   assert.deepEqual(page.signed, []);
   assert.deepEqual(page.sent, []);
@@ -130,7 +130,7 @@ test('logging out while the wallet signs sends nothing', async () => {
 
 test('a refused signature is reported and nothing is sent', async () => {
   const page = load({ signer: async () => { throw new Error('user rejected'); } });
-  const result = await page.request('/payouts');
+  const result = await page.request('/wallet');
   assert.equal(result.sent, false);
   assert.deepEqual(page.sent, []);
 });

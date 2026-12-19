@@ -28,7 +28,7 @@ pub use system::*;
 /// a player reads it as their log-in not having taken.
 /// `every_account_page_is_signed_by_the_htmx_extension` holds the two together.
 #[cfg(test)]
-pub(crate) const ACCOUNT_PAGES: [&str; 2] = ["/entries", "/payouts"];
+pub(crate) const ACCOUNT_PAGES: [&str; 3] = ["/entries", "/wallet", "/profile"];
 
 /// Preserve typed failures until Axum builds the HTTP response.
 #[derive(Debug, thiserror::Error)]

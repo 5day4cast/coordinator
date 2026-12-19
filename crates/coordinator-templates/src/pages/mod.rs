@@ -7,6 +7,6 @@ pub mod watch;
 
 pub use entries::entries_page;
 pub use help::help_page;
-pub use payouts::{payouts_page, RecoveryBackupNotice};
+pub use payouts::{payouts_page, profile_page, RecoveryBackupNotice};
 pub use recover::{recover_page, RecoverConfig};
 pub use watch::watch_page;

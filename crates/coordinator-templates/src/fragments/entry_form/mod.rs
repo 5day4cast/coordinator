@@ -688,7 +688,7 @@ pub fn payout_line(
                 }
                 (_, PayoutDestination::NoAddress) => {
                     "No Lightning Address on your account: "
-                    a href="/payouts" hx-get="/payouts" hx-target="#main-content" hx-push-url="true" { "add one" }
+                    a href="/wallet" hx-get="/wallet" hx-target="#main-content" hx-push-url="true" { "add one" }
                     " to be paid automatically, or submit an invoice to collect winnings."
                 }
             }

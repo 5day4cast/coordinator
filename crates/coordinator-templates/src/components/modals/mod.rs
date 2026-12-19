@@ -75,7 +75,7 @@ fn auth_tabs(username_panel: &str, passkey_panel: &str, extension_panel: &str) -
                 li class="is-active" data-target=(username_panel) role="presentation" {
                     a id=(format!("{username_panel}Tab")) href=(format!("#{username_panel}"))
                         role="tab" aria-controls=(username_panel) aria-selected="true" tabindex="0" {
-                        "Username and password"
+                        "Username"
                     }
                 }
                 li data-target=(passkey_panel) role="presentation" {

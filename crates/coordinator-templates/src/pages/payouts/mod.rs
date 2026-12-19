@@ -67,18 +67,16 @@ impl RecoveryBackupNotice {
 /// One-line explanation shared between the post-entry prompt and the Wallet page.
 pub const RECOVERY_FILES_ONE_LINER: &str = "Your recovery file holds your encrypted entries and signed contracts, 5day4cast-recovery.html is the offline tool that reads them, and your recovery key (nsec) unlocks them — your password alone recovers nothing once this site is gone.";
 
-/// The Wallet page: where winnings go, the name the player shows on leaderboards and the avatar
-/// after it, their recovery file, then payout status and invoice fallback. Each entry retains
-/// its authorized address; the profile address is a default for future entries only.
+/// The Wallet page: where winnings go, their recovery file, then payout status and invoice
+/// fallback. Each entry retains its authorized address; the profile address is a default for
+/// future entries only.
 /// `recovery_notice` controls the recovery file downloads and stale-records notice; `satchel`,
 /// the Satchel wallet's origin when configured, a Lightning Address from it.
 #[allow(clippy::too_many_arguments)]
 pub fn payouts_page(
     payouts: &[EligiblePayout],
     lightning_address: Option<&str>,
-    display_name: Option<&str>,
     username: Option<&str>,
-    avatar: Option<&str>,
     recovery_notice: RecoveryBackupNotice,
     satchel: Option<&str>,
     player_relays: &[PlayerRecoveryRelay],
@@ -97,10 +95,6 @@ pub fn payouts_page(
                         h2 class="striped-title" { "Winnings go to" }
                         (lightning_address_panel(lightning_address, satchel))
                     }
-                    section class="wallet-card" {
-                        h2 class="striped-title" { "Leaderboard name" }
-                        (display_name_panel(display_name, username))
-                    }
                     @if recovery_notice.enabled() || username.is_some() {
                         section class="wallet-card" {
                             h2 class="striped-title" { "Account safety" }
@@ -112,10 +106,6 @@ pub fn payouts_page(
                                 (recovery_relays_panel(player_relays, username.is_none()))
                             }
                         }
-                    }
-                    section class="wallet-card avatar-card" {
-                        h2 class="striped-title" { "Avatar" }
-                        (avatar_panel(avatar))
                     }
                 }
 
@@ -203,7 +193,7 @@ fn lightning_address_panel(lightning_address: Option<&str>, satchel: Option<&str
             @match lightning_address {
                 Some(address) => {
                     p id="payoutAddress" {
-                        "Default address for new entries: " strong { (address) } " "
+                        "Your Lightning Address for payouts: " strong { (address) } " "
                         button type="button" class="button is-text is-small" data-payout-action="edit-address" aria-controls="lightningAddressForm" aria-expanded="false" { "Change" }
                     }
                 }
@@ -236,6 +226,30 @@ fn lightning_address_panel(lightning_address: Option<&str>, satchel: Option<&str
                 }
             }
             p class="help is-danger" id="lightningAddressError" role="alert" {}
+        }
+    }
+}
+
+/// The Profile page, opened from the player's name in the header: the name they show on
+/// leaderboards and in chat, and the avatar after it.
+pub fn profile_page(
+    display_name: Option<&str>,
+    username: Option<&str>,
+    avatar: Option<&str>,
+) -> Markup {
+    html! {
+        div id="profile" class="account-page wallet-page" {
+            h1 class="title page-title" { "Profile" }
+            div class="wallet-cards" {
+                section class="wallet-card" {
+                    h2 class="striped-title" { "Leaderboard name" }
+                    (display_name_panel(display_name, username))
+                }
+                section class="wallet-card avatar-card" {
+                    h2 class="striped-title" { "Avatar" }
+                    (avatar_panel(avatar))
+                }
+            }
         }
     }
 }
@@ -509,8 +523,6 @@ mod tests {
             &[payout],
             Some("freya@lnurl.example"),
             None,
-            None,
-            None,
             RecoveryBackupNotice::Off,
             None,
             &[],
@@ -521,8 +533,20 @@ mod tests {
         assert!(html.contains(r#"data-payout-action="invoice""#));
         assert!(html.contains(r#"data-payout-action="edit-address""#));
         assert!(html.contains(r#"data-payout-action="save-address""#));
-        assert!(html.contains(r#"data-payout-action="save-avatar""#));
         assert!(html.contains("10,500 sats"));
+        assert!(
+            !html.contains("displayNamePanel") && !html.contains("save-avatar"),
+            "the name and avatar live on the Profile page"
+        );
+    }
+
+    #[test]
+    fn the_profile_page_holds_the_leaderboard_name_and_avatar() {
+        let html = profile_page(Some("Weatherman123"), Some("alice"), None).into_string();
+        assert!(html.contains("Your username shows as: <strong>Weatherman123</strong>"));
+        assert!(html.contains(r#"data-payout-action="save-display-name""#));
+        assert!(html.contains(r#"data-payout-action="save-avatar""#));
+        assert!(!html.contains("recovery"));
     }
 
     #[test]
@@ -549,8 +573,6 @@ mod tests {
             &[payout.clone()],
             None,
             None,
-            None,
-            None,
             RecoveryBackupNotice::Off,
             None,
             &[],
@@ -559,18 +581,11 @@ mod tests {
         assert!(!closed.contains("Legacy recovery"));
         payout.status = "Awaiting invoice".into();
         payout.allow_invoice_fallback = true;
-        assert!(payouts_page(
-            &[payout],
-            None,
-            None,
-            None,
-            None,
-            RecoveryBackupNotice::Off,
-            None,
-            &[],
-        )
-        .into_string()
-        .contains("Legacy recovery"));
+        assert!(
+            payouts_page(&[payout], None, None, RecoveryBackupNotice::Off, None, &[])
+                .into_string()
+                .contains("Legacy recovery")
+        );
     }
 
     #[test]
@@ -586,24 +601,13 @@ mod tests {
     #[test]
     fn satchel_is_offered_under_the_address_field_only_when_configured() {
         for address in [None, Some("freya@lnurl.example")] {
-            let html = payouts_page(
-                &[],
-                address,
-                None,
-                None,
-                None,
-                RecoveryBackupNotice::Off,
-                None,
-                &[],
-            )
-            .into_string();
+            let html = payouts_page(&[], address, None, RecoveryBackupNotice::Off, None, &[])
+                .into_string();
             assert!(!html.contains("Satchel"), "{address:?}");
 
             let html = payouts_page(
                 &[],
                 address,
-                None,
-                None,
                 None,
                 RecoveryBackupNotice::Off,
                 Some("https://wallet.5day4cast.com"),
@@ -629,9 +633,7 @@ mod tests {
         let with_pw = payouts_page(
             &[],
             None,
-            None,
             Some("alice"),
-            None,
             RecoveryBackupNotice::Off,
             None,
             &[],
@@ -641,17 +643,8 @@ mod tests {
         assert!(with_pw.contains(r#"data-payout-action="show-recovery-key""#));
         assert!(with_pw.contains(r#"data-username="alice""#));
 
-        let extension = payouts_page(
-            &[],
-            None,
-            None,
-            None,
-            None,
-            RecoveryBackupNotice::Current,
-            None,
-            &[],
-        )
-        .into_string();
+        let extension =
+            payouts_page(&[], None, None, RecoveryBackupNotice::Current, None, &[]).into_string();
         assert!(!extension.contains("showRecoveryKeyButton"));
         assert!(extension.contains("Download recovery file"));
         assert!(extension.contains("/recover/5day4cast-recovery.html"));
@@ -678,9 +671,7 @@ mod tests {
         let html = payouts_page(
             &[],
             None,
-            None,
             Some("alice"),
-            None,
             RecoveryBackupNotice::Current,
             None,
             &relays,
@@ -720,8 +711,7 @@ mod tests {
         };
         let notice = RecoveryBackupNotice::from_state(true, Some(1_000), after_contract);
         assert_eq!(notice, RecoveryBackupNotice::ContractSigned);
-        let html =
-            payouts_page(&[], None, None, Some("alice"), None, notice, None, &[]).into_string();
+        let html = payouts_page(&[], None, Some("alice"), notice, None, &[]).into_string();
         assert!(html.contains(r#"id="recoveryBackupNotice""#));
         assert!(html.contains(r#"data-recovery-stale="contract""#));
         assert!(html.contains("contract was signed since your last download"));
@@ -733,8 +723,7 @@ mod tests {
         // After a new download at 2_000, the notice clears.
         let cleared = RecoveryBackupNotice::from_state(true, Some(2_000), after_contract);
         assert_eq!(cleared, RecoveryBackupNotice::Current);
-        let cleared_html =
-            payouts_page(&[], None, None, Some("alice"), None, cleared, None, &[]).into_string();
+        let cleared_html = payouts_page(&[], None, Some("alice"), cleared, None, &[]).into_string();
         assert!(!cleared_html.contains(r#"id="recoveryBackupNotice""#));
     }
 }

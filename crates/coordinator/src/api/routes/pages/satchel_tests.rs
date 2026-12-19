@@ -69,7 +69,7 @@ async fn satchel_is_offered_and_allowed_only_when_configured() {
         let (status, policy, page) = get(&coordinator, "/help", None).await;
         assert_eq!(status, StatusCode::OK);
         // The Payouts page, where the player's Lightning Address is set.
-        let (status, _, payouts) = get(&coordinator, "/payouts", Some(&Keys::generate())).await;
+        let (status, _, payouts) = get(&coordinator, "/wallet", Some(&Keys::generate())).await;
         assert_eq!(status, StatusCode::OK);
         assert!(payouts.contains(r#"id="payoutLightningAddress""#));
 

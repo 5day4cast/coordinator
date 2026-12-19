@@ -61,7 +61,7 @@ startup, which is also cached for a year; `shared/wasm.js` loads it.
 - htmx 4 attributes apply only to the element they are on (no inheritance
   without `:inherited`). Error responses are not swapped in unless the element
   asks with `hx-status:<code>`; fragments that show a server error use 500.
-- Account pages (`/entries`, `/payouts`) and a ticket's status are signed with
+- Account pages (`/entries`, `/wallet`, `/profile`) and a ticket's status are signed with
   NIP-98 by `shared/htmx_auth.js`; opened directly they show a log-in prompt
   that loads the page once the visitor logs in (the `fw:login` event).
 - Fragments that need the oracle's weather wait briefly on the leaderboard

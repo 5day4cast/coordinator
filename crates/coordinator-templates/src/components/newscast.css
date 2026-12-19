@@ -72,6 +72,12 @@ html.site .account-page .button {
   transform: skewX(-10deg);
 }
 
+/* Their buttons lean, so one butted against its field would cut into it. */
+html.site .account-page .field.has-addons {
+  gap: 0.6rem;
+  align-items: center;
+}
+
 html.site .account-page .button.is-light {
   width: auto;
   background: #fff4dc;
