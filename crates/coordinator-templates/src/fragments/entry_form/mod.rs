@@ -217,7 +217,7 @@ pub fn entry_form(
                         }
                     }
                     div {
-                        dt { @if streak { "Up to" } @else { "Duration" } }
+                        dt { "Duration" }
                         dd { (competition.duration_label()) }
                     }
                     div {
@@ -555,16 +555,37 @@ pub fn forecast_choices(
                 data-streak-round=[match kind { PickKind::Streak(round) => round.map(|round| round.number), _ => None }] {
                 @if let PickKind::Streak(Some(round)) = kind {
                     div class="streak-day" {
-                        p {
-                            b { "Round " (round.number) " plays " (format::window(round.start, round.end)) "." }
-                            " Pick one forecast and a side. Each side shows the number it needs. \
-                             Warmer and Windier win at that number or more. Cooler and Calmer win at \
-                             that number or less."
+                        dl class="streak-deadline" {
+                            div {
+                                dt { "Round " (round.number) " picks lock" }
+                                dd class="streak-lock" { (format::zoned_time(round.start, TimeStyle::DateTime)) }
+                            }
+                            div {
+                                dt { "Round " (round.number) " plays" }
+                                dd { (format::window(round.start, round.end)) }
+                            }
+                        }
+                        ul class="streak-how" {
+                            li { "Pick one forecast below and a side." }
+                            li {
+                                b class="is-warm" { "Warmer" } " or " b class="is-warm" { "Windier" }
+                                " wins if the real reading comes in at its number or higher."
+                            }
+                            li {
+                                b class="is-cool" { "Cooler" } " or " b class="is-cool" { "Calmer" }
+                                " wins if the real reading comes in at its number or lower."
+                            }
                         }
                         p class="streak-day-note" {
-                            "The numbers come from NOAA's latest forecast for that day. Your pick is \
-                             judged against NOAA's last forecast before the day starts, so they can \
-                             still move a little."
+                            @if stations.iter().all(|station| station.forecasts.iter().all(|(_, value, _)| value.is_none())) {
+                                "NOAA hasn't forecast this day yet, so the numbers show on the buttons \
+                                 once it does. Your pick is judged against NOAA's last forecast before \
+                                 the day starts."
+                            } @else {
+                                "The numbers come from NOAA's latest forecast for that day. Your pick is \
+                                 judged against NOAA's last forecast before the day starts, so they can \
+                                 still move a little."
+                            }
                         }
                     }
                 }
@@ -1030,6 +1051,7 @@ fn streak_row(
                                   value=(if warm { "not_under" } else { "not_over" })
                                   data-target=(station_id) data-metric=(metric.id())
                                   data-label=[wins.as_ref().map(|wins| format!("{city} {} · {side} · wins at {wins}", metric.label()))]
+                                  data-city=(city) data-needs=[wins.as_ref()]
                                   aria-label=(format!("{city} {}: {side}{}", metric.label(), wins.as_ref().map(|wins| format!(", wins at {wins}")).unwrap_or_default()))
                                   disabled[rule.is_none()];
                             span class="pick-choice" {
@@ -1552,7 +1574,11 @@ mod tests {
         )
         .into_string();
         assert!(html.contains(r#"data-streak-round="3""#));
-        assert!(html.contains("Round 3 plays"));
+        assert!(html.contains("Round 3 picks lock") && html.contains("Round 3 plays"));
+        assert!(
+            html.contains(r#"data-needs="44.7°F or more""#),
+            "the entry panel's number"
+        );
         assert_eq!(
             html.matches(r#"name="streak-pick""#).count(),
             6,

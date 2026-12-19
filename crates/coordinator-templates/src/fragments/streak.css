@@ -40,6 +40,23 @@
 }
 .streak-day p + p { margin-top: .4rem; }
 .streak-day-note { color: var(--dim); font-size: .82rem; }
+/* The round's deadline leads, large, with the day it plays beside it. */
+.streak-deadline { display: flex; flex-wrap: wrap; align-items: flex-end; gap: .5rem 2rem; margin-bottom: .75rem; }
+.streak-deadline dt {
+  color: var(--dim);
+  font-size: .72rem;
+  font-weight: 700;
+  letter-spacing: .1em;
+  text-transform: uppercase;
+}
+.streak-deadline dd { margin: 0; font-weight: 600; }
+.streak-deadline .streak-lock {
+  color: var(--gold);
+  font: 700 1.6rem/1.15 var(--font-display);
+}
+.streak-how { margin: 0 0 .6rem; display: grid; gap: .2rem; }
+.streak-how .is-warm, .streak-summary .is-warm { color: var(--warm); }
+.streak-how .is-cool, .streak-summary .is-cool { color: var(--cold); }
 
 /* A Streak side spans one and a half of its thermometer's three parts (GLASS_ZONE in
    entry_form/mod.rs), its name over the number it needs. */
@@ -101,6 +118,22 @@
 }
 .streak-split li small { color: var(--dim); }
 .streak-summary, .streak-saved { display: block; font-weight: 600; margin: .75rem 0; color: var(--gold); }
+/* A picked side in the entry panel: the city, then the forecast and side, then the number. */
+.streak-summary:has(.streak-summary-city) { display: grid; gap: .15rem; }
+.streak-summary-kicker, .streak-summary-what {
+  color: var(--dim);
+  font-size: .82rem;
+  font-weight: 700;
+  letter-spacing: .08em;
+  text-transform: uppercase;
+}
+.streak-summary-city { color: var(--ink); font: 700 1.5rem/1.15 var(--font-display); }
+.streak-summary-needs { color: var(--dim); font-weight: 400; }
+.streak-summary-needs b {
+  color: var(--gold);
+  font: 1.6rem/1 var(--font-pixel);
+  font-variant-numeric: tabular-nums;
+}
 .streak-personal + .streak-personal, .streak-result {
   border-top: 1px solid var(--line);
   margin-top: 1rem;

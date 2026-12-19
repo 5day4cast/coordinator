@@ -78,10 +78,11 @@ pub fn navbar(network: &str, satchel: Option<&str>, songs: &[String], chat: bool
                         }
                         // Signs the player in to Satchel in its own tab (shared/satchel.js).
                         @if let Some(satchel) = satchel {
-                            a class="button is-small is-ghost-line" id="openSatchelNavClick"
+                            a class="button is-small is-ghost-line satchel-button" id="openSatchelNavClick"
                               href=(format!("{satchel}/wallet")) target="_blank" rel="noopener"
                               data-satchel-next="/wallet" {
-                                "Open Satchel"
+                                (satchel_icon())
+                                span { "Satchel" }
                             }
                         }
                         button type="button" class="button is-small is-ghost-line" id="logoutNavClick" {
@@ -92,6 +93,22 @@ pub fn navbar(network: &str, satchel: Option<&str>, songs: &[String], chat: bool
                     (music(songs))
                 }
             }
+        }
+    }
+}
+
+/// The bag from Satchel's app icon (its `assets/icon.svg`), without the tile behind it.
+fn satchel_icon() -> Markup {
+    html! {
+        svg class="satchel-icon" viewBox="86 101 340 340" width="18" height="18" aria-hidden="true" {
+            path d="M200 192v-24a28 28 0 0 1 28-28h56a28 28 0 0 1 28 28v24" fill="none"
+                stroke="#fff4dc" stroke-width="26" stroke-linecap="square" {}
+            rect x="96" y="184" width="320" height="224" fill="#1b2f7a" stroke="#fff4dc" stroke-width="14" {}
+            rect x="103" y="191" width="306" height="24" fill="#f4c531" {}
+            rect x="103" y="215" width="306" height="24" fill="#f07d22" {}
+            rect x="103" y="239" width="306" height="24" fill="#d4322a" {}
+            path d="M276 244l-54 78h34l-16 62 60-86h-34l10-54z" fill="#ffc93c" stroke="#081230"
+                stroke-width="10" stroke-linejoin="round" paint-order="stroke" {}
         }
     }
 }

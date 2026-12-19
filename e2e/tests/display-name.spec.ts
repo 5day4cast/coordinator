@@ -63,19 +63,19 @@ test("a player is known by their username until they pick another name", async (
   await page.locator("#payoutsNavClick").click();
   // The username is this site's public handle, so a new account is already named.
   await expect(page.locator("#displayName")).toContainText(
-    `You show as your username, ${username}`,
+    `Your username shows as: ${username}`,
   );
 
   // Their own username is an allowed leaderboard name: nothing to keep private.
   await page.locator("#displayNameInput").fill(username);
   await page.locator("#saveDisplayName").click();
-  await expect(page.locator("#displayName")).toContainText(`You show as ${username}`);
+  await expect(page.locator("#displayName")).toContainText(`Your username shows as: ${username}`);
   await expect(page.locator("#displayNameError")).toBeEmpty();
 
   const name = `Storm ${username.slice(-6)}`;
   await page.locator("#displayNameInput").fill(name);
   await page.locator("#saveDisplayName").click();
-  await expect(page.locator("#displayName")).toContainText(`You show as ${name}`);
+  await expect(page.locator("#displayName")).toContainText(`Your username shows as: ${name}`);
   await expect(page.locator("#accountName")).toHaveText(name);
 });
 

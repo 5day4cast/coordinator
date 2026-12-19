@@ -137,6 +137,11 @@ html.site .auth-modal .notification {
   margin-bottom: 0.45rem;
 }
 
+/* The key is what the player came for, so its label stands out from the options' small print. */
+.recovery-key-label {
+  font: 700 1.5rem/1.15 var(--font-display);
+}
+
 .recovery-manager-fields {
   display: grid;
   grid-template-columns: 1fr 1fr;

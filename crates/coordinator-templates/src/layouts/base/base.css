@@ -345,6 +345,14 @@ html.site .site-account .button.is-ghost-line:hover {
   background: var(--slab-hover);
 }
 
+.satchel-button {
+  gap: 0.45em;
+}
+
+.satchel-icon {
+  flex-shrink: 0;
+}
+
 .site-main {
   padding-top: 1.75rem;
 }

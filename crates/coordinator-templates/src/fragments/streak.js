@@ -36,6 +36,18 @@ function setupStreak() {
     if (style) node.className = style;
     return node;
   };
+  // A pick as the entry panel shows it: the city, the forecast and side, then what it needs,
+  // its number large when today's forecast gives one (`44.7°F or more`).
+  function show(summary, pick, city, needs, kicker) {
+    const what = element("span", metric[pick.metric] + " · ", "streak-summary-what");
+    what.append(element("b", word(pick), pick.prediction === "not_under" ? "is-warm" : "is-cool"));
+    const wins = element("span", "Wins at ", "streak-summary-needs");
+    const exact = needs.match(/^(\S+) (or more|or less)$/);
+    if (exact) wins.append(element("b", exact[1]), " " + exact[2]);
+    else wins.append(needs);
+    summary.replaceChildren(...(kicker ? [element("span", kicker, "streak-summary-kicker")] : []),
+      element("span", city, "streak-summary-city"), what, wins);
+  }
   function button(label, action, style = "button is-light") {
     const node = element("button", label, style);
     node.type = "button";
@@ -111,11 +123,12 @@ function setupStreak() {
       }
       if (state.enabled) state.relabel?.();
     }
-    // The cards' own words for a pick of their round, with today's numbers; else the line's.
+    // The cards' side for a pick of their round, whose words carry today's numbers.
+    const cardFor = pick => Number(cardsOf(host)?.dataset.streakRound) === state.round &&
+      sides(host).find(input => sameSide(picked(input), pick));
+    // The cards' own words for a pick of their round; else the line's.
     function label(pick, line, names) {
-      const input = Number(cardsOf(host)?.dataset.streakRound) === state.round &&
-        sides(host).find(input => sameSide(picked(input), pick));
-      return input?.dataset.label || describe(pick, line, names);
+      return cardFor(pick)?.dataset.label || describe(pick, line, names);
     }
     host.streakSync = apply;
     host.streakChanged = input => {
@@ -168,12 +181,18 @@ function setupStreak() {
           return;
         }
         const deadline = "You can change your pick until " + when(first.start_observation_date) + ".";
-        panel.append(element("p", config.total_rounds + " weekly rounds. " + rule(config) + " " + deadline, "streak-time"));
+        panel.append(element("p", "Up to " + config.total_rounds + " weekly rounds. " + rule(config) + " " + deadline, "streak-time"));
+        const showPick = (pick, line, kicker) => {
+          const input = cardFor(pick);
+          show(summary, pick, input?.dataset.city || names?.[pick.target] || pick.target,
+            input?.dataset.needs || need(line, pick.prediction), kicker);
+        };
         const changed = pick => {
           const line = pick && first.lines.find(line => same(line, pick));
           const text = line ? label(pick, line, names) : "";
           form.streakChoice = line ? { pick, line, label: text, signer, deadline, next: data.rounds[1] } : null;
-          summary.textContent = text || "Pick a forecast and a side to continue.";
+          if (line) showPick(pick, line);
+          else summary.textContent = "Pick a forecast and a side to continue.";
           pay.setAttribute("aria-disabled", String(!line || pay.disabled));
           if (line) document.getElementById("errorMessage")?.classList.add("hidden");
         };
@@ -182,7 +201,7 @@ function setupStreak() {
           const choice = form.streakChoice;
           if (!choice) return;
           choice.label = label(choice.pick, choice.line, names);
-          summary.textContent = choice.label;
+          showPick(choice.pick, choice.line);
         };
         state = { round: 1, selected: previous || null, enabled: true, changed, hidden: false, relabel };
         apply();
@@ -201,7 +220,7 @@ function setupStreak() {
             return;
           }
           const next = choice.next;
-          summary.textContent = "Round 1 saved · " + choice.label;
+          showPick(choice.pick, choice.line, "Round 1 saved");
           host.querySelector("h2").textContent = "Your Round 1 pick is in";
           panel.replaceChildren(element("strong", choice.label), element("p", choice.deadline),
             link("See your season or change your pick", "/competitions/" + id + "/leaderboard"));

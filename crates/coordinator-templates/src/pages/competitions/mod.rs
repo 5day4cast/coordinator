@@ -418,7 +418,10 @@ impl CompetitionView {
         let length = self.end - self.start;
         let weeks = length.whole_weeks();
         if self.scoring_rules.is_streak() && weeks > 0 && length == time::Duration::weeks(weeks) {
-            return format!("{weeks} {}", if weeks == 1 { "week" } else { "weeks" });
+            return format!(
+                "Up to {weeks} {}",
+                if weeks == 1 { "week" } else { "weeks" }
+            );
         }
         format::competition_duration(self.start, self.end)
     }
