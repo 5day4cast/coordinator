@@ -106,7 +106,7 @@ html.site :is(.account-page, .auth-modal) .notification:not(.is-danger) strong {
   color: inherit;
 }
 
-html.site .account-page .notification:not(.is-danger) a {
+html.site .account-page .notification:not(.is-danger) a:not(.button) {
   color: var(--stripe-a);
 }
 

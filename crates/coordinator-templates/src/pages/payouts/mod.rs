@@ -215,7 +215,7 @@ fn lightning_address_panel(lightning_address: Option<&str>, satchel: Option<&str
                 }
             }
             p class="help" {
-                "Automatic payouts run after finalization; you do not need to click Claim or keep this page open. "
+                "Automatic payouts run after competition finalization; you do not need to click Claim or keep this page open. "
                 "An address change applies to future entries. Existing entries keep the address you authorized."
             }
             div id="lightningAddressForm" class="is-hidden" {
@@ -250,24 +250,18 @@ fn display_name_panel(display_name: Option<&str>, username: Option<&str>) -> Mar
     html! {
         div id="displayNamePanel" data-telemetry="off" {
             p id="displayName" {
-                @match (display_name, username) {
-                    (Some(name), _) => {
-                        "You show as " strong { (name) } " on leaderboards and in chat."
-                    }
-                    (None, Some(username)) => {
-                        "You show as your username, " strong { (username) }
-                        ", on leaderboards and in chat."
-                    }
-                    (None, None) => {
-                        "You show as your short npub on leaderboards and in chat."
-                    }
+                "Your username shows as: "
+                @match display_name.or(username) {
+                    Some(name) => strong { (name) },
+                    None => "your short npub",
                 }
             }
+            p class="help mt-0 mb-3" { "(on leaderboards and in chat)" }
             div class="field has-addons" {
                 div class="control is-expanded" {
                     label class="is-sr-only" for="displayNameInput" { "Leaderboard name" }
                     input class="input" type="text" id="displayNameInput" maxlength="24"
-                          placeholder="Storm Chaser" value=[display_name] autocomplete="off"
+                          placeholder="Weatherman123" value=[display_name] autocomplete="off"
                           spellcheck="false" aria-describedby="displayNameError";
                 }
                 div class="control" {

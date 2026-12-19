@@ -222,7 +222,7 @@ mod tests {
         assert!(open > menu);
         assert!(html.contains(r#"href="https://wallet.5day4cast.com/wallet""#));
         assert!(html.contains(r#"data-satchel-next="/wallet""#));
-        assert!(html[open..].contains("Open Satchel"));
+        assert!(html[open..].contains("<span>Satchel</span>"));
     }
 
     #[test]

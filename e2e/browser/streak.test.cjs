@@ -60,9 +60,12 @@ test("Streak picks from the round's forecast cards at checkout and each week aft
 
   // Checkout: one side of one forecast, worded by the card, checked against the oracle's line.
   await page.goto("https://test.invalid/");
-  await page.getByText("2 weekly rounds. A wrong pick or no pick puts you out.").waitFor();
+  await page.getByText("Up to 2 weekly rounds. A wrong pick or no pick puts you out.").waitFor();
   await radio(/Chicago High · Warmer/).check({ force: true });
-  assert.match(await summary.innerText(), /Chicago High · Warmer · wins at 69\.0°F or more/);
+  assert.equal(await summary.locator(".streak-summary-city").textContent(), "Chicago");
+  assert.equal(await summary.locator(".streak-summary-what").textContent(), "High · Warmer");
+  assert.equal(await summary.locator(".streak-summary-needs").textContent(), "Wins at 69.0°F or more");
+  assert.equal(await summary.locator(".streak-summary-needs b").textContent(), "69.0°F");
   assert.deepEqual(await page.evaluate(() => entryForm.streakChoice.line), lines[0]);
   await radio(/Denver Peak wind · Calmer/).check({ force: true });
   assert.equal(await radio(/Chicago High · Warmer/).isChecked(), false, "one pick for the round");
@@ -71,6 +74,7 @@ test("Streak picks from the round's forecast cards at checkout and each week aft
   assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
   await page.evaluate(() => entryForm.showStreakReceipt(entryForm.streakChoice, true));
   await page.getByText("Your Round 1 pick is in").waitFor();
+  assert.equal(await summary.textContent(), "Round 1 savedDenverPeak wind · CalmerWins at 13.0 kt or less");
   assert.equal(await page.locator("[data-streak-intro]").isVisible(), false);
   assert.equal(await page.locator("#entryForecasts").isVisible(), false);
   await page.getByRole("button", { name: /Round 2 deadline/ }).waitFor();
@@ -159,7 +163,7 @@ test("Streak picks from the round's forecast cards at checkout and each week aft
 // and 10 kt against `lines`.
 function cards(round) {
   const side = (target, metric, prediction, word, label) =>
-    `<label class="pick-option"><input type="radio" name="streak-pick" value="${prediction}" data-target="${target}" data-metric="${metric}" data-label="${label}" aria-label="${label}"><span class="pick-choice">${word}</span></label>`;
+    `<label class="pick-option"><input type="radio" name="streak-pick" value="${prediction}" data-target="${target}" data-metric="${metric}" data-label="${label}" data-city="${label.split(" ")[0]}" data-needs="${label.split("wins at ")[1]}" aria-label="${label}"><span class="pick-choice">${word}</span></label>`;
   const card = (city, metric, label, cool, warm) =>
     `<fieldset class="station-picks"><legend class="station-head"><span class="station-city">${city}</span></legend>
       <div class="station-rows"><div class="pick-row"><div class="pick-metric"><span class="pick-label">${label}</span></div>

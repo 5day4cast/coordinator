@@ -219,7 +219,7 @@ pub fn recovery_key_save_controls(
             div class="recovery-save-option" data-recovery-save="copy" {
                 p class="recovery-save-heading" { "3. Copy" }
                 div class="field" {
-                    label class="label is-small" for=(display_id) { "Your Recovery Key (nsec)" }
+                    label class="label recovery-key-label" for=(display_id) { "Your Recovery Key (nsec)" }
                     div class="control" {
                         input class="input" type="text" id=(display_id) readonly;
                     }
