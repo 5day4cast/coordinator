@@ -339,6 +339,8 @@ pub fn leaderboard(competition: &CompetitionView, now: OffsetDateTime) -> Markup
                     p class="empty-state" { "No entries yet." }
                 }
             } @else {
+                // Outside the scores, which refresh while live, so an opened board stays open.
+                input id="leaderboardShowAll" class="is-sr-only" type="checkbox";
                 div id="leaderboardScores" class="leaderboard-scores"
                     hx-get=(rows_url(&competition.id)) hx-trigger="load" hx-swap="outerHTML"
                     "hx-status:500"="swap:outerHTML" {
@@ -403,6 +405,9 @@ pub fn queue_pools(competition_id: &str, queue: &QueueView, mine: Option<&[Uuid]
         }
     }
 }
+
+/// The rows a long board shows until Show all (and the viewer's own, wherever it is).
+const FIRST_ROWS: usize = 10;
 
 /// The leaderboard's scores, loaded after the page. While the window is open
 /// they reload every minute; the reload after it closes, or after the
@@ -494,8 +499,6 @@ pub fn leaderboard_scores(
                     }
                 }
             }
-            (conditions(board))
-            @if !board.ownership.is_empty() { (ownership(&board.ownership)) }
             (scores_table(
                 leaderboard_rows_with_rules(
                     &board.rows,
@@ -510,6 +513,12 @@ pub fn leaderboard_scores(
                 ),
                 live,
             ))
+            @if board.rows.len() > FIRST_ROWS {
+                label class="button is-small is-fullwidth show-all-rows" for="leaderboardShowAll" {
+                    span class="when-closed" { "Show all " (board.rows.len()) " entries" }
+                    span class="when-open" { "Show the top " (FIRST_ROWS) }
+                }
+            }
             @if board.rows.iter().any(|row| !row.picks.is_empty()) {
                 p class="pick-legend" {
                     @for mark in [PickMark::Right, PickMark::LeaningRight, PickMark::LeaningWrong, PickMark::Wrong, PickMark::Open] {
@@ -518,6 +527,8 @@ pub fn leaderboard_scores(
                     @if live { span { "Max: points if every open pick comes right" } }
                 }
             }
+            @if !board.ownership.is_empty() { (ownership(&board.ownership)) }
+            (conditions(board))
         }
     }
 }
@@ -619,8 +630,15 @@ const SIDES: [(ValueOptions, &str); 3] = [
 
 /// What share of the entries took each side on each row, under a strip of the three sides that
 /// marks the reading so far.
+/// The cities on each page of pick ownership, so many cities don't make it tall.
+const CITIES_PER_PAGE: usize = 6;
+
 fn ownership(rows: &[Ownership]) -> Markup {
     let rule = rows.first().and_then(|row| row.rule);
+    let cities: Vec<&[Ownership]> = rows.chunk_by(|a, b| a.station_id == b.station_id).collect();
+    let pages: Vec<&[&[Ownership]]> = cities.chunks(CITIES_PER_PAGE).collect();
+    let paged = pages.len() > 1;
+    let page_id = |page: usize| format!("ownershipPage{page}");
     html! {
         section class="ownership" {
             h2 class="ownership-title" { "Pick ownership" }
@@ -631,8 +649,32 @@ fn ownership(rows: &[Ownership]) -> Markup {
             p class="ownership-key" {
                 @for (pick, class) in &SIDES { span class=(class) { i {} (format::pick_word(pick, rule)) } }
             }
-            div class="ownership-cities" {
-                @for city in rows.chunk_by(|a, b| a.station_id == b.station_id) { (ownership_city(city)) }
+            @for (page, on_page) in pages.iter().enumerate() {
+                @let first = page * CITIES_PER_PAGE + 1;
+                @let last = first + on_page.len() - 1;
+                @if paged {
+                    // Each page shows while its radio is checked. Preserved by id, so the
+                    // choice outlasts the scores' refresh while live.
+                    input id=(page_id(page)) class="is-sr-only ownership-page-pick" type="radio"
+                        name="ownershipPage" checked[page == 0] hx-preserve="true"
+                        aria-label=(format!("Cities {first} to {last} of {}", cities.len()));
+                }
+                div class="ownership-page" {
+                    div class="ownership-cities" {
+                        @for city in *on_page { (ownership_city(city)) }
+                    }
+                    @if paged {
+                        div class="ownership-pager" {
+                            @if page > 0 {
+                                label class="button is-small" for=(page_id(page - 1)) { "‹ Previous" }
+                            }
+                            span { "Cities " (first) "–" (last) " of " (cities.len()) }
+                            @if page + 1 < pages.len() {
+                                label class="button is-small" for=(page_id(page + 1)) { "Next ›" }
+                            }
+                        }
+                    }
+                }
             }
         }
     }
@@ -924,9 +966,10 @@ pub fn leaderboard_rows_with_rules(
     let tied = line.is_some_and(|line| rows[line - 1].score == rows[line].score);
     html! {
         @for (position, row) in rows.iter().enumerate() {
-            (leaderboard_row(row, scored, ranked, avatars, position < paid, line.and_then(|_| money.get(position).copied()), scoring_rules))
+            @let more = position >= FIRST_ROWS;
+            (leaderboard_row(row, scored, ranked, avatars, position < paid, more, line.and_then(|_| money.get(position).copied()), scoring_rules))
             @if line == Some(position + 1) {
-                tr class="money-line" aria-hidden="true" {
+                tr class={ "money-line" @if more { " is-more" } } aria-hidden="true" {
                     td colspan=(columns) {
                         span {
                             "In the money · " (places) " "
@@ -949,17 +992,19 @@ pub fn leaderboard_rows_with_rules(
 
 /// A click anywhere on the row opens the entry's picks; the Picks button's click reaches the
 /// row. `money`: what the prizes would pay this entry if the result were the scores now.
+#[allow(clippy::too_many_arguments)]
 fn leaderboard_row(
     row: &LeaderboardRow,
     scored: bool,
     ranked: bool,
     avatars: bool,
     paid: bool,
+    more: bool,
     money: Option<u64>,
     scoring_rules: ScoringRules,
 ) -> Markup {
     html! {
-        tr class=(if money.is_some() { "is-clickable is-in-the-money" } else { "is-clickable" }) data-owner=(row.owner)
+        tr class={ "is-clickable" @if money.is_some() { " is-in-the-money" } @if more { " is-more" } } data-owner=(row.owner)
            hx-get=(detail_url(&row.entry_id)) hx-target="#entryValues" hx-swap="innerHTML"
            "hx-status:500"="swap:innerHTML" {
             td data-label="Rank" class="rank-cell" {
@@ -1834,6 +1879,32 @@ mod tests {
     }
 
     #[test]
+    fn many_cities_page_six_at_a_time() {
+        let rows: Vec<Ownership> = (0..9)
+            .map(|city| Ownership {
+                station_id: format!("K{city:03}"),
+                city: None,
+                metric: Metric::TempHigh,
+                forecast: Some(77.0),
+                observed: None,
+                rule: None,
+                counts: [1, 1, 1],
+                right: None,
+                locked: false,
+            })
+            .collect();
+        let html = ownership(&rows).into_string();
+        assert_eq!(html.matches(r#"name="ownershipPage""#).count(), 2);
+        assert_eq!(html.matches(" checked").count(), 1);
+        assert!(html.contains("Cities 1–6 of 9") && html.contains("Cities 7–9 of 9"));
+        assert!(html.contains(r#"for="ownershipPage1">Next ›</label>"#));
+        assert!(html.contains(r#"for="ownershipPage0">‹ Previous</label>"#));
+
+        let few = ownership(&rows[..6]).into_string();
+        assert!(!few.contains("ownershipPage"));
+    }
+
+    #[test]
     fn the_strip_gives_each_side_a_third_and_reaches_past_the_bounds() {
         assert_eq!(strip_position(71.0, 70.0, 72.0), 50.0);
         assert!((strip_position(70.0, 70.0, 72.0) - 100.0 / 3.0).abs() < 1e-9);
@@ -1887,6 +1958,33 @@ mod tests {
         assert!(html.contains(
             r#"<button type="button" class="button is-small is-text picks-button">Picks</button>"#
         ));
+    }
+
+    #[test]
+    fn a_long_board_shows_the_top_rows_until_show_all() {
+        let rows: Vec<LeaderboardRow> = (1..=20)
+            .map(|rank| row(&format!("e{rank}"), "bob", 100 - rank as i32, rank))
+            .collect();
+        let html = leaderboard_rows(&rows, true, 0, &[]).into_string();
+        assert_eq!(html.matches(r#"class="is-clickable is-more""#).count(), 10);
+
+        let competition = view("c1", Phase::Live, -5);
+        let board = LeaderboardView {
+            rows,
+            phase: Phase::Live,
+            updated_at: None,
+            any_readings: true,
+            unverified: false,
+            readings: vec![],
+            pins: vec![],
+            ownership: vec![],
+        };
+        let scores = leaderboard_scores(&competition, &board, NOW).into_string();
+        assert!(scores.contains(r#"for="leaderboardShowAll""#));
+        assert!(scores.contains("Show all 20 entries"));
+        assert!(leaderboard(&competition, NOW)
+            .into_string()
+            .contains(r#"id="leaderboardShowAll""#));
     }
 
     #[test]

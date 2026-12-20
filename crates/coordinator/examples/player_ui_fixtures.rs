@@ -126,7 +126,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         PaidNotice::default(),
     );
 
-    let rows: Vec<LeaderboardRow> = [
+    let mut rows: Vec<LeaderboardRow> = [
         "npub1pg5z…wz89",
         "npub1v00n…7ef8",
         "npub1z4vy…v9un",
@@ -173,7 +173,18 @@ fn main() -> Result<(), Box<dyn Error>> {
         max: Some([50, 50, 40, 30][index]),
     })
     .collect();
-    let board = LeaderboardView {
+    // A long board, so only its top rows show until Show all; the viewer's is 20th.
+    let last = rows[3].clone();
+    rows.extend((4..24).map(|index| LeaderboardRow {
+        rank: 5 + (index - 4) / 3 * 3,
+        entry_id: format!("01a0d0f5-0000-7000-8000-{index:012}"),
+        player: format!("player{index}"),
+        avatar: None,
+        owner: format!("owner-{index}"),
+        score: 9 - (index as i32 - 4) / 3,
+        ..last.clone()
+    }));
+    let mut board = LeaderboardView {
         rows,
         phase: Phase::Live,
         updated_at: Some(now - Duration::minutes(2)),
@@ -243,19 +254,37 @@ fn main() -> Result<(), Box<dyn Error>> {
             },
         ],
     };
-    // Rows arrive after the page loads; here they are put where they land, the last one
+    // Enough cities that pick ownership pages past its first six.
+    let chicago = board.ownership[..2].to_vec();
+    for (station_id, city) in [
+        ("KDEN", "Denver, CO"),
+        ("KMIA", "Miami, FL"),
+        ("KSEA", "Seattle, WA"),
+        ("KPHX", "Phoenix, AZ"),
+        ("KBOS", "Boston, MA"),
+        ("KATL", "Atlanta, GA"),
+        ("KMSP", "Minneapolis, MN"),
+    ] {
+        board.ownership.extend(chicago.iter().map(|row| Ownership {
+            station_id: station_id.into(),
+            city: Some(city.into()),
+            ..row.clone()
+        }));
+    }
+    // Rows arrive after the page loads; here they are put where they land, the 20th
     // marked as the viewer's own as page.js would.
     let mut shown = live.clone();
     shown.total_entries = 0;
     let scores = leaderboard_scores(&live, &board, now)
         .into_string()
         .replace(
-            r#"<tr class="is-clickable" data-owner="owner-3""#,
-            r#"<tr class="is-clickable is-own" data-owner="owner-3""#,
+            r#"<tr class="is-clickable is-more" data-owner="owner-19""#,
+            r#"<tr class="is-clickable is-more is-own" data-owner="owner-19""#,
         );
-    let board_page = leaderboard(&shown, now)
-        .into_string()
-        .replace(r#"<p class="empty-state">No entries yet.</p>"#, &scores);
+    let board_page = leaderboard(&shown, now).into_string().replace(
+        r#"<p class="empty-state">No entries yet.</p>"#,
+        &format!(r#"<input id="leaderboardShowAll" class="is-sr-only" type="checkbox">{scores}"#),
+    );
 
     let picks: Vec<PickProgress> = vec![
         pick(
