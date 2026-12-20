@@ -193,12 +193,35 @@ html.site .ownership-title {
   color: var(--dim);
 }
 
+/* Up to three cards across. Past six cities, a page shows at a time while its radio is
+   checked, and the pager's buttons are the radios' labels. */
 .ownership-cities {
   display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(22rem, 100%), 1fr));
   gap: 0.75rem;
 }
 
+.ownership-page-pick:not(:checked) + .ownership-page {
+  display: none;
+}
+
+.ownership-pager {
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  gap: 1rem;
+  margin-top: 0.75rem;
+  font-size: 0.8rem;
+  color: var(--dim);
+}
+
+.ownership-page-pick:focus-visible + .ownership-page .ownership-pager .button {
+  outline: 2px solid var(--gold);
+  outline-offset: 2px;
+}
+
 .ownership-city {
+  container-type: inline-size;
   overflow: hidden;
   border: 1px solid var(--line);
   border-radius: 12px;
@@ -221,7 +244,7 @@ html.site .ownership-name {
   letter-spacing: 0.02em;
 }
 
-/* Beside the name on wide screens, where a locked row's own chip can be far from it. */
+/* Beside the name on a wide card, where a locked row's own chip can be far from it. */
 .ownership-locked {
   display: none;
   font-family: var(--font-body);
@@ -272,8 +295,8 @@ html.site .ownership-name {
   border-top: 1px solid rgb(42 68 130 / 0.7);
 }
 
-/* A city's rows stack on phones and sit side by side with room for them. */
-@media screen and (min-width: 769px) {
+/* A city's rows stack in a narrow card and sit side by side in a wide one. */
+@container (min-width: 36rem) {
   .ownership-rows {
     display: grid;
     grid-auto-columns: minmax(0, 1fr);
@@ -515,6 +538,22 @@ html.site .leaderboard-table td {
 .pick-squares .is-leaning-wrong,
 .pick-legend .is-leaning-wrong {
   background: repeating-linear-gradient(-45deg, var(--out) 0 3px, rgb(255 94 116 / 0.45) 3px 6px);
+}
+
+/* A long board shows its first rows, and the viewer's own, until Show all. */
+.leaderboard:has(#leaderboardShowAll:not(:checked)) .leaderboard-table tr.is-more:not(.is-own),
+.leaderboard:has(#leaderboardShowAll:not(:checked)) .show-all-rows .when-open,
+.leaderboard:has(#leaderboardShowAll:checked) .show-all-rows .when-closed {
+  display: none;
+}
+
+.show-all-rows {
+  margin-top: -0.75rem;
+}
+
+.leaderboard:has(#leaderboardShowAll:focus-visible) .show-all-rows {
+  outline: 2px solid var(--gold);
+  outline-offset: 2px;
 }
 
 .pick-legend {
