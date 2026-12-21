@@ -214,6 +214,18 @@ fn a_live_board_ranks_by_what_would_score_now() {
 }
 
 #[test]
+fn a_window_past_the_forecasts_reach_moves_back_whole_days() {
+    let days = time::Duration::days;
+    let window = (start(), start() + days(1));
+    assert_eq!(within_forecast_reach(window, start() - days(1)), window);
+
+    let now = start() - days(8) - time::Duration::hours(3);
+    let (from, to) = within_forecast_reach(window, now);
+    assert_eq!((from, to), (start() - days(4), start() - days(3)));
+    assert!(from <= now + HEAT_FORECAST_REACH);
+}
+
+#[test]
 fn picks_stay_hidden_until_the_window_opens() {
     let competition = competition();
     let alice = entry(
