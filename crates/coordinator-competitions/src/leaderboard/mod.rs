@@ -69,6 +69,9 @@ const WARM_AFTER_END: time::Duration = time::Duration::days(1);
 /// How long the highs that colour the maps are kept. Forecasts and observations both change
 /// about hourly.
 const HEAT_TTL: Duration = Duration::from_secs(60 * 60);
+/// How far ahead the oracle surely has forecasts. NOAA's go about six days out, and the newest
+/// day arrives at an hour we don't know.
+const HEAT_FORECAST_REACH: time::Duration = time::Duration::days(5);
 /// Stations spread over the lower 48, whose highs colour the maps' land.
 const HEAT_STATIONS: [&str; 88] = [
     "KSEA", "KPDX", "KMFR", "KSFO", "KSAC", "KFAT", "KLAX", "KSAN", "KRNO", "KLAS", "KPHX", "KTUS",
@@ -397,13 +400,15 @@ impl Leaderboards {
     }
 
     /// The forecast high over `window` at stations across the country, by station, which
-    /// colours the forecast maps. Refreshed hourly; with nothing cached yet, this waits up to
-    /// `wait` for the first fetch.
+    /// colours the forecast maps. A window past the forecasts' reach takes an earlier day's
+    /// highs (see [`within_forecast_reach`]), so the map is never plain while it waits.
+    /// Refreshed hourly; with nothing cached yet, this waits up to `wait` for the first fetch.
     pub async fn forecast_highs(
         &self,
         window: (OffsetDateTime, OffsetDateTime),
         wait: Duration,
     ) -> Cached<Vec<(String, f64)>> {
+        let window = within_forecast_reach(window, OffsetDateTime::now_utc());
         self.weather.highs(window, false, wait).await
     }
 
@@ -524,6 +529,19 @@ impl Leaderboards {
             }
         }
     }
+}
+
+/// `window` moved back by whole days until it starts within the forecasts' reach of `now`.
+fn within_forecast_reach(
+    (start, end): (OffsetDateTime, OffsetDateTime),
+    now: OffsetDateTime,
+) -> (OffsetDateTime, OffsetDateTime) {
+    let late = start - (now + HEAT_FORECAST_REACH);
+    if !late.is_positive() {
+        return (start, end);
+    }
+    let back = time::Duration::days(late.whole_days() + 1);
+    (start - back, end - back)
 }
 
 /// Whether the entry form of `competition`, before its window, is still offered: a pool's
