@@ -12,7 +12,7 @@ use crate::templates::{
     format::city_name,
     fragments::entry_form::{SatelliteLoop, StationForecast},
     pages::watch::TuningCity,
-    shared_map::{lat_lon_to_svg, StationPin},
+    shared_map::{lat_lon_to_svg, HeatPoint, StationPin},
 };
 
 /// The oracle's stations by id.
@@ -90,6 +90,22 @@ pub fn station_pins(locations: &[String], stations: &StationsById) -> Vec<Statio
                 state: station.state.trim().to_owned(),
                 svg_x,
                 svg_y,
+            })
+        })
+        .collect()
+}
+
+/// Each station's high where it is on the map: what colours the land.
+pub fn heat_points(highs: &[(String, f64)], stations: &StationsById) -> Vec<HeatPoint> {
+    highs
+        .iter()
+        .filter_map(|(station_id, high)| {
+            let station = stations.get(station_id)?;
+            let (svg_x, svg_y) = lat_lon_to_svg(station.latitude, station.longitude)?;
+            Some(HeatPoint {
+                svg_x,
+                svg_y,
+                high: *high,
             })
         })
         .collect()

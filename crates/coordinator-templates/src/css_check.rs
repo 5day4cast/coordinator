@@ -102,8 +102,8 @@ fn public_badges_map_key_and_recover_theme_meet_wcag_aa() {
 
     let entry_css = include_str!("fragments/entry_form/entry_form.css");
     let key_rule = rule(entry_css, ".station-map-key");
-    assert_eq!(value(key_rule, "color"), "var(--gold-ink)");
-    let amber_dark = rgba("#e06a00").0;
+    assert_eq!(value(key_rule, "color"), "#fff");
+    let strip = value(key_rule, "background");
     for selector in [
         ".station-map-key .metric-low",
         ".station-map-key .metric-high",
@@ -111,8 +111,8 @@ fn public_badges_map_key_and_recover_theme_meet_wcag_aa() {
     ] {
         let hex = value(rule(entry_css, selector), "color");
         assert!(
-            contrast(rgba(hex).0, amber_dark) >= 4.5,
-            "{selector} ({hex}) on #e06a00 must meet WCAG AA"
+            contrast(rgba(hex).0, rgba(strip).0) >= 4.5,
+            "{selector} ({hex}) on {strip} must meet WCAG AA"
         );
     }
 

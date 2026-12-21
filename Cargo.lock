@@ -2147,6 +2147,7 @@ dependencies = [
  "base64 0.22.1",
  "coordinator-core",
  "coordinator-ui-assets",
+ "flate2",
  "maud",
  "serde",
  "serde_json",

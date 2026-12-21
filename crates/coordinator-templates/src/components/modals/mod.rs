@@ -95,15 +95,6 @@ fn auth_tabs(username_panel: &str, passkey_panel: &str, extension_panel: &str) -
     }
 }
 
-/// Logins are remembered in this browser (see remembered_login.js), so say for how long.
-fn session_note() -> Markup {
-    html! {
-        p class="help session-note mb-3" {
-            "You stay logged in on this browser, in every tab, until you log out or 30 days pass without a visit."
-        }
-    }
-}
-
 /// Independent second-origin mirror of the single-file recovery page (GitHub Pages, not hosted
 /// on `5day4cast.com`). Published from every coordinator release alongside `5day4cast-recovery.html`.
 pub const RECOVERY_MIRROR_URL: &str = "https://5day4cast.github.io/coordinator/";
@@ -272,7 +263,6 @@ fn login_modal() -> Markup {
                             "After logging in, open Wallet → Show my recovery key to write a new backup."
                         }
                     }
-                    (session_note())
                     (auth_tabs("usernameLogin", "passkeyLogin", "extensionLogin"))
 
                     div id="usernameLogin" role="tabpanel" aria-labelledby="usernameLoginTab" {
@@ -418,7 +408,6 @@ fn register_modal(recovery: RecoveryHelp, satchel: Option<&str>) -> Markup {
                     button id="closeResisterModal" class="delete" aria-label="close" {}
                 }
                 section class="modal-card-body" {
-                    (session_note())
                     (auth_tabs("registerUsername", "registerPasskey", "registerExtension"))
 
                     div id="registerUsername" role="tabpanel" aria-labelledby="registerUsernameTab" {

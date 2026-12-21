@@ -9,7 +9,7 @@ use time::OffsetDateTime;
 use crate::{
     format::{self, sats, TimeStyle},
     fragments::entry_form::{map_marks, seats, StationForecast},
-    shared_map::{station_map, StationPin},
+    shared_map::{station_map, HeatPoint, StationPin},
 };
 use coordinator_core::{
     competition::{
@@ -837,14 +837,17 @@ fn competitions_page(
     lobby_page(competitions, options, &Lobby::default(), now)
 }
 
+/// A featured competition's forecasts, map pins and the highs that colour its map.
+pub type FeaturedWeather = (Vec<StationForecast>, Vec<StationPin>, Vec<HeatPoint>);
+
 /// What the lobby shows beyond the competitions themselves.
 #[derive(Debug, Default)]
 pub struct Lobby {
     /// Station id to its city, `Afton, WY`, from the oracle's stations when the handler has
     /// them.
     pub cities: HashMap<String, String>,
-    /// Each featured competition's forecasts and map pins, by its id, when they are ready.
-    pub weather: HashMap<String, (Vec<StationForecast>, Vec<StationPin>)>,
+    /// Each featured competition's weather, by its id, when it is ready.
+    pub weather: HashMap<String, FeaturedWeather>,
 }
 
 impl Lobby {
@@ -1139,8 +1142,8 @@ fn featured_card(competition: &CompetitionView, lobby: &Lobby, now: OffsetDateTi
                         @else { "Watch live" }
                     }
                 }
-                @if let Some((stations, pins)) = lobby.weather.get(&competition.id).filter(|(_, pins)| !pins.is_empty()) {
-                    div class="featured-map" { (station_map(&map_marks(stations, pins), "Forecast", false)) }
+                @if let Some((stations, pins, heat)) = lobby.weather.get(&competition.id).filter(|(_, pins, _)| !pins.is_empty()) {
+                    div class="featured-map" { (station_map(&map_marks(stations, pins), heat, "Forecast", false)) }
                 }
             }
         }
