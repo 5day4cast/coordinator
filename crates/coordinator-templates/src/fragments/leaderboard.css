@@ -541,7 +541,7 @@ html.site .leaderboard-table td {
 }
 
 /* A long board shows its first rows, and the viewer's own, until Show all. */
-.leaderboard:has(#leaderboardShowAll:not(:checked)) .leaderboard-table tr.is-more:not(.is-own),
+.leaderboard:has(#leaderboardShowAll:not(:checked)) tr.is-more:not(.is-own),
 .leaderboard:has(#leaderboardShowAll:not(:checked)) .show-all-rows .when-open,
 .leaderboard:has(#leaderboardShowAll:checked) .show-all-rows .when-closed {
   display: none;

@@ -17,7 +17,7 @@ use crate::{
     fragments::hourly_forecast::{hourly_id, hourly_url},
     fragments::loading::{placeholder, Pending},
     pages::competitions::CompetitionView,
-    shared_map::{station_map, MapMark, StationPin},
+    shared_map::{station_map, HeatPoint, MapMark, StationPin},
 };
 use coordinator_core::{
     competition::{
@@ -89,6 +89,8 @@ pub enum Forecasts {
     Ready {
         stations: Vec<StationForecast>,
         pins: Vec<StationPin>,
+        /// Forecast highs across the country, which colour the map's land.
+        heat: Vec<HeatPoint>,
     },
     Pending(Pending),
 }
@@ -550,7 +552,14 @@ pub fn forecast_choices(
                 p class="notice" { "No round is open for picks." }
             }
         },
-        (Forecasts::Ready { stations, pins }, kind) => html! {
+        (
+            Forecasts::Ready {
+                stations,
+                pins,
+                heat,
+            },
+            kind,
+        ) => html! {
             div id="entryForecasts"
                 data-streak-round=[match kind { PickKind::Streak(round) => round.map(|round| round.number), _ => None }] {
                 @if let PickKind::Streak(Some(round)) = kind {
@@ -589,7 +598,7 @@ pub fn forecast_choices(
                         }
                     }
                 }
-                @if !pins.is_empty() { (station_map(&map_marks(stations, pins), "Forecast", true)) }
+                @if !pins.is_empty() { (station_map(&map_marks(stations, pins), heat, "Forecast", true)) }
                 // Says so when Pay is clicked with nothing picked (`entry_form.js`), right above
                 // the first pick, which then takes focus.
                 p id="picksMessage" class="notification is-danger hidden" role="alert" {}
@@ -1191,6 +1200,7 @@ mod tests {
             &Forecasts::Ready {
                 stations: vec![station()],
                 pins: vec![],
+                heat: vec![],
             },
             Some(&terms(true)),
             &PayoutDestination::Address("thor@lnurl.5day4cast.com".into()),
@@ -1246,6 +1256,7 @@ mod tests {
                 &Forecasts::Ready {
                     stations: vec![station()],
                     pins: vec![],
+                    heat: vec![],
                 },
                 Some(&terms(true)),
                 &PayoutDestination::Address("thor@lnurl.5day4cast.com".into()),
@@ -1306,6 +1317,7 @@ mod tests {
             &Forecasts::Ready {
                 stations: vec![station()],
                 pins: vec![],
+                heat: vec![],
             },
             Some(&terms(true)),
             &PayoutDestination::Address("thor@lnurl.5day4cast.com".into()),
@@ -1457,6 +1469,7 @@ mod tests {
             &Forecasts::Ready {
                 stations: vec![station()],
                 pins: vec![],
+                heat: vec![],
             },
             Some(&terms(true)),
             &destination,
@@ -1474,6 +1487,7 @@ mod tests {
             &Forecasts::Ready {
                 stations: vec![station()],
                 pins: vec![],
+                heat: vec![],
             },
             Some(&terms(true)),
             &PayoutDestination::Address("thor@lnurl.5day4cast.com".into()),
@@ -1496,6 +1510,7 @@ mod tests {
                 &Forecasts::Ready {
                     stations: vec![],
                     pins: vec![],
+                    heat: vec![],
                 },
                 Some(&terms(true)),
                 &PayoutDestination::Address("player@example.org".into()),
@@ -1568,6 +1583,7 @@ mod tests {
             &Forecasts::Ready {
                 stations: vec![station],
                 pins: vec![],
+                heat: vec![],
             },
             PickKind::Streak(Some(round)),
             0,
@@ -1615,6 +1631,7 @@ mod tests {
             &Forecasts::Ready {
                 stations: vec![],
                 pins: vec![],
+                heat: vec![],
             },
             PickKind::Streak(None),
             0,
@@ -1949,6 +1966,7 @@ mod tests {
             &Forecasts::Ready {
                 stations: vec![station],
                 pins: vec![],
+                heat: vec![],
             },
             PickKind::Sides,
             0,
@@ -1965,7 +1983,11 @@ mod tests {
             let stations = vec![station()];
             forecast_choices(
                 "c1",
-                &Forecasts::Ready { stations, pins },
+                &Forecasts::Ready {
+                    stations,
+                    pins,
+                    heat: vec![],
+                },
                 PickKind::Sides,
                 0,
             )
@@ -2003,7 +2025,11 @@ mod tests {
             let stations = vec![station];
             let html = forecast_choices(
                 "c1",
-                &Forecasts::Ready { stations, pins },
+                &Forecasts::Ready {
+                    stations,
+                    pins,
+                    heat: vec![],
+                },
                 PickKind::Sides,
                 0,
             )
@@ -2056,6 +2082,7 @@ mod tests {
             &Forecasts::Ready {
                 stations: vec![station()],
                 pins: vec![],
+                heat: vec![],
             },
             Some(&terms(true)),
             &PayoutDestination::Address("freya@lnurl.example".into()),
@@ -2135,6 +2162,7 @@ mod tests {
             &Forecasts::Ready {
                 stations: vec![station],
                 pins: vec![],
+                heat: vec![],
             },
             None,
             &PayoutDestination::LoggedOut,
@@ -2209,6 +2237,7 @@ mod tests {
             &Forecasts::Ready {
                 stations: vec![station],
                 pins: vec![],
+                heat: vec![],
             },
             None,
             &PayoutDestination::LoggedOut,
@@ -2231,6 +2260,7 @@ mod tests {
         let forecasts = Forecasts::Ready {
             stations: vec![station],
             pins: vec![],
+            heat: vec![],
         };
         let html = entry_form(
             &view("c1", Phase::Upcoming, 60),
@@ -2343,6 +2373,7 @@ mod tests {
                 pin: &pin,
                 values: vec![],
             }],
+            &[],
             "Forecast",
             true,
         )

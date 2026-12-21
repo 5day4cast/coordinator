@@ -28,8 +28,8 @@ use time::OffsetDateTime;
 use uuid::Uuid;
 
 use super::oracle_view::{
-    eligible_cities, station_forecasts, station_name, station_pins, stations_by_id, stations_named,
-    tagged_cities, StationsById,
+    eligible_cities, heat_points, station_forecasts, station_name, station_pins, stations_by_id,
+    stations_named, tagged_cities, StationsById,
 };
 use crate::{
     api::extractors::NostrAuth,
@@ -484,7 +484,11 @@ async fn lobby(state: &AppState, featured: Vec<String>) -> Lobby {
             .ok()
             .flatten()?;
         match forecasts(state, &competition, FIRST_READ_WAIT).await {
-            Forecasts::Ready { stations, pins } => Some((id, (stations, pins))),
+            Forecasts::Ready {
+                stations,
+                pins,
+                heat,
+            } => Some((id, (stations, pins, heat))),
             Forecasts::Pending(_) => None,
         }
     }));
@@ -1143,7 +1147,18 @@ async fn forecasts(state: &AppState, competition: &Competition, wait: Duration) 
     match weather.value() {
         Some(value) if !value.forecasts_unavailable() => {
             let stations = stations_by_id(stations.value().map(Vec::as_slice).unwrap_or_default());
-            let locations = &competition.event_submission.locations;
+            let event = &competition.event_submission;
+            let locations = &event.locations;
+            // A Streak season's map is coloured for the round being picked. The highs never
+            // hold the page up: until they are fetched, its land is plain.
+            let window = value.round.as_ref().map_or(
+                (event.start_observation_date, event.end_observation_date),
+                |round| (round.start, round.end),
+            );
+            let heat = state
+                .leaderboards
+                .forecast_highs(window, Duration::ZERO)
+                .await;
             Forecasts::Ready {
                 stations: station_forecasts(
                     locations,
@@ -1154,6 +1169,10 @@ async fn forecasts(state: &AppState, competition: &Competition, wait: Duration) 
                     state.satellite_manifest.as_ref(),
                 ),
                 pins: station_pins(locations, &stations),
+                heat: heat
+                    .value()
+                    .map(|highs| heat_points(highs, &stations))
+                    .unwrap_or_default(),
             }
         }
         Some(_) => Forecasts::Pending(Pending::Unavailable),
@@ -1264,6 +1283,7 @@ pub async fn entry_forecasts_fragment(
                 Forecasts::Ready {
                     stations: vec![],
                     pins: vec![],
+                    heat: vec![],
                 },
                 None,
             )
@@ -1291,6 +1311,9 @@ pub async fn entry_forecasts_fragment(
 
 /// How long a station's hourly forecast is kept; NOAA renews its own as often.
 const HOURLY_REFRESH: Duration = Duration::from_secs(30 * 60);
+/// How long a closed competition's scores wait for the first fetch of the highs that colour
+/// their map, which takes the oracle seconds.
+const HEAT_WAIT: Duration = Duration::from_secs(3);
 
 /// A station's hourly forecast through a competition that has not started, which its picks'
 /// Forecast button opens. Only a competition's own stations are asked of NOAA.
@@ -1320,7 +1343,7 @@ pub async fn hourly_forecast_fragment(
         return fragment(entries_closed(&view), Caching::Public);
     }
     let (stations, pins) = match forecasts(&state, &competition, FIRST_READ_WAIT).await {
-        Forecasts::Ready { stations, pins } => (stations, pins),
+        Forecasts::Ready { stations, pins, .. } => (stations, pins),
         Forecasts::Pending(pending) => {
             return fragment(
                 placeholder(&id, &url, what, pending, again.asked()),
@@ -1670,6 +1693,7 @@ pub async fn leaderboard_rows_fragment(
                     .await
                     .unwrap_or_default();
                 let mut names = std::collections::HashMap::new();
+                let mut owners = std::collections::HashMap::new();
                 for entry in entries {
                     let lookup_key = PublicKey::from_hex(&entry.pubkey)
                         .ok()
@@ -1696,11 +1720,12 @@ pub async fn leaderboard_rows_fragment(
                             }),
                     };
                     names.insert(entry.entry_submission.id, display);
+                    owners.insert(entry.entry_submission.id, owner_tag(&lookup_key));
                 }
                 let cities = cities(&state).await;
                 fragment(
                     crate::templates::fragments::leaderboard::streak_board(
-                        &view, &rounds, &names, &cities, now,
+                        &view, &rounds, &names, &owners, &cities, now,
                     ),
                     Caching::Public,
                 )
@@ -1730,7 +1755,23 @@ pub async fn leaderboard_rows_fragment(
         state.leaderboards.stations(FIRST_READ_WAIT),
     );
     let stations = stations_by_id(stations.value().map(Vec::as_slice).unwrap_or_default());
-    let board = leaderboard_view(&board, &competition.event_submission.locations, &stations);
+    let event = &competition.event_submission;
+    let mut board = leaderboard_view(&board, &event.locations, &stations);
+    // Nothing is observed before the window opens. A live board picks the highs up at its next
+    // refresh; a closed one never refreshes, so it waits for them.
+    if now >= event.start_observation_date {
+        let window = (event.start_observation_date, event.end_observation_date);
+        let wait = if board.phase == Phase::Live {
+            Duration::ZERO
+        } else {
+            HEAT_WAIT
+        };
+        let highs = state.leaderboards.observed_highs(window, wait).await;
+        board.heat = highs
+            .value()
+            .map(|highs| heat_points(highs, &stations))
+            .unwrap_or_default();
+    }
     fragment(leaderboard_scores(&view, &board, now), Caching::Public)
 }
 
@@ -1763,6 +1804,7 @@ fn leaderboard_view(
             })
             .collect(),
         pins: station_pins(locations, stations),
+        heat: vec![],
         ownership: ownership(board, locations, stations),
         rows: board
             .rows
@@ -3149,6 +3191,7 @@ mod tests {
             readings: vec![],
             pins: vec![],
             ownership: vec![],
+            heat: vec![],
         };
         let opens_at = OffsetDateTime::UNIX_EPOCH;
 

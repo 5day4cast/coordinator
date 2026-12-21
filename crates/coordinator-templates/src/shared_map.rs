@@ -1,10 +1,18 @@
-use std::collections::BTreeSet;
+use std::{
+    collections::BTreeSet,
+    hash::{DefaultHasher, Hash, Hasher},
+    iter::successors,
+    ops::RangeInclusive,
+};
 
 use maud::{html, Markup};
 
 use coordinator_core::leaderboard::Metric;
 
-use crate::format::MetricText;
+use crate::{
+    format::MetricText,
+    heat_map::{self, BAND},
+};
 
 /// Mercator projection for latitude
 fn mercator_lat(lat: f64) -> f64 {
@@ -71,6 +79,14 @@ pub struct MapMark<'a> {
     pub values: Vec<(Metric, f64)>,
 }
 
+/// A high, forecast or observed, at a place on the map. The maps colour their land by these.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct HeatPoint {
+    pub svg_x: f64,
+    pub svg_y: f64,
+    pub high: f64,
+}
+
 impl<'a> MapMark<'a> {
     /// The low, then the high; the wind only where there is neither.
     pub fn new(pin: &'a StationPin, value: impl Fn(Metric) -> Option<f64>) -> Self {
@@ -95,11 +111,12 @@ const PIN_MARGIN: f64 = 15.0;
 /// The map's type size, in map units where the whole country shows.
 const TYPE_SIZE: f64 = 17.0;
 
-/// The weather map, as a 90s TV forecast board: the stations' part of the country raised off
-/// the sea, their states lit, and each city named with its values. The strip under it says what
-/// the values are (`kind`: `Forecast`). On the entry form (`linked`) each pin links to that
-/// station's picks further down; no script is involved.
-pub fn station_map(marks: &[MapMark], kind: &str, linked: bool) -> Markup {
+/// The weather map, as a TV forecast board: the stations' part of the country raised off the
+/// sea, and each city named with its values. Given `heat`, the land is coloured by those highs
+/// and the stations' states are outlined; without it, they are lit. The strip under it
+/// says what the values and colours are (`kind`: `Forecast`). On the entry form (`linked`) each
+/// pin links to that station's picks further down; no script is involved.
+pub fn station_map(marks: &[MapMark], heat: &[HeatPoint], kind: &str, linked: bool) -> Markup {
     let view = View::around(marks);
     // Pins and type keep their size on screen however far the map zooms in.
     let k = view.width / MAP_WIDTH;
@@ -119,14 +136,56 @@ pub fn station_map(marks: &[MapMark], kind: &str, linked: bool) -> Markup {
                 .any(|mark| mark.values.iter().any(|(of, _)| of == metric))
         })
         .collect();
+    // The lobby's card shows land above and below the view (competitions.css), so the colours
+    // reach past it.
+    let reach = if linked { 0.0 } else { 0.2 * view.width };
+    let land = View {
+        x: view.x,
+        y: view.y - reach,
+        width: view.width,
+        height: view.height + 2.0 * reach,
+    };
+    // The cities' own highs too, so the land by each matches its label.
+    let field = if heat.is_empty() {
+        None
+    } else {
+        let own = marks.iter().filter_map(|mark| {
+            let (_, high) = mark
+                .values
+                .iter()
+                .find(|(metric, _)| *metric == Metric::TempHigh)?;
+            Some(HeatPoint {
+                svg_x: mark.pin.svg_x,
+                svg_y: mark.pin.svg_y,
+                high: *high,
+            })
+        });
+        let highs: Vec<HeatPoint> = heat.iter().copied().chain(own).collect();
+        heat_map::field(&highs, &land)
+    };
+    // Two maps on a page need their own masks; the same image can share one.
+    let mask = field.as_ref().map(|field| {
+        let mut hasher = DefaultHasher::new();
+        field.uri.hash(&mut hasher);
+        format!("fm-heat-{:x}", hasher.finish())
+    });
     html! {
         figure class="station-map" {
-            svg class="forecast-map"
+            svg class=(if field.is_some() { "forecast-map has-heat" } else { "forecast-map" })
                 viewBox=(format!("{:.1} {:.1} {:.1} {:.1}", view.x, view.y, view.width, view.height))
                 font-size=(format!("{:.2}", TYPE_SIZE * k))
                 role="group"
                 aria-label=(if linked { "The contest's cities: choose one to jump to its picks" } else { "The contest's cities" }) {
                 use class="fm-shadow" href=(country) x="0.13em" y="0.165em" {}
+                @if let (Some(field), Some(mask)) = (&field, &mask) {
+                    defs {
+                        mask id=(mask) { use href=(country) fill="#fff" {} }
+                    }
+                    image class="fm-heat" href=(field.uri) preserveAspectRatio="none"
+                        x=(format!("{:.1}", land.x)) y=(format!("{:.1}", land.y))
+                        width=(format!("{:.1}", land.width)) height=(format!("{:.1}", land.height))
+                        mask=(format!("url(#{mask})")) {}
+                }
                 use class="fm-land" href=(country) {}
                 @for state in states {
                     use class="fm-state" href=(format!("{asset}#US-{state}")) {}
@@ -144,14 +203,40 @@ pub fn station_map(marks: &[MapMark], kind: &str, linked: bool) -> Markup {
                     }
                 }
             }
-            @if !shown.is_empty() {
+            @if !shown.is_empty() || field.is_some() {
                 figcaption class="station-map-key" {
-                    (kind) " "
-                    @for (i, metric) in shown.iter().enumerate() {
-                        @if i > 0 { " / " }
-                        span class=(metric.color()) { (metric.label()) }
+                    span {
+                        (kind) " "
+                        @if shown.is_empty() { "high" }
+                        @for (i, metric) in shown.iter().enumerate() {
+                            @if i > 0 { " / " }
+                            span class=(metric.color()) { (metric.label()) }
+                        }
                     }
+                    @if let Some(field) = &field { (ramp(&field.bands)) }
                 }
+            }
+        }
+    }
+}
+
+/// The key to the land's colours: a swatch for each 10° the map's bands span, from its colder
+/// half.
+fn ramp(bands: &RangeInclusive<i32>) -> Markup {
+    let low = f64::from(*bands.start()) * BAND;
+    let high = f64::from(*bands.end() + 1) * BAND;
+    let steps: Vec<f64> = successors(Some((low / 10.0).floor() * 10.0), |at| Some(at + 10.0))
+        .take_while(|at| *at < high)
+        .collect();
+    let swatch = 22.0;
+    html! {
+        svg class="station-map-ramp" viewBox=(format!("0 0 {} 16", steps.len() as f64 * swatch))
+            role="img" aria-label=(format!("Colours for highs from {}° to {high}°", steps[0])) {
+            @for (i, at) in steps.iter().enumerate() {
+                @let [r, g, b] = heat_map::color(at + BAND / 2.0);
+                rect x=(i as f64 * swatch) width=(swatch - 1.0) height="16"
+                    fill=(format!("#{r:02x}{g:02x}{b:02x}")) {}
+                text x=(i as f64 * swatch + (swatch - 1.0) / 2.0) y="12.5" { (at) }
             }
         }
     }
@@ -442,7 +527,7 @@ mod tests {
     #[test]
     fn a_label_too_long_for_the_map_still_renders() {
         let pins = [station(&"Long ".repeat(40), "MI", 45.0, -84.7)];
-        assert!(station_map(&marks(&pins), "Forecast", false)
+        assert!(station_map(&marks(&pins), &[], "Forecast", false)
             .into_string()
             .contains("Long Long"));
     }
@@ -452,14 +537,32 @@ mod tests {
     #[test]
     fn the_map_lights_states_and_says_what_its_values_are() {
         let pins = michigan();
-        let html = station_map(&marks(&pins), "So far", false).into_string();
+        let html = station_map(&marks(&pins), &[], "So far", false).into_string();
         assert_eq!(html.matches("#US-MI").count(), 1);
         assert!(html.contains(
             r#"So far <span class="metric-low">Low</span> / <span class="metric-high">High</span>"#
         ));
         let bare: Vec<_> = pins.iter().map(|pin| MapMark::new(pin, |_| None)).collect();
-        assert!(!station_map(&bare, "So far", false)
+        assert!(!station_map(&bare, &[], "So far", false)
             .into_string()
             .contains("station-map-key"));
+    }
+
+    /// Given forecast highs, the land is coloured by them and the strip keys the colours, even
+    /// on a map that names its cities alone.
+    #[test]
+    fn forecast_highs_colour_the_land() {
+        let pins = michigan();
+        let bare: Vec<_> = pins.iter().map(|pin| MapMark::new(pin, |_| None)).collect();
+        let heat = [HeatPoint {
+            svg_x: 380.0,
+            svg_y: 80.0,
+            high: 31.0,
+        }];
+        let html = station_map(&bare, &heat, "Forecast", false).into_string();
+        assert!(html.contains(r#"class="forecast-map has-heat""#));
+        assert!(html.contains(r#"href="data:image/png;base64,"#));
+        assert!(html.contains("Forecast high"));
+        assert!(html.contains(r#"class="station-map-ramp""#));
     }
 }

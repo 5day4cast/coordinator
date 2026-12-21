@@ -66,6 +66,20 @@ const WARM_EVERY: Duration = Duration::from_secs(2 * 60);
 const ORACLE_REQUESTS: usize = 2;
 /// How long after its window a competition's weather is still refreshed ahead of pages.
 const WARM_AFTER_END: time::Duration = time::Duration::days(1);
+/// How long the highs that colour the maps are kept. Forecasts and observations both change
+/// about hourly.
+const HEAT_TTL: Duration = Duration::from_secs(60 * 60);
+/// Stations spread over the lower 48, whose highs colour the maps' land.
+const HEAT_STATIONS: [&str; 88] = [
+    "KSEA", "KPDX", "KMFR", "KSFO", "KSAC", "KFAT", "KLAX", "KSAN", "KRNO", "KLAS", "KPHX", "KTUS",
+    "KBOI", "KGEG", "KSLC", "KELY", "KMSO", "KGTF", "KBIL", "KCPR", "KGJT", "KABQ", "KELP", "KFLG",
+    "KDEN", "KCYS", "KBIS", "KFAR", "KRAP", "KPIR", "KOMA", "KLBF", "KICT", "KMKC", "KOKC", "KAMA",
+    "KLBB", "KMAF", "KDFW", "KSAT", "KIAH", "KCRP", "KBRO", "KMSP", "KDLH", "KINL", "KDSM", "KSTL",
+    "KORD", "KGRB", "KSAW", "KDTW", "KIND", "KCMH", "KCLE", "KSDF", "KMKL", "KLIT", "KSHV", "KMSY",
+    "KJAN", "KBHM", "KBNA", "KATL", "KTLH", "KJAX", "KTPA", "KMIA", "KCHS", "KCLT", "KRDU", "KRIC",
+    "KDCA", "KPIT", "KBUF", "KALB", "KJFK", "KBOS", "KPWM", "KCAR", "KBTV", "KEKO", "KWMC", "KBFF",
+    "KSGF", "KTOP", "KLND", "KHLN",
+];
 
 /// The oracle's weather for one competition.
 #[derive(Debug, Clone)]
@@ -382,6 +396,27 @@ impl Leaderboards {
         self.weather.past_days(station_id, wait).await
     }
 
+    /// The forecast high over `window` at stations across the country, by station, which
+    /// colours the forecast maps. Refreshed hourly; with nothing cached yet, this waits up to
+    /// `wait` for the first fetch.
+    pub async fn forecast_highs(
+        &self,
+        window: (OffsetDateTime, OffsetDateTime),
+        wait: Duration,
+    ) -> Cached<Vec<(String, f64)>> {
+        self.weather.highs(window, false, wait).await
+    }
+
+    /// The high observed so far over `window` at the same stations, which colours the
+    /// leaderboard's map.
+    pub async fn observed_highs(
+        &self,
+        window: (OffsetDateTime, OffsetDateTime),
+        wait: Duration,
+    ) -> Cached<Vec<(String, f64)>> {
+        self.weather.highs(window, true, wait).await
+    }
+
     async fn players(&self, entries: &[UserEntry]) -> HashMap<String, Player> {
         let mut players = HashMap::new();
         for entry in entries {
@@ -532,6 +567,9 @@ pub fn entry_form_unavailable(
     Some(weather.forecasts_unavailable() || lines < event.number_of_values_per_entry)
 }
 
+/// A window's start and end, and whether its highs are observed rather than forecast.
+type HeatKey = (OffsetDateTime, OffsetDateTime, bool);
+
 /// The oracle's weather for each competition, and its stations, refreshed in the background.
 struct WeatherCache {
     oracle: OracleWeather,
@@ -539,6 +577,7 @@ struct WeatherCache {
     weather: Arc<RefreshCache<Uuid, CompetitionWeather>>,
     stations: Arc<RefreshCache<(), Vec<Station>>>,
     past_days: Arc<RefreshCache<String, Vec<PastDay>>>,
+    heat: Arc<RefreshCache<HeatKey, Vec<(String, f64)>>>,
     /// Oracle weather requests in flight at once.
     oracle_requests: Arc<Semaphore>,
 }
@@ -555,6 +594,7 @@ impl WeatherCache {
             weather: Arc::new(RefreshCache::new()),
             stations: Arc::new(RefreshCache::new()),
             past_days: Arc::new(RefreshCache::new()),
+            heat: Arc::new(RefreshCache::new()),
             oracle_requests: Arc::new(Semaphore::new(ORACLE_REQUESTS)),
         })
     }
@@ -566,6 +606,7 @@ impl WeatherCache {
             weather: Arc::new(RefreshCache::new()),
             stations: Arc::new(RefreshCache::new()),
             past_days: Arc::new(RefreshCache::new()),
+            heat: Arc::new(RefreshCache::new()),
             oracle_requests: Arc::new(Semaphore::new(ORACLE_REQUESTS)),
         })
     }
@@ -610,6 +651,40 @@ impl WeatherCache {
         self.past_days
             .get(station_id, PAST_DAYS_TTL, wait, move || async move {
                 oracle.past_days(&station).await
+            })
+            .await
+    }
+
+    async fn highs(
+        &self,
+        (start, end): (OffsetDateTime, OffsetDateTime),
+        observed: bool,
+        wait: Duration,
+    ) -> Cached<Vec<(String, f64)>> {
+        let oracle = self.oracle.clone();
+        let requests = Arc::clone(&self.oracle_requests);
+        self.heat
+            .get((start, end, observed), HEAT_TTL, wait, move || async move {
+                // Seconds of DuckDB for the oracle, so it waits its turn like a competition's.
+                let _permit = requests.acquire_owned().await?;
+                let stations = HEAT_STATIONS.map(String::from);
+                Ok::<_, anyhow::Error>(if observed {
+                    // The oracle scores observations from the start to just before the end.
+                    oracle
+                        .observations(&stations, start, end - time::Duration::NANOSECOND)
+                        .await?
+                        .into_iter()
+                        .filter_map(|station| Some((station.station_id, station.temp_high?)))
+                        .collect()
+                } else {
+                    oracle
+                        .forecast_baselines(&stations, start, end)
+                        .await?
+                        .into_iter()
+                        .filter(|reading| reading.metric == Metric::TempHigh.id())
+                        .filter_map(|reading| Some((reading.target, reading.baseline?)))
+                        .collect()
+                })
             })
             .await
     }

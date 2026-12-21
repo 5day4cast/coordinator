@@ -331,34 +331,35 @@
   }
 }
 
-/* The weather map, as a 90s TV forecast board: the land raised off the sea, the contest's
-   states lit, and white square pins whose hover is crimson. The map scales its type as it zooms
-   (shared_map.rs), so every em here keeps its size on screen. */
+/* The weather map, as a TV forecast board: the land raised off a night sea, and white square
+   pins whose hover is crimson. With highs across the country (has-heat) the land is coloured by them
+   and the contest's states are outlined; without, the land is plain and their states lit. The
+   map scales its type as it zooms (shared_map.rs), so every em here keeps its size on screen. */
 .station-map {
-  --station-map-land: #3a5cc4;
-  --station-map-lit: #6489f0;
+  --station-map-land: #343b4d;
+  --station-map-lit: #566079;
   margin: 0 0 1.25rem;
   overflow: hidden;
-  border: 1px solid var(--wx-edge);
+  border: 1px solid #262c3b;
   border-radius: 12px;
-  background: var(--night);
+  background: #05070f;
 }
 
 .forecast-map {
   display: block;
   width: 100%;
   height: auto;
-  background: linear-gradient(180deg, #0a1c6a, #2148b8);
+  background: radial-gradient(ellipse at 50% 40%, #141a33, #05070f 75%);
 }
 
 .forecast-map .fm-shadow {
-  fill: #020824;
-  opacity: 0.75;
+  fill: #000;
+  opacity: 0.8;
 }
 
 .forecast-map .fm-land {
   fill: var(--station-map-land);
-  stroke: #c4d2ff;
+  stroke: #8a93a8;
   stroke-width: 0.04em;
   stroke-linejoin: round;
 }
@@ -370,17 +371,34 @@
   stroke-linejoin: round;
 }
 
+/* The heat image is the land; these draw the borders over it. */
+.forecast-map.has-heat .fm-land {
+  fill: none;
+  stroke: rgb(10 12 25 / 0.45);
+  stroke-width: 0.035em;
+}
+
+.forecast-map.has-heat .fm-state {
+  fill: none;
+  stroke-width: 0.1em;
+}
+
 .station-map-key {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: 0.3rem 0.75rem;
   padding: 0.35rem 0.75rem;
-  border-top: 2px solid #000;
-  background: linear-gradient(180deg, #ffb347, #e06a00);
+  border-top: 1px solid #262c3b;
+  background: #05070f;
   font-family: var(--font-display);
   font-size: 0.85rem;
   font-weight: 700;
   line-height: 1.2;
   letter-spacing: 0.14em;
   text-transform: uppercase;
-  color: var(--gold-ink);
+  color: #fff;
 }
 
 .station-map-key span {
@@ -388,15 +406,33 @@
 }
 
 .station-map-key .metric-low {
-  color: #071247;
+  color: #6fb3ff;
 }
 
 .station-map-key .metric-high {
-  color: #4d0000;
+  color: #ff7a70;
 }
 
 .station-map-key .metric-wind {
-  color: #2b064a;
+  color: #d0a8ff;
+}
+
+/* The key to the land's colours, a swatch for each 10°. */
+.station-map-ramp {
+  display: block;
+  width: auto;
+  height: 1.15rem;
+}
+
+.station-map-ramp text {
+  font-family: var(--font-pixel);
+  font-size: 15px;
+  text-anchor: middle;
+  fill: #fff;
+  paint-order: stroke;
+  stroke: #000;
+  stroke-width: 2.5px;
+  stroke-linejoin: round;
 }
 
 .station-pin-marker {

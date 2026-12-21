@@ -155,10 +155,6 @@ tr.is-own td {
   margin-bottom: 1rem;
 }
 
-.session-note {
-  color: var(--bulma-text-weak);
-}
-
 .station-code {
   font-size: 0.8em;
   font-weight: 400;

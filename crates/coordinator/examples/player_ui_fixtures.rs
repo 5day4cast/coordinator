@@ -36,7 +36,7 @@ use coordinator::{
             watch::Viewer,
             watch_page,
         },
-        shared_map::{lat_lon_to_svg, StationPin},
+        shared_map::{lat_lon_to_svg, HeatPoint, StationPin},
     },
 };
 use maud::{html, Markup, PreEscaped};
@@ -96,16 +96,27 @@ fn main() -> Result<(), Box<dyn Error>> {
             -73.78,
         ),
     ];
+    let heat = heat();
     let lobby = Lobby {
         cities: [("KORD", "Chicago, IL"), ("KJFK", "New York, NY")]
             .map(|(id, city)| (id.to_owned(), city.to_owned()))
             .into(),
         weather: ["open", "weekly"]
-            .map(|id| (id.to_owned(), (stations.clone(), pins.clone())))
+            .map(|id| {
+                (
+                    id.to_owned(),
+                    (stations.clone(), pins.clone(), heat.clone()),
+                )
+            })
             .into(),
     };
     let pins_for_board = pins.clone();
-    let forecasts = Forecasts::Ready { stations, pins };
+    let heat_for_board = heat.clone();
+    let forecasts = Forecasts::Ready {
+        stations,
+        pins,
+        heat,
+    };
     let payout = PayoutDestination::Address("player@lightning.example".into());
     let entry = entry_form(
         &open,
@@ -207,6 +218,7 @@ fn main() -> Result<(), Box<dyn Error>> {
             },
         ],
         pins: pins_for_board,
+        heat: heat_for_board,
         ownership: vec![
             Ownership {
                 station_id: "KORD".into(),
@@ -579,6 +591,50 @@ fn station(id: &str, name: &str, high: f64, low: f64, wind: f64) -> StationForec
             (Metric::WindSpeed, Some(wind), Some(line(0.5, 2.5))),
         ],
     }
+}
+
+/// Late spring highs across the country, which colour the maps' land.
+fn heat() -> Vec<HeatPoint> {
+    [
+        (47.45, -122.31, 64.0),
+        (45.59, -122.6, 66.0),
+        (37.62, -122.37, 68.0),
+        (33.94, -118.41, 74.0),
+        (33.43, -112.01, 96.0),
+        (36.08, -115.15, 90.0),
+        (43.56, -116.22, 72.0),
+        (40.79, -111.97, 75.0),
+        (45.81, -108.54, 70.0),
+        (39.86, -104.67, 74.0),
+        (35.04, -106.61, 82.0),
+        (31.81, -106.38, 90.0),
+        (46.77, -100.75, 66.0),
+        (44.88, -93.22, 70.0),
+        (41.3, -95.89, 75.0),
+        (39.3, -94.71, 79.0),
+        (35.39, -97.6, 84.0),
+        (32.9, -97.04, 88.0),
+        (29.98, -95.34, 89.0),
+        (29.99, -90.25, 88.0),
+        (35.04, -89.98, 85.0),
+        (38.75, -90.37, 80.0),
+        (33.64, -84.43, 84.0),
+        (30.49, -81.69, 86.0),
+        (25.8, -80.29, 88.0),
+        (35.21, -80.94, 82.0),
+        (38.85, -77.04, 76.0),
+        (42.21, -83.35, 74.0),
+        (42.94, -78.73, 68.0),
+        (42.36, -71.01, 66.0),
+        (43.65, -70.31, 62.0),
+        (46.87, -68.02, 58.0),
+    ]
+    .into_iter()
+    .filter_map(|(lat, lon, high)| {
+        let (svg_x, svg_y) = lat_lon_to_svg(lat, lon)?;
+        Some(HeatPoint { svg_x, svg_y, high })
+    })
+    .collect()
 }
 
 fn pin(id: &str, label: &str, name: &str, lat: f64, lon: f64) -> StationPin {

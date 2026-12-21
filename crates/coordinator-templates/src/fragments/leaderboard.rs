@@ -19,7 +19,7 @@ use crate::{
         picks::{detail_url, LIVE_REFRESH},
     },
     pages::competitions::{phase_badge, CompetitionView, PoolLink, Queue, QueueView, Refunds},
-    shared_map::{station_map, MapMark, StationPin},
+    shared_map::{station_map, HeatPoint, MapMark, StationPin},
 };
 use coordinator_core::{
     leaderboard::{side, Metric, Phase, PickState, Rule},
@@ -164,6 +164,8 @@ pub struct LeaderboardView {
     pub readings: Vec<StationReadings>,
     /// The stations on the map.
     pub pins: Vec<StationPin>,
+    /// Highs observed so far across the country, which colour the map's land.
+    pub heat: Vec<HeatPoint>,
     /// How the entries split on each row, in the competition's order, so a station's rows are
     /// together; none before the window opens, while picks are private.
     pub ownership: Vec<Ownership>,
@@ -409,6 +411,18 @@ pub fn queue_pools(competition_id: &str, queue: &QueueView, mine: Option<&[Uuid]
 /// The rows a long board shows until Show all (and the viewer's own, wherever it is).
 const FIRST_ROWS: usize = 10;
 
+/// Opens and closes a long board: the label of the checkbox beside the scores.
+fn show_all(entries: usize) -> Markup {
+    html! {
+        @if entries > FIRST_ROWS {
+            label class="button is-small is-fullwidth show-all-rows" for="leaderboardShowAll" {
+                span class="when-closed" { "Show all " (entries) " entries" }
+                span class="when-open" { "Show the top " (FIRST_ROWS) }
+            }
+        }
+    }
+}
+
 /// The leaderboard's scores, loaded after the page. While the window is open
 /// they reload every minute; the reload after it closes, or after the
 /// competition is cancelled, carries no trigger, so the polling stops there.
@@ -513,12 +527,7 @@ pub fn leaderboard_scores(
                 ),
                 live,
             ))
-            @if board.rows.len() > FIRST_ROWS {
-                label class="button is-small is-fullwidth show-all-rows" for="leaderboardShowAll" {
-                    span class="when-closed" { "Show all " (board.rows.len()) " entries" }
-                    span class="when-open" { "Show the top " (FIRST_ROWS) }
-                }
-            }
+            (show_all(board.rows.len()))
             @if board.rows.iter().any(|row| !row.picks.is_empty()) {
                 p class="pick-legend" {
                     @for mark in [PickMark::Right, PickMark::LeaningRight, PickMark::LeaningWrong, PickMark::Wrong, PickMark::Open] {
@@ -595,7 +604,7 @@ fn conditions(board: &LeaderboardView) -> Markup {
                 @if any { span class="wx-note" { "Stations report hourly" } }
             }
             div class="conditions-body" {
-            @if !marks.is_empty() { (station_map(&marks, kind, false)) }
+            @if !marks.is_empty() { (station_map(&marks, &board.heat, kind, false)) }
             @if any {
                 div class="conditions-grid" {
                     @for station in &board.readings {
@@ -1081,11 +1090,13 @@ fn pick_summary(picks: &[PickSquare]) -> String {
 }
 
 /// Live season standings and round schedule for a Streak competition, then how everyone picked
-/// each round once its picks locked. `cities`: station id to the city players know.
+/// each round once its picks locked. `owners`: entry id to the tag the browser matches to mark
+/// the viewer's own rows. `cities`: station id to the city players know.
 pub fn streak_board(
     competition: &CompetitionView,
     rounds: &EventRoundsResponse,
     player_names: &std::collections::HashMap<Uuid, String>,
+    owners: &std::collections::HashMap<Uuid, String>,
     cities: &std::collections::HashMap<String, String>,
     now: OffsetDateTime,
 ) -> Markup {
@@ -1186,9 +1197,9 @@ pub fn streak_board(
                                 .get(&s.entry_id)
                                 .cloned()
                                 .unwrap_or_else(|| format!("{}…", &s.entry_id.to_string()[..8]));
-                            tr {
+                            tr class=[(idx >= FIRST_ROWS).then_some("is-more")] data-owner=[owners.get(&s.entry_id)] {
                                 td { (idx + 1) }
-                                td { (name) }
+                                td { (name) span class="you-badge" { "You" } }
                                 td {
                                     @if s.alive {
                                         span class="tag is-success is-light" { "Alive" }
@@ -1237,6 +1248,7 @@ pub fn streak_board(
                     }
                 }
             }
+            (show_all(ranked.len()))
             (crowd_split(rounds, cities))
         }
     }
@@ -1423,12 +1435,63 @@ mod tests {
             &rounds,
             &Default::default(),
             &Default::default(),
+            &Default::default(),
             NOW,
         )
         .into_string();
         assert!(board.contains("Standings start with the season"));
         assert!(!board.contains("0 of 0"));
         assert!(!board.contains("<table"));
+    }
+
+    #[test]
+    fn a_long_survivor_board_shows_the_top_rows_until_show_all() {
+        use coordinator_core::oracle::{StreakConfig, StreakStanding};
+        let standing = |best_streak| StreakStanding {
+            entry_id: Uuid::now_v7(),
+            alive: true,
+            strikes: 0,
+            current_streak: best_streak,
+            current_margin: 0,
+            best_streak,
+            best_margin: 0,
+            eliminated_round: None,
+            elimination_reason: None,
+        };
+        let mut rounds = EventRoundsResponse {
+            event_id: Uuid::now_v7(),
+            streak: StreakConfig {
+                total_rounds: 12,
+                round_interval_secs: 604800,
+                observation_window_secs: 86400,
+                strikes_allowed: 1,
+                pick_mode: Default::default(),
+            },
+            current_round: None,
+            standings: (1..=12).map(standing).collect(),
+            rounds: vec![],
+        };
+        // The fewest right picks, so the last row.
+        let owners =
+            std::collections::HashMap::from([(rounds.standings[0].entry_id, "tag".to_string())]);
+        let board = |rounds: &EventRoundsResponse| {
+            streak_board(
+                &view("season", Phase::Live, -60),
+                rounds,
+                &Default::default(),
+                &owners,
+                &Default::default(),
+                NOW,
+            )
+            .into_string()
+        };
+        let long = board(&rounds);
+        assert_eq!(long.matches(r#"class="is-more""#).count(), 2);
+        assert!(long.contains(r#"<tr class="is-more" data-owner="tag"><td>12</td>"#));
+        assert!(long.contains("Show all 12 entries"));
+
+        rounds.standings.truncate(FIRST_ROWS);
+        assert!(!board(&rounds).contains("show-all-rows"));
     }
 
     #[test]
@@ -1514,6 +1577,7 @@ mod tests {
         let board = streak_board(
             &view("season", Phase::Live, -60),
             &rounds,
+            &Default::default(),
             &Default::default(),
             &cities,
             NOW,
@@ -1978,6 +2042,7 @@ mod tests {
             readings: vec![],
             pins: vec![],
             ownership: vec![],
+            heat: vec![],
         };
         let scores = leaderboard_scores(&competition, &board, NOW).into_string();
         assert!(scores.contains(r#"for="leaderboardShowAll""#));
@@ -2003,6 +2068,7 @@ mod tests {
             readings: vec![],
             pins: vec![],
             ownership: vec![],
+            heat: vec![],
         };
         let live = leaderboard_scores(&competition, &board, NOW).into_string();
         assert!(live.contains("Updated <time"));
@@ -2051,6 +2117,7 @@ mod tests {
             readings: vec![],
             pins: vec![],
             ownership: vec![],
+            heat: vec![],
         };
         let html = leaderboard_scores(&competition, &tied, NOW).into_string();
         assert_eq!(html.matches("paid-badge").count(), 1);
@@ -2079,6 +2146,7 @@ mod tests {
             readings: vec![],
             pins: vec![],
             ownership: vec![],
+            heat: vec![],
         };
         let html = leaderboard_scores(&competition, &board, NOW).into_string();
         assert_eq!(
@@ -2106,6 +2174,7 @@ mod tests {
             readings: vec![],
             pins: vec![],
             ownership: vec![],
+            heat: vec![],
         };
         assert!(!leaderboard_scores(&competition, &board, NOW)
             .into_string()
@@ -2163,6 +2232,7 @@ mod tests {
             readings: vec![],
             pins: vec![],
             ownership: vec![],
+            heat: vec![],
         };
         let scores = leaderboard_scores(&competition, &board, NOW).into_string();
         assert!(!scores.contains("30 pts"), "{scores}");
@@ -2305,6 +2375,7 @@ mod tests {
             readings: vec![],
             pins: vec![],
             ownership: vec![],
+            heat: vec![],
         };
         let html = leaderboard_scores(&competition, &board, NOW).into_string();
         assert!(html.contains("No-score outcome."));
@@ -2375,6 +2446,7 @@ mod tests {
             readings: vec![],
             pins: vec![],
             ownership: vec![],
+            heat: vec![],
         };
         assert!(leaderboard_scores(&competition, &board, NOW)
             .into_string()
@@ -2417,6 +2489,7 @@ mod tests {
             readings: vec![],
             pins: vec![],
             ownership: vec![],
+            heat: vec![],
         };
         let scores = leaderboard_scores(&competition, &board, NOW).into_string();
         assert!(scores.contains("never signed a result in time"));
