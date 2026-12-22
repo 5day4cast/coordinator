@@ -214,6 +214,11 @@ jobs:
     needs: [changes]
     if: needs.changes.outputs.rust == 'true'
     steps:
+      - &cargo-user-agent
+        name: Exclude project CI from crates.io download counts
+        if: github.repository == '5day4cast/coordinator'
+        shell: bash
+        run: echo 'CARGO_HTTP_USER_AGENT=tee8z-build/1.0' >> "$GITHUB_ENV"
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with:
@@ -227,6 +232,7 @@ jobs:
     needs: [changes]
     if: needs.changes.outputs.rust == 'true'
     steps:
+      - *cargo-user-agent
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       - name: Free build space in the background
@@ -294,6 +300,7 @@ jobs:
     needs: [changes]
     if: needs.changes.outputs.rust == 'true'
     steps:
+      - *cargo-user-agent
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       - name: Free build space in the background
@@ -367,6 +374,7 @@ jobs:
     needs: [changes]
     if: needs.changes.outputs.e2e == 'true'
     steps:
+      - *cargo-user-agent
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       - name: Free build space in the background
@@ -444,6 +452,7 @@ jobs:
     needs: [changes]
     if: needs.changes.outputs.wasm == 'true' || needs.changes.outputs.e2e == 'true'
     steps:
+      - *cargo-user-agent
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with:
