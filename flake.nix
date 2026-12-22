@@ -84,6 +84,10 @@
           llvmPackages.libclang  # Required for bindgen (sqlite3-sys)
         ];
 
+        # libclang also exposes an unwrapped clang. Keep the Nix wrapper first
+        # so host linkers invoked as "clang" can find libc startup objects.
+        shellNativeBuildInputs = [ pkgs.clang ] ++ commonNativeBuildInputs;
+
         commonBuildInputs = with pkgs; [
           opensslPatched
           sqlite
@@ -1160,7 +1164,7 @@
             run-keymeld
           ];
 
-          nativeBuildInputs = commonNativeBuildInputs;
+          nativeBuildInputs = shellNativeBuildInputs;
           # Cross-compile secp256k1 without host glibc headers from cc-wrapper.
           CC_wasm32_unknown_unknown = "${wasm32-clang}/bin/wasm32-clang";
 
@@ -1339,7 +1343,7 @@
               pkgs.cargo-fuzz
               pkgs.just
             ];
-            nativeBuildInputs = commonNativeBuildInputs;
+            nativeBuildInputs = shellNativeBuildInputs;
             inherit (commonEnvs) SQLX_OFFLINE RUST_LOG OPENSSL_NO_VENDOR;
             CARGO_INCREMENTAL = "0";
           };
