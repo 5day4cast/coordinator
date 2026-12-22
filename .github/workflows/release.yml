@@ -121,6 +121,11 @@ jobs:
     runs-on: ubuntu-latest
     needs: prepare-release
     steps:
+      - &cargo-user-agent
+        name: Exclude project CI from crates.io download counts
+        if: github.repository == '5day4cast/coordinator'
+        shell: bash
+        run: echo 'CARGO_HTTP_USER_AGENT=tee8z-build/1.0' >> "$GITHUB_ENV"
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           ref: ${{ needs.prepare-release.outputs.source }}
@@ -211,6 +216,7 @@ jobs:
       fail-fast: false
       matrix: ${{ fromJSON(needs.prepare-release.outputs.native) }}
     steps:
+      - *cargo-user-agent
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           ref: ${{ needs.prepare-release.outputs.source }}
@@ -298,6 +304,7 @@ jobs:
           - os: ubuntu-24.04-arm
             target: aarch64-unknown-linux-gnu
     steps:
+      - *cargo-user-agent
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           ref: ${{ needs.prepare-release.outputs.source }}
