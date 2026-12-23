@@ -22,6 +22,8 @@ Pause stops new scheduled and manual runs of that scenario. Runs already recorde
 
 ## Select eligible stations
 
+For opt-in daily station and category recommendations, see [Daily recommendations](../../crates/coordinator-weather/README.md).
+
 Every new Synth competition checks Oracle's `/stations/eligible` endpoint. Scheduled lanes and manual scenario triggers rank eligible stations by forecast weather. A lane without a `picker` block uses weather selection. `mode = "fixed"` or `candidates = "configured"` restricts selection to configured stations that are also eligible.
 
 The **Create competition** form preserves the operator's station choices and checks each against the eligible list. Each selected station must have a forecast in the requested observation window. Missing eligibility, an empty list, or insufficient forecast data stops creation before entry payments. Synth does not substitute stations from the general station directory. Successful eligibility responses are cached for up to ten minutes; failed requests are retried on the next attempt.

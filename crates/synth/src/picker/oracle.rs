@@ -143,6 +143,9 @@ pub struct Forecast {
     /// Knots
     #[serde(default)]
     pub wind_speed: Option<i64>,
+    /// Degrees true, paired by the oracle with this period's peak speed.
+    #[serde(default)]
+    pub wind_direction: Option<i64>,
     /// Percent
     #[serde(default)]
     pub precip_chance: Option<i64>,
@@ -386,7 +389,7 @@ impl OracleClient {
         Ok(compatible)
     }
 
-    async fn compatibility_batch(
+    pub(super) async fn compatibility_batch(
         &self,
         ids: String,
         start: &str,

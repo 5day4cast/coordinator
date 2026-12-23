@@ -572,6 +572,11 @@ fn infra_crate_has_no_reverse_imports_into_coordinator_templates_or_maud() {
 }
 
 #[test]
+fn weather_crate_has_no_reverse_imports_into_coordinator_templates_or_maud() {
+    assert_extracted_crate_boundary("coordinator-weather", 4, DOMAIN_CRATE_FORBIDDEN_ROOTS);
+}
+
+#[test]
 fn social_crate_has_no_reverse_imports_into_coordinator_templates_or_maud() {
     assert_extracted_crate_boundary("coordinator-social", 8, DOMAIN_CRATE_FORBIDDEN_ROOTS);
 }

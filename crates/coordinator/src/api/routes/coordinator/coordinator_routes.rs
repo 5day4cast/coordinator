@@ -35,11 +35,34 @@ use crate::{
     startup::AppState,
 };
 
+/// Display metadata stays outside the oracle event and queue terms.
+#[derive(Deserialize)]
+pub struct DisplayName {
+    name: Option<String>,
+}
+
+impl DisplayName {
+    fn validated(self) -> Result<Option<String>, ApiError> {
+        let Some(name) = self.name else {
+            return Ok(None);
+        };
+        let name = name.trim();
+        if name.chars().count() > coordinator_core::competition::COMPETITION_NAME_LENGTH
+            || name.chars().any(char::is_control)
+        {
+            return Err(ApiError::Status(StatusCode::BAD_REQUEST));
+        }
+        Ok((!name.is_empty()).then(|| name.to_owned()))
+    }
+}
+
 // Private route not exposed publically so NostrAuth is not needed
 pub async fn create_competition(
     State(state): State<Arc<AppState>>,
+    Query(display): Query<DisplayName>,
     Json(body): Json<CreateEvent>,
 ) -> Result<Json<Competition>, ApiError> {
+    let name = display.validated()?;
     let competition = state
         .coordinator
         .create_competition(body)
@@ -50,7 +73,7 @@ pub async fn create_competition(
         })?;
     // Its entry form reads forecasts from the cache; fill it before anyone opens it.
     state.leaderboards.warm(&competition);
-    name_competition(&state, &competition, None).await;
+    name_competition(&state, &competition, name).await;
     Ok(Json(competition))
 }
 
@@ -58,8 +81,10 @@ pub async fn create_competition(
 /// registration closes. Private, like `create_competition`.
 pub async fn create_queued_competition(
     State(state): State<Arc<AppState>>,
+    Query(display): Query<DisplayName>,
     Json(body): Json<CreateQueuedCompetition>,
 ) -> Result<Json<Competition>, ApiError> {
+    let name = display.validated()?;
     let competition = state
         .coordinator
         .create_queued_competition(body)
@@ -69,7 +94,7 @@ pub async fn create_queued_competition(
             ApiError::from(e)
         })?;
     state.leaderboards.warm(&competition);
-    name_competition(&state, &competition, None).await;
+    name_competition(&state, &competition, name).await;
     Ok(Json(competition))
 }
 
@@ -747,6 +772,22 @@ mod entries_query_tests {
     use super::EntriesQuery;
     use axum::{extract::Query, http::Uri};
     use uuid::Uuid;
+
+    #[test]
+    fn weather_names_are_optional_and_bounded_before_creation() {
+        let parse = |suffix: &str| {
+            let uri: Uri = format!("/api/v1/competitions{suffix}").parse().unwrap();
+            let Query(display) = Query::<super::DisplayName>::try_from_uri(&uri).unwrap();
+            display.validated()
+        };
+        assert_eq!(parse("").unwrap(), None);
+        assert_eq!(
+            parse("?name=New+England+Wind+and+Snow").unwrap().as_deref(),
+            Some("New England Wind and Snow")
+        );
+        assert!(parse("?name=bad%0Aname").is_err());
+        assert!(parse(&format!("?name={}", "x".repeat(41))).is_err());
+    }
 
     #[test]
     fn entries_can_be_narrowed_to_one_competition() {

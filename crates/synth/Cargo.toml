@@ -15,6 +15,7 @@ name = "coord"
 path = "src/bin/coord.rs"
 
 [dependencies]
+coordinator-weather.workspace = true
 coordinator-core = { workspace = true, features = ["keymeld"] }
 # Signs player-authorized expiry-refund invoice fallbacks for synthetic entries.
 coordinator-escrow.workspace = true

@@ -190,6 +190,7 @@ async fn main() -> Result<()> {
                     time::Duration::seconds(observation_window_secs(observation_window) as i64);
 
                 let competition = CreateCompetition {
+                    weather_name: None,
                     id: Uuid::now_v7(),
                     signing_date: now + window + time::Duration::seconds(60),
                     start_observation_date: now,

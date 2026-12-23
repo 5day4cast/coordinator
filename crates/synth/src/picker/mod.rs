@@ -8,6 +8,8 @@
 //! enough forecasts are unavailable, creation stops.
 
 pub mod oracle;
+mod recommendation;
+pub use recommendation::Preview;
 pub mod score;
 pub mod store;
 pub mod view;
@@ -39,6 +41,16 @@ pub enum Mode {
     /// The stations with the most weather in the competition's window.
     #[default]
     Weather,
+    /// Select stations and shared categories on a daily scheduled lane.
+    Recommended,
+    /// First seek a shared regional event, then fall back to a daily recommendation.
+    Regional,
+}
+
+impl Mode {
+    pub fn recommends(self) -> bool {
+        matches!(self, Self::Recommended | Self::Regional)
+    }
 }
 
 /// Where a lane's stations are chosen from.
@@ -152,6 +164,12 @@ impl Default for StormGuard {
 pub struct PickerConfig {
     #[serde(default)]
     pub mode: Mode,
+    /// An optional, atomically published local probability table.
+    #[serde(default)]
+    pub recommendation_file: Option<std::path::PathBuf>,
+    /// Optional local snapshot of NWS alerts and SPC outlook areas.
+    #[serde(default)]
+    pub bulletin_file: Option<std::path::PathBuf>,
     #[serde(default)]
     pub candidates: Candidates,
     /// Rank a station with an IATA code, a city people recognise, above an unknown one that
@@ -186,6 +204,8 @@ impl Default for PickerConfig {
     fn default() -> Self {
         Self {
             mode: Mode::Weather,
+            recommendation_file: None,
+            bulletin_file: None,
             candidates: Candidates::Eligible,
             prefer_known_airports: true,
             cluster_km: 600.0,
@@ -199,6 +219,14 @@ impl Default for PickerConfig {
 
 impl PickerConfig {
     pub fn validate(&self) -> anyhow::Result<()> {
+        anyhow::ensure!(
+            self.mode.recommends() || self.recommendation_file.is_none(),
+            "recommendation_file requires recommended or regional mode"
+        );
+        anyhow::ensure!(
+            self.mode == Mode::Regional || self.bulletin_file.is_none(),
+            "bulletin_file requires regional mode"
+        );
         let weights = [
             self.weights.swing,
             self.weights.wind,
@@ -402,7 +430,25 @@ impl Picker {
         // Scaled after the storms are gone, so their wind does not flatten everyone else's.
         let scored = score::scale(weather, &settings.weights);
         let ranked = score::rank(scored, settings.prefer_known_airports);
-        let picked = if let Some(fields) = config
+        let mut recommendation = None;
+        let picked = if settings.mode.recommends() {
+            lane.validate(base)?;
+            anyhow::ensure!(
+                config.streak.is_none()
+                    && config.scoring_fields.is_none()
+                    && config.observation_window_secs == 86400
+                    && config.observation_start.is_some(),
+                "recommendations require an aligned daily run without fixed fields"
+            );
+            let selection = self
+                .oracle
+                .recommend(settings, &ranked, &forecasts, config, count)
+                .await?;
+            recommendation = Some(selection.explanation);
+            config.scoring_fields = Some(selection.fields);
+            config.weather_name = selection.name;
+            selection.picked
+        } else if let Some(fields) = config
             .scoring_fields
             .as_deref()
             .filter(|fields| needs_window_compatibility(fields))
@@ -464,7 +510,10 @@ impl Picker {
                 .map(|station| station.station_id)
                 .collect(),
             storms,
-            explanation: score::explain(&picked),
+            explanation: match recommendation {
+                Some(why) => format!("{} {why}", score::explain(&picked)),
+                None => score::explain(&picked),
+            },
             picked,
         };
         config.stations = pick.stations();
@@ -683,6 +732,7 @@ pub(crate) mod fixtures {
             temp_low: low,
             temp_high: high,
             wind_speed: Some(wind_kt),
+            wind_direction: None,
             precip_chance: Some(chance),
             precip_amt: None,
             rain_amt: None,
