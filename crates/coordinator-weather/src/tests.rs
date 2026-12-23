@@ -71,6 +71,23 @@ fn bad_forecasts_and_duplicates_cannot_fill_a_group() {
 }
 
 #[test]
+fn early_daily_open_requires_a_matching_forecast_cutoff() {
+    let snapshot = |hours: i64| {
+        serde_json::to_vec(&json!({
+            "version": 1, "trained_at": 1000, "lead_hours": hours,
+            "wind": {"estimator": "logistic", "probabilities": vec![0.7; 101]}
+        }))
+        .unwrap()
+    };
+    // The keep-open check at 05:26 UTC targets 06:00 UTC the next day.
+    let early = 24 * 3600 + 34 * 60;
+    assert!(Policy::load(&snapshot(25), 1001, early).is_ok());
+    assert!(Policy::load(&snapshot(24), 1001, early).is_err());
+    assert!(Policy::load(&snapshot(25), 1001, 25 * 3600 - 1801).is_err());
+    assert!(Policy::load(&snapshot(26), 1001, 26 * 3600).is_err());
+}
+
+#[test]
 fn loaded_curve_can_suppress_but_never_manufacture_weather() {
     let mut probabilities = vec![1.0; 101];
     probabilities[14] = 0.49;

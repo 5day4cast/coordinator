@@ -63,7 +63,7 @@ impl Policy {
     pub fn load(bytes: &[u8], now: i64, lead_seconds: i64) -> Result<Self, ModelError> {
         let model: Snapshot = serde_json::from_slice(bytes)?;
         if model.version != 1
-            || !(1..=24).contains(&model.lead_hours)
+            || !(1..=25).contains(&model.lead_hours)
             || lead_seconds.abs_diff(i64::from(model.lead_hours) * 3600) > 1800
             || model.trained_at > now
             || now.saturating_sub(model.trained_at) > 7 * 86400

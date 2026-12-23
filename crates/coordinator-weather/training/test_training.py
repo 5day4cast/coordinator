@@ -46,6 +46,12 @@ class Training(unittest.TestCase):
         self.assertEqual(forecasts(self.root, self.start, self.cutoff),
                          {("A", "wind"): 17, ("A", "snow"): 1., ("A", "precip"): .2})
 
+    def test_early_open_excludes_the_following_hourly_publication(self):
+        cutoff = self.start - 25 * HOUR
+        self.forecast(cutoff, cutoff, 17)
+        self.forecast(cutoff + HOUR, cutoff + HOUR, 70)
+        self.assertEqual(forecasts(self.root, self.start, cutoff)["A", "wind"], 17)
+
     def test_observations_require_coverage_and_keep_true_zeroes(self):
         self.forecast(self.cutoff, self.cutoff, 17)
         wind = [dict(station_id="A", generated_at=(self.start+h*HOUR).isoformat(),
