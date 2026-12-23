@@ -159,7 +159,7 @@ if __name__ == "__main__":
     parser.add_argument("archive", type=Path)
     parser.add_argument("state", type=Path)
     parser.add_argument("--days", type=int, choices=range(1, 8), default=2)
-    parser.add_argument("--lead", type=int, choices=range(1, 25), default=12)
+    parser.add_argument("--lead", type=int, choices=range(1, 26), default=12)
     args = parser.parse_args()
     if not args.archive.is_dir():
         parser.error("missing oracle archive")
