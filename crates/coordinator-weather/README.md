@@ -117,6 +117,11 @@ python -m unittest test_training
 python train.py /mnt/oracle-archive /var/lib/weather-models --lead 12 --days 2
 ```
 
+Choose the lead from the actual opening time. A scheduled 18:00 UTC opening for
+06:00 UTC the following day uses `--lead 12`. A keep-open lane that creates
+the same competition around 05:26 UTC uses `--lead 25`, cutting off forecasts
+at 05:00 UTC. The 30-minute tolerance applies to both.
+
 Run once nightly after observation delivery. A file lock admits one writer. Each run
 examines at most two uncached climate days by default, newest first within 120 days.
 Use up to seven per invocation to catch up. Empty days retry after a week.
