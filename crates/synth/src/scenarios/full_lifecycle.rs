@@ -52,6 +52,7 @@ pub(super) async fn create_single(
     // (coordinator requires start_observation_date - 1min > now for ticket expiry)
     let times = config.competition_times(OffsetDateTime::now_utc());
     let competition = CreateCompetition {
+        weather_name: config.weather_name.clone(),
         id: times.id,
         signing_date: times.signing,
         start_observation_date: times.start,

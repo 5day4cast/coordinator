@@ -27,6 +27,7 @@ const SEATTLE: (f64, f64) = (47.45, -122.31);
 /// What the fake oracle answers, and what it was asked.
 #[derive(Default)]
 struct Oracle {
+    compatibility: Option<serde_json::Value>,
     /// None answers 404, as an oracle without the list does.
     eligible: Option<Vec<StationInfo>>,
     stations: Vec<StationInfo>,
@@ -104,11 +105,12 @@ fn forecast_json(row: &Forecast) -> serde_json::Value {
         "temp_low": row.temp_low,
         "temp_high": row.temp_high,
         "wind_speed": row.wind_speed,
-        "wind_direction": 270,
+        "wind_direction": row.wind_direction,
         "humidity_min": 30,
         "humidity_max": 80,
         "temp_unit_code": "F",
         "precip_chance": row.precip_chance,
+        "precip_amt": row.precip_amt,
         "rain_amt": row.rain_amt,
         "snow_amt": row.snow_amt,
         "ice_amt": row.ice_amt,
@@ -168,9 +170,25 @@ impl Drop for Fixture {
     }
 }
 
+async fn compatibility(
+    State(oracle): State<Shared>,
+    Query(query): Query<HashMap<String, String>>,
+) -> Result<Json<serde_json::Value>, StatusCode> {
+    let report = oracle
+        .lock()
+        .unwrap()
+        .compatibility
+        .clone()
+        .ok_or(StatusCode::NOT_FOUND)?;
+    assert_eq!(query["metrics"], "snow_amt");
+    assert_eq!(query["station_ids"], "KBOS,KPVD,KPWM");
+    Ok(Json(report))
+}
+
 async fn fixture(oracle: Oracle) -> Fixture {
     let oracle = Arc::new(StdMutex::new(oracle));
     let app = Router::new()
+        .route("/stations/window-compatibility", get(compatibility))
         .route("/stations", get(stations))
         .route("/stations/eligible", get(eligible))
         .route("/stations/forecasts", get(forecasts))
@@ -766,4 +784,194 @@ async fn local_cache_cannot_extend_expired_coverage_evidence() {
         .await
         .insert((3, 24), (Instant::now(), vec![stale]));
     assert!(f.picker.eligible(3, 24).await.is_err());
+}
+
+#[tokio::test]
+async fn daily_recommendations_adjust_shared_fields_and_entry_size() {
+    let (stations, mut forecasts) = weather();
+    for f in &mut forecasts {
+        f.wind_speed = Some(5);
+    }
+    let fixture = fixture(Oracle {
+        eligible: Some(stations),
+        forecasts,
+        discovery: true,
+        ..Default::default()
+    })
+    .await;
+    let lane = lane("align = \"climate_day\"\n[picker]\nmode = \"recommended\"");
+    let base = ScenarioConfig::default();
+    let mut config = lane
+        .run_config(
+            &base,
+            0,
+            Some(crate::runner::lanes::next_climate_day(
+                OffsetDateTime::now_utc(),
+            )),
+        )
+        .1;
+    let pick = fixture
+        .picker
+        .choose(&lane, &base, &mut config)
+        .await
+        .unwrap();
+    assert_eq!(config.stations.len(), 3);
+    assert_eq!(config.values_per_entry(), 6);
+    assert_eq!(config.scoring_fields.unwrap(), ["temp_high", "temp_low"]);
+    assert!(pick.explanation.contains("forecast thresholds"));
+    let mut fixed = lane;
+    fixed.scoring_fields = Some(vec!["wind_speed".into()]);
+    assert!(fixed.validate(&base).is_err());
+}
+
+#[tokio::test]
+async fn regional_lane_finds_a_group_beyond_national_leaders_and_preserves_it_for_replay() {
+    let mut stations = vec![];
+    let mut forecasts = vec![];
+    for i in 0..21 {
+        let id = format!("X{i:03}");
+        stations.push(station(&id, "XYZ", (35., -100.)));
+        forecasts.push(forecast(&id, 22, 90, 13, 90));
+    }
+    for (id, state, at) in [
+        ("KBOS", "MA", (42.36, -71.01)),
+        ("KPVD", "RI", (41.73, -71.43)),
+        ("KPWM", "ME", (43.65, -70.31)),
+    ] {
+        let mut s = station(id, &id[1..], at);
+        s.state = state.to_owned();
+        stations.push(s);
+        forecasts.push(forecast(id, 45, 47, 25, 0));
+    }
+    let fixture = fixture(Oracle {
+        eligible: Some(stations),
+        forecasts,
+        discovery: true,
+        ..Default::default()
+    })
+    .await;
+    let mut lane = lane(
+        r#"
+align = "climate_day"
+[picker]
+mode = "regional"
+cluster_km = 350
+[picker.weights]
+swing = 1.0
+wind = 0.0
+precip = 0.0
+extremes = 0.0
+"#,
+    );
+    let base = ScenarioConfig::default();
+    let start = crate::runner::lanes::next_climate_day(OffsetDateTime::now_utc());
+    let mut config = lane.run_config(&base, 0, Some(start)).1;
+    let pick = fixture
+        .picker
+        .choose(&lane, &base, &mut config)
+        .await
+        .unwrap();
+    assert_eq!(
+        config.weather_name.as_deref(),
+        Some("New England Strong Winds")
+    );
+    assert_eq!(config.stations, ["KBOS", "KPVD", "KPWM"]);
+    assert_eq!(config.values_per_entry(), 9);
+    assert!(pick.explanation.contains("New England Strong Winds"));
+    let replay: ScenarioConfig =
+        serde_json::from_value(serde_json::to_value(&config).unwrap()).unwrap();
+    assert_eq!(replay.weather_name, config.weather_name);
+    lane.picker.as_mut().unwrap().cluster_km = 0.;
+    assert!(lane.validate(&base).is_err());
+    lane.picker.as_mut().unwrap().cluster_km = 350.;
+    lane.picker.as_mut().unwrap().storm.enabled = false;
+    assert!(lane.validate(&base).is_err());
+}
+
+#[tokio::test]
+async fn preview_rechecks_coverage_and_never_labels_an_unconfirmed_snow_event() {
+    let mut stations = vec![];
+    let mut forecasts = vec![];
+    for (id, at) in [
+        ("KBOS", (42.36, -71.01)),
+        ("KPVD", (41.73, -71.43)),
+        ("KPWM", (43.65, -70.31)),
+    ] {
+        let mut s = station(id, &id[1..], at);
+        s.state = "MA".into();
+        stations.push(s);
+        let mut row = forecast(id, 18, 30, 21, 80);
+        row.wind_direction = Some(45);
+        row.snow_amt = Some(3.);
+        forecasts.push(row);
+    }
+    let fixture = fixture(Oracle {
+        eligible: Some(stations),
+        forecasts,
+        discovery: true,
+        ..Default::default()
+    })
+    .await;
+    let start = crate::runner::lanes::next_climate_day(
+        OffsetDateTime::now_utc() + time::Duration::hours(48),
+    );
+    let preview = fixture
+        .picker
+        .oracle
+        .preview(start, 3, None, None)
+        .await
+        .unwrap();
+    assert!(preview.name.is_none());
+    assert_eq!(preview.fields, ["temp_high", "temp_low", "wind_speed"]);
+    assert!(!preview.explanation.contains("nor'easter"));
+    let ids = ["KBOS", "KPVD", "KPWM"];
+    fixture.oracle.lock().unwrap().compatibility = Some(serde_json::json!({
+        "forecasts": ids.map(|id| serde_json::json!({
+            "station_id": id, "metric": "snow_amt", "baseline_available": true
+        })),
+        "stations": ids.map(|id| serde_json::json!({
+            "station_id": id, "climate_snow_source": "recently_observed"
+        }))
+    }));
+    let now = OffsetDateTime::now_utc().unix_timestamp();
+    let snapshot = tempfile::NamedTempFile::new().unwrap();
+    serde_json::to_writer(
+        &snapshot,
+        &serde_json::json!({
+            "version": 1, "updated": now,
+            "rows": [{
+                "issued": now - 300, "expires": now + 600,
+                "start": start.unix_timestamp(), "end": start.unix_timestamp() + 3600,
+                "product": {"nws": "Winter Storm Watch"},
+                "stations": {"KBOS":[42.36,-71.01],"KPVD":[41.73,-71.43],"KPWM":[43.65,-70.31]}
+            }]
+        }),
+    )
+    .unwrap();
+    let confirmed = fixture
+        .picker
+        .oracle
+        .preview(start, 3, None, Some(snapshot.path().to_owned()))
+        .await
+        .unwrap();
+    assert_eq!(
+        confirmed.name.as_deref(),
+        Some("New England NE Winds and Snow")
+    );
+    assert_eq!(
+        confirmed.fields,
+        ["temp_high", "temp_low", "wind_speed", "snow_amt"]
+    );
+    assert!(confirmed.explanation.contains("Possible nor'easter"));
+    assert!(confirmed.explanation.contains("NWS Winter Storm Watch"));
+    fixture.oracle.lock().unwrap().eligible.as_mut().unwrap()[0].coverage = None;
+    let empty = fixture
+        .picker
+        .oracle
+        .preview(start, 3, None, None)
+        .await
+        .unwrap();
+    assert!(empty.stations.is_empty());
+    assert!(empty.fields.is_empty());
+    assert_eq!(fixture.oracle.lock().unwrap().discovery_calls, 3);
 }

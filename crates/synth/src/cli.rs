@@ -30,6 +30,8 @@ pub struct Cli {
 
 #[derive(Debug, Subcommand)]
 pub enum Command {
+    /// Preview regional competition ideas directly from oracle forecasts, without entering or creating anything.
+    Outlook(OutlookArgs),
     /// Start a run on a running synth. It pays for entries from synth's node, so it asks first
     /// unless --yes is given.
     Run(Box<RunArgs>),
@@ -40,6 +42,45 @@ pub enum Command {
         #[command(subcommand)]
         action: RunsCommand,
     },
+}
+
+#[derive(Debug, Args)]
+pub struct OutlookArgs {
+    /// Oracle discovery base URL.
+    #[arg(long)]
+    oracle: String,
+    /// Upcoming 06 UTC observation windows to inspect, one request at a time.
+    #[arg(long, default_value_t=3, value_parser=clap::value_parser!(u8).range(1..=5))]
+    days: u8,
+    #[arg(long, default_value_t=3, value_parser=clap::value_parser!(u8).range(3..=20))]
+    stations: u8,
+    #[arg(long)]
+    recommendation_file: Option<std::path::PathBuf>,
+    /// Local snapshot of NWS alerts and SPC outlooks.
+    #[arg(long)]
+    bulletin_file: Option<std::path::PathBuf>,
+}
+
+impl OutlookArgs {
+    async fn run(self) -> Result<i32> {
+        let oracle = crate::picker::oracle::OracleClient::new(&self.oracle);
+        let first = crate::runner::lanes::next_climate_day(
+            time::OffsetDateTime::now_utc() + time::Duration::minutes(2),
+        );
+        for day in 0..self.days {
+            let start = first + time::Duration::days(i64::from(day));
+            let preview = oracle
+                .preview(
+                    start,
+                    usize::from(self.stations),
+                    self.recommendation_file.clone(),
+                    self.bulletin_file.clone(),
+                )
+                .await?;
+            println!("{}", serde_json::to_string(&preview)?);
+        }
+        Ok(0)
+    }
 }
 
 #[derive(Debug, Subcommand)]
@@ -607,6 +648,7 @@ fn millis(ms: i64) -> String {
 /// Run a `synth` command, returning the process's exit code.
 pub async fn run(command: Command) -> Result<i32> {
     match command {
+        Command::Outlook(args) => args.run().await,
         Command::Run(args) => {
             let api = SynthApi::new(&args.api.url)?
                 .with_operator_token_file(args.api.operator_token_file.as_deref())?;

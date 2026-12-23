@@ -111,6 +111,8 @@ impl NetworkFeeQuote {
 /// Request body for creating a competition
 #[derive(Debug, Clone, Serialize)]
 pub struct CreateCompetition {
+    #[serde(skip)]
+    pub weather_name: Option<String>,
     pub id: Uuid,
     #[serde(with = "time::serde::rfc3339")]
     pub signing_date: OffsetDateTime,
@@ -146,6 +148,8 @@ pub struct CreateCompetition {
 /// below that.
 #[derive(Debug, Clone, Serialize)]
 pub struct CreateQueuedCompetition {
+    #[serde(skip)]
+    pub weather_name: Option<String>,
     pub id: Uuid,
     #[serde(with = "time::serde::rfc3339")]
     pub signing_date: OffsetDateTime,
@@ -584,8 +588,11 @@ impl CoordinatorClient {
         competition: &CreateCompetition,
     ) -> Result<CompetitionResponse> {
         let url = format!("{}/api/v1/competitions", self.admin_url());
-        let resp = self
-            .admin_post(&url)
+        let mut request = self.admin_post(&url);
+        if let Some(name) = &competition.weather_name {
+            request = request.query(&[("name", name)]);
+        }
+        let resp = request
             .json(competition)
             .send()
             .await
@@ -608,8 +615,11 @@ impl CoordinatorClient {
         competition: &CreateQueuedCompetition,
     ) -> Result<CompetitionResponse> {
         let url = format!("{}/api/v1/competitions/queued", self.admin_url());
-        let resp = self
-            .admin_post(&url)
+        let mut request = self.admin_post(&url);
+        if let Some(name) = &competition.weather_name {
+            request = request.query(&[("name", name)]);
+        }
+        let resp = request
             .json(competition)
             .send()
             .await

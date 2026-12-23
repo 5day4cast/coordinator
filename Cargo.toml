@@ -12,6 +12,7 @@ members = [
     "crates/coordinator-core",
     "crates/coordinator-wasm",
     "crates/synth",
+    "crates/coordinator-weather",
     "crates/coordinator-escrow",
     "crates/coordinator-escrow-verifier",
     "crates/coordinator-verifier-enclave",
@@ -27,6 +28,7 @@ members = [
 default-members = [
     "crates/coordinator", "crates/coordinator-cli", "crates/coordinator-competitions", "crates/coordinator-config", "crates/coordinator-infra", "crates/coordinator-metrics", "crates/coordinator-social", "crates/coordinator-templates", "crates/coordinator-ui-assets", "crates/coordinator-core",
     "crates/coordinator-wasm", "crates/synth", "crates/coordinator-escrow",
+    "crates/coordinator-weather",
     "crates/coordinator-ark-escrow", "crates/coordinator-ark", "crates/coordinator-ark-swap",
     "crates/coordinator-recover", "crates/coordinator-recover-wasm",
 ]
@@ -43,6 +45,7 @@ name = "coordinator"
 
 [workspace.dependencies]
 # Internal crates
+coordinator-weather = { path = "crates/coordinator-weather" }
 coordinator = { path = "crates/coordinator" }
 coordinator-competitions = { path = "crates/coordinator-competitions" }
 coordinator-config = { path = "crates/coordinator-config" }

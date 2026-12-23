@@ -65,6 +65,7 @@ pub(super) async fn create_competition(
     let times = config.competition_times(OffsetDateTime::now_utc());
     let seats = config.users + 1;
     let competition = CreateCompetition {
+        weather_name: None,
         id: times.id,
         signing_date: times.signing,
         start_observation_date: times.start,

@@ -169,6 +169,21 @@ impl LaneConfig {
             );
         }
         if let Some(picker) = &self.picker {
+            if picker.mode.recommends() {
+                anyhow::ensure!(self.align == Align::ClimateDay && self.windows(base).iter().all(|w| *w == DAY)
+                    && self.scoring_fields.is_none() && base.scoring_fields.is_none()
+                    && self.streak.is_none() && base.streak.is_none()
+                    && self.scenarios.iter().all(|s| matches!(s.as_str(), QUEUED_ONE_POOL | "full_lifecycle")),
+                    "lane {name}: recommended requires a 24-hour climate_day full_lifecycle or queued_one_pool without scoring_fields or streak");
+                let count = self.stations_per_run.unwrap_or(stations.len());
+                if picker.mode == crate::picker::Mode::Regional {
+                    anyhow::ensure!(count >= 3 && picker.cluster_km >= 30. && picker.storm.enabled,
+                        "lane {name}: regional selection needs three or more stations, cluster_km >= 30 and storm protection");
+                }
+                anyhow::ensure!(count <= crate::picker::oracle::COMPATIBILITY_BATCH
+                    && self.picks_per_entry.or(base.picks_per_entry).is_none_or(|p| p <= 2*count),
+                    "lane {name}: recommended supports one compatibility batch and must allow a temperatures-only competition");
+            }
             picker
                 .validate()
                 .map_err(|error| anyhow::anyhow!("lane {name}: {error:#}"))?;

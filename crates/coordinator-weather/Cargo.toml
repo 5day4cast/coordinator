@@ -1,0 +1,13 @@
+[package]
+name = "coordinator-weather"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Recommend shared daily competition metrics from eligible weather forecasts"
+
+[dependencies]
+coordinator-core.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true

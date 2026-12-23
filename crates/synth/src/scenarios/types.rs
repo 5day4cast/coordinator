@@ -371,6 +371,9 @@ pub fn choose_observation_window(windows: &[u64]) -> u64 {
 pub struct ScenarioConfig {
     #[serde(default)]
     pub planned_scenario: Option<String>,
+    /// Display name of a confirmed regional event. Replays keep the original selection.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub weather_name: Option<String>,
     /// Reproduce a run's selected timings and observation window. Chosen before recording if absent.
     #[serde(default)]
     pub seed: Option<u64>,
@@ -534,6 +537,7 @@ impl Default for ScenarioConfig {
     fn default() -> Self {
         Self {
             planned_scenario: None,
+            weather_name: None,
             seed: None,
             entry_timing: EntryTiming::default(),
             entry_plan: vec![],
