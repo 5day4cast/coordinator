@@ -35,7 +35,10 @@ impl Wind {
 #[derive(Debug, Default, Clone, Copy)]
 pub struct Outlook {
     pub wind: Option<Wind>,
+    /// Liquid equivalent of all precipitation, including frozen forms.
     pub liquid_inches: Option<f64>,
+    /// Rain alone, from the oracle's separate rain forecast.
+    pub rain_inches: Option<f64>,
     pub snow_inches: Option<f64>,
 }
 
@@ -75,7 +78,7 @@ impl Draft {
 
     /// Only ask for capabilities for metrics with local forecast evidence.
     pub fn requested(&self) -> Vec<String> {
-        [Metric::PrecipAmt, Metric::SnowAmt]
+        [Metric::PrecipAmt, Metric::RainAmt, Metric::SnowAmt]
             .into_iter()
             .filter(|metric| self.0.iter().any(|c| c.metrics.contains(metric)))
             .map(|metric| metric.id().to_owned())
@@ -100,13 +103,18 @@ pub struct Confirmed(Vec<Candidate>);
 
 impl Confirmed {
     /// Prefer the richest shared set. Break ties by the earlier ranked group.
-    /// All eight subsets include both temperature metrics as a fallback.
+    /// All subsets include both temperature metrics as a fallback.
     pub fn recommend(self, count: usize) -> Option<Recommendation> {
         if count == 0 || count > self.0.len() {
             return None;
         }
-        let extras = [Metric::WindSpeed, Metric::PrecipAmt, Metric::SnowAmt];
-        let (metrics, matching) = (0..8)
+        let extras = [
+            Metric::WindSpeed,
+            Metric::PrecipAmt,
+            Metric::RainAmt,
+            Metric::SnowAmt,
+        ];
+        let (metrics, matching) = (0..(1usize << extras.len()))
             .map(|mask| {
                 let fields: Vec<_> = extras
                     .iter()

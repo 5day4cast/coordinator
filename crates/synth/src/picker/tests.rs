@@ -28,6 +28,7 @@ const SEATTLE: (f64, f64) = (47.45, -122.31);
 #[derive(Default)]
 struct Oracle {
     compatibility: Option<serde_json::Value>,
+    compatibility_queries: Vec<HashMap<String, String>>,
     /// None answers 404, as an oracle without the list does.
     eligible: Option<Vec<StationInfo>>,
     stations: Vec<StationInfo>,
@@ -174,14 +175,9 @@ async fn compatibility(
     State(oracle): State<Shared>,
     Query(query): Query<HashMap<String, String>>,
 ) -> Result<Json<serde_json::Value>, StatusCode> {
-    let report = oracle
-        .lock()
-        .unwrap()
-        .compatibility
-        .clone()
-        .ok_or(StatusCode::NOT_FOUND)?;
-    assert_eq!(query["metrics"], "snow_amt");
-    assert_eq!(query["station_ids"], "KBOS,KPVD,KPWM");
+    let mut oracle = oracle.lock().unwrap();
+    oracle.compatibility_queries.push(query);
+    let report = oracle.compatibility.clone().ok_or(StatusCode::NOT_FOUND)?;
     Ok(Json(report))
 }
 
@@ -825,6 +821,136 @@ async fn daily_recommendations_adjust_shared_fields_and_entry_size() {
 }
 
 #[tokio::test]
+async fn daily_preview_spreads_five_wet_stations_beyond_a_crowded_first_batch() {
+    let mut stations = vec![];
+    let mut forecasts = vec![];
+    for i in 0..21 {
+        let id = format!("X{i:03}");
+        stations.push(station(&id, "XYZ", DENVER));
+        forecasts.push(forecast(&id, 23, 75, 18, 100));
+    }
+    for (id, at) in [
+        ("KORD", CHICAGO),
+        ("KJFK", NEW_YORK),
+        ("KSEA", SEATTLE),
+        ("KDFW", (32.9, -97.0)),
+    ] {
+        stations.push(station(id, &id[1..], at));
+        forecasts.push(forecast(id, 28, 40, 16, 90));
+    }
+    for row in &mut forecasts {
+        row.precip_amt = Some(0.4);
+        row.rain_amt = Some(0.2);
+        row.snow_amt = Some(0.5);
+    }
+    let metrics = ["precip_amt", "rain_amt", "snow_amt"];
+    let report = serde_json::json!({
+        "forecasts": stations.iter().flat_map(|s| metrics.map(|metric| serde_json::json!({
+            "station_id": s.station_id, "metric": metric, "baseline_available": true
+        }))).collect::<Vec<_>>(),
+        "stations": stations.iter().map(|s| serde_json::json!({
+            "station_id": s.station_id, "mrms_precipitation_source": "recently_observed",
+            "climate_snow_source": "recently_observed"
+        })).collect::<Vec<_>>()
+    });
+    let fixture = fixture(Oracle {
+        eligible: Some(stations),
+        forecasts,
+        discovery: true,
+        compatibility: Some(report),
+        ..Default::default()
+    })
+    .await;
+    let start = crate::runner::lanes::next_climate_day(
+        OffsetDateTime::now_utc() + time::Duration::hours(48),
+    );
+    let mut preview = fixture
+        .picker
+        .oracle
+        .preview(start, 5, None, None)
+        .await
+        .unwrap();
+    assert!(preview.name.is_none());
+    preview.stations.sort();
+    assert_eq!(preview.stations, ["KDFW", "KJFK", "KORD", "KSEA", "X000"]);
+    assert_eq!(
+        preview.fields,
+        [
+            "temp_high",
+            "temp_low",
+            "wind_speed",
+            "precip_amt",
+            "rain_amt",
+            "snow_amt"
+        ]
+    );
+    let oracle = fixture.oracle.lock().unwrap();
+    let [query] = oracle.compatibility_queries.as_slice() else {
+        panic!("expected one compatibility request")
+    };
+    let ids = query["station_ids"].split(',').collect::<Vec<_>>();
+    assert_eq!(ids.len(), oracle::COMPATIBILITY_BATCH);
+    assert!(preview.stations.iter().all(|id| ids.contains(&id.as_str())));
+    assert_eq!(query["metrics"], metrics.join(","));
+}
+
+#[tokio::test]
+async fn failed_regional_snow_confirmation_keeps_verified_daily_rain() {
+    let sites = [
+        ("KBOS", (42.36, -71.01)),
+        ("KPVD", (41.73, -71.43)),
+        ("KPWM", (43.65, -70.31)),
+        ("KORD", CHICAGO),
+        ("KSEA", SEATTLE),
+    ];
+    let stations = sites.map(|(id, at)| station(id, &id[1..], at));
+    let forecasts = sites.map(|(id, _)| {
+        let mut row = forecast(id, 28, 40, 15, 100);
+        row.rain_amt = Some(0.2);
+        if matches!(id, "KBOS" | "KPVD" | "KPWM") {
+            row.snow_amt = Some(3.0);
+        }
+        row
+    });
+    let fixture = fixture(Oracle {
+        eligible: Some(stations.into()),
+        forecasts: forecasts.into(),
+        discovery: true,
+        compatibility: Some(serde_json::json!({
+            "forecasts": sites.map(|(id, _)| serde_json::json!({
+                "station_id": id, "metric": "rain_amt", "baseline_available": true
+            })),
+            "stations": sites.map(|(id, _)| serde_json::json!({
+                "station_id": id, "fixed_hour_precipitation_source": "recently_observed"
+            }))
+        })),
+        ..Default::default()
+    })
+    .await;
+    let start = crate::runner::lanes::next_climate_day(
+        OffsetDateTime::now_utc() + time::Duration::hours(48),
+    );
+    let preview = fixture
+        .picker
+        .oracle
+        .preview(start, 3, None, None)
+        .await
+        .unwrap();
+    assert!(preview.name.is_none());
+    assert_eq!(
+        preview.fields,
+        ["temp_high", "temp_low", "wind_speed", "rain_amt"]
+    );
+    assert!(preview.stations.iter().any(|s| s == "KSEA"));
+    assert!(preview.stations.iter().any(|s| s == "KORD"));
+    let oracle = fixture.oracle.lock().unwrap();
+    assert_eq!(oracle.compatibility_queries.len(), 1);
+    let query = &oracle.compatibility_queries[0];
+    assert_eq!(query["station_ids"].split(',').count(), sites.len());
+    assert_eq!(query["metrics"], "rain_amt,snow_amt");
+}
+
+#[tokio::test]
 async fn regional_lane_finds_a_group_beyond_national_leaders_and_preserves_it_for_replay() {
     let mut stations = vec![];
     let mut forecasts = vec![];
@@ -962,6 +1088,14 @@ async fn preview_rechecks_coverage_and_never_labels_an_unconfirmed_snow_event() 
         confirmed.fields,
         ["temp_high", "temp_low", "wind_speed", "snow_amt"]
     );
+    {
+        let oracle = fixture.oracle.lock().unwrap();
+        assert_eq!(oracle.compatibility_queries.len(), 2);
+        for query in &oracle.compatibility_queries {
+            assert_eq!(query["metrics"], "snow_amt");
+            assert_eq!(query["station_ids"], "KBOS,KPVD,KPWM");
+        }
+    }
     assert!(confirmed.explanation.contains("Possible nor'easter"));
     assert!(confirmed.explanation.contains("NWS Winter Storm Watch"));
     fixture.oracle.lock().unwrap().eligible.as_mut().unwrap()[0].coverage = None;

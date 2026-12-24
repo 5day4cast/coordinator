@@ -1,16 +1,22 @@
 # Daily recommendations
 
 Synth owns eligibility, weights, the storm exclusion radius, recency, station spacing and
-competition writes. This crate accepts the top 20 survivors, asks for evidence for wet
+competition writes. Daily recommendations prefer stations at least 300 km apart
+both when shortlisting up to 20 candidates and when choosing the final stations.
+If too few qualify at that spacing, the picker fills the remaining places in rank
+order. The lane controls the count. This crate asks for evidence for wet
 categories, and selects the largest shared category set that can fill the lane. Ties go
 to the group with the earliest ranked members. Synth applies its spacing policy within
 that group. A model cannot authorize an ineligible station or change an existing game.
 
 A daily competition always includes high and low. The optional forecast floors are
-15 mph for peak wind (input in knots), 0.1 inches of liquid equivalent and 0.5 inches
-of snow. A loaded curve can suppress a category below 50% estimated activity.
-Precipitation and snowfall also require the oracle's source capability and forecast
-availability, plus the corresponding signing delays. Losing a compatibility request
+15 mph for peak wind (input in knots), 0.10 inches of total precipitation (liquid
+equivalent), 0.10 inches of rain alone and 0.5 inches of snowfall. Each amount
+requires its own forecast and recent reporting capability at every chosen station.
+Rain and total precipitation need a signing delay of at least two hours, snow six.
+A loaded curve can suppress wind, total precipitation or snow below 50% estimated
+activity. Rain uses its own forecast threshold. Precipitation probability alone
+cannot qualify any amount. Losing a compatibility request
 leaves only temperatures and possibly wind. The recorded explanation lists the fields
 and where the decision came from.
 
@@ -26,7 +32,7 @@ history at registration time. Previews never reserve stations or create entries.
 synth outlook --oracle "$ORACLE_URL" --days 5 --stations 3
 ```
 
-Regional mode searches the eligible set before taking the national top 20. It
+Regional mode searches the eligible set before taking the national shortlist. It
 looks for these daily signals in priority order. With optional [U.S. storm
 guidance](guidance/README.md), regional selection checks NWS alerts and SPC
 outlooks after the two coastal patterns and before the remaining local signals.
@@ -51,8 +57,10 @@ At least three sites with valid coordinates and no recent missed-report allowanc
 must agree. The order of the existing weather ranking breaks ties. The learned
 curves and configured signing delay can rule out individual categories before
 the search. Only groups that can score the defining metrics get a name.
-Losing oracle confirmation falls back to an unnamed daily recommendation with
-no wet categories. The coordinator retains its usual nickname selection in that case.
+Within that group the picker also prefers wider spacing. A regional group gets
+first use of the oracle batch. If its defining field fails confirmation, the
+unnamed daily fallback can still use any individually verified fields from the
+same batch. The coordinator selects the nickname in that case.
 
 The label describes a shared forecast, for example **New England Wind and Snow**.
 It does not identify the meteorological cause, storm track, or simultaneous
