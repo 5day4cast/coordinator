@@ -315,7 +315,7 @@ async fn full_queue_rejects_new_writes_before_admission() {
 async fn admit_writes_without_waiting(database: &DBConnection) -> oneshot::Sender<()> {
     let (started, start) = oneshot::channel();
     let (release, released) = oneshot::channel();
-    let mut first = Box::pin(database.execute_write(move |_conn| {
+    let mut first = std::pin::pin!(database.execute_write(move |_conn| {
         Box::pin(async move {
             started.send(()).unwrap();
             released.await.unwrap();
@@ -324,7 +324,7 @@ async fn admit_writes_without_waiting(database: &DBConnection) -> oneshot::Sende
     }));
     assert!(poll!(first.as_mut()).is_pending());
     bounded(start).await.unwrap();
-    let mut accepted = Box::pin(database.execute_write(|conn| {
+    let mut accepted = std::pin::pin!(database.execute_write(|conn| {
         Box::pin(async move {
             sqlx::query("UPDATE writer_test SET value = 42")
                 .execute(&mut *conn)

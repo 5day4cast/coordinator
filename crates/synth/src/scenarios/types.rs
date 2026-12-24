@@ -813,6 +813,67 @@ impl ScenarioConfig {
     }
 }
 
+#[derive(Debug, Clone, Serialize)]
+pub struct ScenarioResult {
+    pub scenario: String,
+    pub status: ScenarioStatus,
+    pub steps: Vec<StepResult>,
+    pub total_duration_ms: i64,
+    #[serde(with = "time::serde::rfc3339")]
+    pub started_at: OffsetDateTime,
+    #[serde(with = "time::serde::rfc3339::option")]
+    pub completed_at: Option<OffsetDateTime>,
+    pub error: Option<String>,
+}
+
+impl ScenarioResult {
+    /// The coordinator would not create a competition this small at the network fees then, so
+    /// the run stopped before anyone entered.
+    pub fn refused_as_small(&self) -> bool {
+        self.steps
+            .iter()
+            .any(|step| step.name == REFUSED_AS_SMALL_STEP && step.status == StepStatus::Skipped)
+    }
+
+    /// Why the coordinator did not create the run's competition, if it failed to: a lane tries
+    /// such a run again later.
+    pub fn creation_error(&self) -> Option<String> {
+        self.steps
+            .iter()
+            .find(|step| step.name == REFUSED_AS_SMALL_STEP && step.status == StepStatus::Failed)
+            .map(|step| step.error.clone().unwrap_or_default())
+    }
+}
+
+/// The step a run records when the coordinator refuses its competition as too small for the
+/// network fees.
+pub const REFUSED_AS_SMALL_STEP: &str = "create_competition";
+
+#[derive(Debug, Clone, Serialize, PartialEq)]
+#[serde(rename_all = "snake_case")]
+pub enum ScenarioStatus {
+    Running,
+    Passed,
+    Failed,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct StepResult {
+    pub name: String,
+    pub status: StepStatus,
+    pub duration_ms: i64,
+    pub details: Option<serde_json::Value>,
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq)]
+#[serde(rename_all = "snake_case")]
+pub enum StepStatus {
+    Passed,
+    Failed,
+    Skipped,
+}
+
 #[cfg(test)]
 mod plan_tests {
     use super::*;
@@ -1174,65 +1235,4 @@ mod plan_tests {
         config.entry_timing.before_submit.max_secs = u64::MAX;
         assert!(config.resolve_plan("abandoned_unpaid").is_err());
     }
-}
-
-#[derive(Debug, Clone, Serialize)]
-pub struct ScenarioResult {
-    pub scenario: String,
-    pub status: ScenarioStatus,
-    pub steps: Vec<StepResult>,
-    pub total_duration_ms: i64,
-    #[serde(with = "time::serde::rfc3339")]
-    pub started_at: OffsetDateTime,
-    #[serde(with = "time::serde::rfc3339::option")]
-    pub completed_at: Option<OffsetDateTime>,
-    pub error: Option<String>,
-}
-
-impl ScenarioResult {
-    /// The coordinator would not create a competition this small at the network fees then, so
-    /// the run stopped before anyone entered.
-    pub fn refused_as_small(&self) -> bool {
-        self.steps
-            .iter()
-            .any(|step| step.name == REFUSED_AS_SMALL_STEP && step.status == StepStatus::Skipped)
-    }
-
-    /// Why the coordinator did not create the run's competition, if it failed to: a lane tries
-    /// such a run again later.
-    pub fn creation_error(&self) -> Option<String> {
-        self.steps
-            .iter()
-            .find(|step| step.name == REFUSED_AS_SMALL_STEP && step.status == StepStatus::Failed)
-            .map(|step| step.error.clone().unwrap_or_default())
-    }
-}
-
-/// The step a run records when the coordinator refuses its competition as too small for the
-/// network fees.
-pub const REFUSED_AS_SMALL_STEP: &str = "create_competition";
-
-#[derive(Debug, Clone, Serialize, PartialEq)]
-#[serde(rename_all = "snake_case")]
-pub enum ScenarioStatus {
-    Running,
-    Passed,
-    Failed,
-}
-
-#[derive(Debug, Clone, Serialize)]
-pub struct StepResult {
-    pub name: String,
-    pub status: StepStatus,
-    pub duration_ms: i64,
-    pub details: Option<serde_json::Value>,
-    pub error: Option<String>,
-}
-
-#[derive(Debug, Clone, Serialize, PartialEq)]
-#[serde(rename_all = "snake_case")]
-pub enum StepStatus {
-    Passed,
-    Failed,
-    Skipped,
 }
