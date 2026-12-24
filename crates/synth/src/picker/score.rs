@@ -368,6 +368,11 @@ pub fn rank(mut scored: Vec<Scored>, prefer_known_airports: bool) -> Vec<Scored>
     scored
 }
 
+/// Prefer stations at least MIN_SPREAD_KM apart, filling a sparse field in rank order.
+pub(super) fn spread(ranked: &[Scored], count: usize) -> Vec<Picked> {
+    choose(ranked, count, 0.0)
+}
+
 /// Choose up to `count` of the ranked candidates: the first leads; with `cluster_km` the others
 /// are the best within that distance of it, then the best anywhere if too few are; without, the
 /// best that are each at least [`MIN_SPREAD_KM`] from every other pick, then the best of the

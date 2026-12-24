@@ -77,7 +77,10 @@ async fn policy(settings: &PickerConfig, start: time::OffsetDateTime) -> Policy 
 }
 
 fn outlook(rows: &[&Forecast], delay: u64) -> Outlook {
-    let total = |get: fn(&Forecast) -> Option<f64>| {
+    let total = |required_delay, get: fn(&Forecast) -> Option<f64>| {
+        if delay < required_delay {
+            return None;
+        }
         rows.iter()
             .map(|r| get(r).filter(|n| n.is_finite() && *n >= 0.))
             .sum::<Option<f64>>()
@@ -89,16 +92,9 @@ fn outlook(rows: &[&Forecast], delay: u64) -> Outlook {
                 from_degrees: row.wind_direction,
             })
         })),
-        liquid_inches: if delay >= 7200 {
-            total(|r| r.precip_amt)
-        } else {
-            None
-        },
-        snow_inches: if delay >= 21600 {
-            total(|r| r.snow_amt)
-        } else {
-            None
-        },
+        liquid_inches: total(7200, |r| r.precip_amt),
+        rain_inches: total(7200, |r| r.rain_amt),
+        snow_inches: total(21600, |r| r.snow_amt),
     }
 }
 
@@ -155,26 +151,16 @@ impl OracleClient {
         } else {
             None
         };
-        let daily = ranked
-            .iter()
-            .take(COMPATIBILITY_BATCH)
+        // Space the shortlist before the oracle limit can crowd out distant stations.
+        let daily = score::spread(ranked, COMPATIBILITY_BATCH)
+            .into_iter()
             .filter_map(|s| {
-                let id = &s.station.station_id;
-                Some((id.clone(), *forecasts.get(id.as_str())?))
+                let outlook = *forecasts.get(s.station_id.as_str())?;
+                Some((s.station_id, outlook))
             })
             .collect::<Vec<_>>();
         let draft = Draft::assess(&policy, daily.iter().cloned());
-        let (ids, requested) = match &event {
-            Some(group) => (group.ids().join(","), group.requested()),
-            None => (
-                daily
-                    .iter()
-                    .map(|(id, _)| id.as_str())
-                    .collect::<Vec<_>>()
-                    .join(","),
-                draft.requested(),
-            ),
-        };
+        let (ids, requested) = compatibility_query(event.as_ref(), &daily, &draft);
         let report = if requested.is_empty() {
             None
         } else {
@@ -189,17 +175,16 @@ impl OracleClient {
             {
                 Ok(report) => Some(report),
                 Err(error) => {
-                    log::warn!("Omitting precipitation and snow without compatibility: {error:#}");
+                    log::warn!(
+                        "Omitting precipitation, rain and snow without compatibility: {error:#}"
+                    );
                     None
                 }
             }
         };
-        let (name, slate, evidence) = match event {
-            Some(group) => match group.confirm(report.as_ref()) {
-                Some(event) => (Some(event.name), event.recommendation, event.evidence),
-                // The regional report cannot authorize the national shortlist.
-                None => (None, daily_slate(draft, None, count)?, String::new()),
-            },
+        let (name, slate, evidence) = match event.and_then(|group| group.confirm(report.as_ref())) {
+            Some(event) => (Some(event.name), event.recommendation, event.evidence),
+            // Draft::confirm requires explicit evidence for each station and field.
             None => (
                 None,
                 daily_slate(draft, report.as_ref(), count)?,
@@ -220,12 +205,40 @@ impl OracleClient {
             policy.description()
         );
         Ok(Selection {
-            picked: score::choose(&candidates, count, settings.cluster_km),
+            // A confirmed regional slate is already bounded by the event radius.
+            picked: score::spread(&candidates, count),
             explanation,
             fields,
             name,
         })
     }
+}
+
+/// Give the regional event first use of the single oracle batch. Fill spare slots
+/// with daily alternatives in case the defining weather cannot be confirmed.
+fn compatibility_query(
+    event: Option<&RegionalDraft>,
+    daily: &[(String, Outlook)],
+    draft: &Draft,
+) -> (String, Vec<String>) {
+    let mut ids = event.map(RegionalDraft::ids).unwrap_or_default();
+    let mut requested = event.map(RegionalDraft::requested).unwrap_or_default();
+    if ids.len() < COMPATIBILITY_BATCH && (event.is_none() || !requested.is_empty()) {
+        for (id, _) in daily {
+            if !ids.contains(&id.as_str()) {
+                ids.push(id);
+                if ids.len() == COMPATIBILITY_BATCH {
+                    break;
+                }
+            }
+        }
+        for metric in draft.requested() {
+            if !requested.contains(&metric) {
+                requested.push(metric);
+            }
+        }
+    }
+    (ids.join(","), requested)
 }
 
 fn daily_slate(
@@ -316,5 +329,40 @@ impl OracleClient {
             stations: selection.picked.into_iter().map(|p| p.station_id).collect(),
             explanation: selection.explanation,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::fixtures::forecast;
+    use super::outlook;
+
+    #[test]
+    fn wet_totals_require_complete_amounts_and_time_to_sign() {
+        let mut first = forecast("KBOS", 30, 40, 15, 100);
+        first.precip_amt = Some(0.25);
+        first.rain_amt = Some(0.125);
+        first.snow_amt = Some(0.5);
+        let mut second = first.clone();
+        let rows = [&first, &second];
+        let early = outlook(&rows, 7199);
+        assert_eq!(
+            (early.liquid_inches, early.rain_inches, early.snow_inches),
+            (None, None, None)
+        );
+        let liquid = outlook(&rows, 7200);
+        assert_eq!(
+            (liquid.liquid_inches, liquid.rain_inches, liquid.snow_inches),
+            (Some(0.5), Some(0.25), None)
+        );
+        assert_eq!(outlook(&rows, 21600).snow_inches, Some(1.0));
+        for invalid in [None, Some(-1.), Some(f64::NAN)] {
+            second.rain_amt = invalid;
+            let mixed = outlook(&[&first, &second], 21600);
+            assert_eq!(
+                (mixed.liquid_inches, mixed.rain_inches, mixed.snow_inches),
+                (Some(0.5), None, Some(1.0))
+            );
+        }
     }
 }

@@ -86,7 +86,10 @@ impl Policy {
                         .as_ref()
                         .map_or(&Estimator::Threshold, |c| &c.estimator)
                 });
-                format!("model {} wind/precip/snow {names:?}", model.trained_at)
+                format!(
+                    "model {} wind/precip/snow {names:?}, rain by forecast threshold",
+                    model.trained_at
+                )
             }
         }
     }
@@ -112,6 +115,8 @@ impl Policy {
                 100.,
                 model.and_then(|m| m.precip.as_ref()),
             ),
+            // The precipitation curve includes frozen precipitation and cannot predict rain alone.
+            (Metric::RainAmt, outlook.rain_inches, 0.1, 100., None),
             (
                 Metric::SnowAmt,
                 outlook.snow_inches,

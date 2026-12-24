@@ -8,6 +8,7 @@ fn active() -> Outlook {
             from_degrees: None,
         }),
         liquid_inches: Some(0.1),
+        rain_inches: None,
         snow_inches: Some(0.5),
     }
 }
@@ -41,6 +42,70 @@ fn only_common_weather_with_oracle_evidence_is_scored() {
 }
 
 #[test]
+fn rain_has_its_own_baseline_and_can_use_fixed_hour_reports() {
+    let draft = || {
+        Draft::assess(
+            &Policy::default(),
+            [(
+                "a".into(),
+                Outlook {
+                    rain_inches: Some(0.1),
+                    ..active()
+                },
+            )],
+        )
+    };
+    assert_eq!(draft().requested(), ["precip_amt", "rain_amt", "snow_amt"]);
+    let fields = |station: serde_json::Value, rain_available: bool| {
+        let report: WindowCompatibilityReport = serde_json::from_value(json!({
+            "forecasts": [
+                {"station_id":"a","metric":"precip_amt","baseline_available":true},
+                {"station_id":"a","metric":"rain_amt","baseline_available":rain_available},
+                {"station_id":"a","metric":"snow_amt","baseline_available":true}],
+            "stations": [station]
+        }))
+        .unwrap();
+        draft()
+            .confirm(Some(&report))
+            .recommend(1)
+            .unwrap()
+            .fields()
+    };
+    let all = json!({"station_id":"a", "mrms_precipitation_source":"recently_observed",
+        "climate_snow_source":"recently_observed"});
+    assert_eq!(
+        fields(all.clone(), true),
+        [
+            "temp_high",
+            "temp_low",
+            "wind_speed",
+            "precip_amt",
+            "rain_amt",
+            "snow_amt"
+        ]
+    );
+    assert_eq!(
+        fields(all, false),
+        [
+            "temp_high",
+            "temp_low",
+            "wind_speed",
+            "precip_amt",
+            "snow_amt"
+        ]
+    );
+    let fixed = json!({"station_id":"a", "fixed_hour_precipitation_source":"recently_observed"});
+    assert_eq!(
+        fields(fixed, true),
+        ["temp_high", "temp_low", "wind_speed", "rain_amt"]
+    );
+    assert_eq!(
+        draft().confirm(None).recommend(1).unwrap().fields(),
+        ["temp_high", "temp_low", "wind_speed"]
+    );
+}
+
+#[test]
 fn bad_forecasts_and_duplicates_cannot_fill_a_group() {
     let draft = || {
         Draft::assess(
@@ -54,6 +119,7 @@ fn bad_forecasts_and_duplicates_cannot_fill_a_group() {
                             from_degrees: None,
                         }),
                         liquid_inches: Some(f64::INFINITY),
+                        rain_inches: Some(0.099),
                         snow_inches: Some(0.49),
                     },
                 ),
@@ -136,6 +202,7 @@ fn snow_station<'a>(id: &'a str, state: &'a str, location: (f64, f64)) -> region
             }),
             snow_inches: Some(3.),
             liquid_inches: None,
+            rain_inches: None,
         },
     }
 }
@@ -248,6 +315,7 @@ fn coastal_signal_requires_northeast_winds_above_twenty_knots_and_scored_precipi
                         from_degrees,
                     }),
                     liquid_inches: Some(0.8),
+                    rain_inches: None,
                     snow_inches: None,
                 },
                 ..snow_station(id, state, location)
