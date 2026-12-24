@@ -150,6 +150,14 @@ impl TryFrom<&str> for ValueOptions {
     type Error = InvalidValueOption;
 
     fn try_from(s: &str) -> Result<Self, Self::Error> {
+        s.parse()
+    }
+}
+
+impl std::str::FromStr for ValueOptions {
+    type Err = InvalidValueOption;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
         match s {
             "over" => Ok(ValueOptions::Over),
             "par" => Ok(ValueOptions::Par),
@@ -706,6 +714,20 @@ pub mod ndfd {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn value_options_share_one_strict_parser() {
+        for value in ["over", "par", "under", "dry", "rain", "mix", "snow"] {
+            let parsed = value.parse::<ValueOptions>().unwrap();
+            assert_eq!(parsed.to_string(), value);
+            assert_eq!(ValueOptions::try_from(value).unwrap(), parsed);
+            assert_eq!(ValueOptions::try_from(value.to_owned()).unwrap(), parsed);
+        }
+        assert_eq!(
+            "Rain".parse::<ValueOptions>(),
+            Err(InvalidValueOption("Rain".into()))
+        );
+    }
 
     #[derive(Debug, Deserialize)]
     struct PhaseWrapper {

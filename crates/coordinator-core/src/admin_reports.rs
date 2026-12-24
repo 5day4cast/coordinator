@@ -255,7 +255,10 @@ pub mod payments {
 
         pub fn expiry_rate_pct(&self) -> Option<f64> {
             let total = self.resolved_checkouts();
-            (total > 0).then(|| (self.expired_unpaid as f64 / total as f64) * 100.0)
+            if total == 0 {
+                return None;
+            }
+            Some((self.expired_unpaid as f64 / total as f64) * 100.0)
         }
     }
 
@@ -297,7 +300,10 @@ pub mod payments {
 
         pub fn fee_drag_pct(&self) -> Option<f64> {
             let gross = self.refunded_sats_in_window + self.refund_fees_sats_in_window;
-            (gross > 0).then(|| (self.refund_fees_sats_in_window as f64 / gross as f64) * 100.0)
+            if gross == 0 {
+                return None;
+            }
+            Some((self.refund_fees_sats_in_window as f64 / gross as f64) * 100.0)
         }
     }
 
