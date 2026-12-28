@@ -696,7 +696,7 @@ impl WeatherCache {
                         .collect()
                 } else {
                     oracle
-                        .forecast_baselines(&stations, start, end)
+                        .forecast_baselines(&stations, start, end, OffsetDateTime::now_utc())
                         .await?
                         .into_iter()
                         .filter(|reading| reading.metric == Metric::TempHigh.id())
@@ -834,7 +834,8 @@ impl WeatherCache {
                         });
                         match kept {
                             Some(kept) if !kept.due(from, now) => EarlyForecastsState::Ready(kept),
-                            kept => match oracle.forecast_baselines(&stations, from, to).await {
+                            kept => match oracle.forecast_baselines(&stations, from, to, now).await
+                            {
                                 Ok(readings) => EarlyForecastsState::Ready(EarlyForecasts {
                                     readings,
                                     computed_at: now,
@@ -951,7 +952,7 @@ pub fn build(
                     p.observed.is_some_and(f64::is_finite) && p.forecast.is_some_and(f64::is_finite)
                 });
                 let count = available.clone().count();
-                if !(6..=9).contains(&count) {
+                if !(3..=9).contains(&count) {
                     return 0;
                 }
                 let weight = count as u64 + u64::from(available.clone().any(|p| p.captain));
