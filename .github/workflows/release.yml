@@ -7,7 +7,7 @@ on:
     # A push to master builds the Linux release jobs to warm their caches (see
     # prepare-release), so a tagged release, including a hotfix, compiles only
     # the workspace's own crates there, and uploads the Linux packages the home
-    # lab deploys. macOS builds only for a tag or a manual run.
+    # lab deploys.
     branches:
       - master
   workflow_dispatch:
@@ -71,10 +71,8 @@ jobs:
           INPUT_DRY_RUN: ${{ inputs.dry_run }}
           INPUT_BUILD_IMAGES: ${{ inputs.build_images }}
         run: |
-          # The native targets. Master builds Linux only: the lab deploys its
-          # packages, and nothing should wait on a macOS runner.
+          # Release builds target Linux (x86_64 and aarch64) only.
           linux='{"os":"ubuntu-latest","target":"x86_64-unknown-linux-gnu","asset":"coordinator-x86_64-linux"},{"os":"ubuntu-24.04-arm","target":"aarch64-unknown-linux-gnu","asset":"coordinator-aarch64-linux"}'
-          macos='{"os":"macos-latest","target":"x86_64-apple-darwin","asset":"coordinator-x86_64-macos"},{"os":"macos-latest","target":"aarch64-apple-darwin","asset":"coordinator-aarch64-macos"}'
           if [ "$GITHUB_EVENT_NAME" = "push" ] && [ "$GITHUB_REF_TYPE" = "branch" ]; then
             # Cache warming on master: build like a release, publish nothing.
             VERSION=$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["workspace"]["package"]["version"])')
@@ -112,7 +110,7 @@ jobs:
             echo "dry_run=$DRY_RUN"
             echo "build_images=$BUILD_IMAGES"
             echo "warm=false"
-            echo "native={\"include\":[$linux,$macos]}"
+            echo "native={\"include\":[$linux]}"
           } >> "$GITHUB_OUTPUT"
           echo "Release v$VERSION from $SOURCE (dry_run=$DRY_RUN)" >> "$GITHUB_STEP_SUMMARY"
 
