@@ -155,6 +155,42 @@ fn adjusted_showdown_pool_inherits_its_reference_rule() {
 }
 
 #[test]
+fn precipitation_showdown_selects_adjusted_rules_for_three_to_six_metrics() {
+    use coordinator_infra::oracle::ScoringRules;
+    let start = time::macros::datetime!(2030-01-17 06:00 UTC);
+    let mut request = request(start);
+    request.start_observation_date = start;
+    request.end_observation_date = start + Duration::days(1);
+    request.signing_date = request.end_observation_date + Duration::hours(6);
+    request.locations = ["KORD", "KSAW", "KJXN", "KARB", "KMTO"]
+        .map(String::from)
+        .to_vec();
+    request.number_of_values_per_entry = 9;
+    request.scoring_fields = Some(
+        [
+            "temp_high",
+            "temp_low",
+            "wind_speed",
+            "precip_amt",
+            "rain_amt",
+        ]
+        .map(String::from)
+        .to_vec(),
+    );
+    let event = request.reference_event().unwrap();
+    assert_eq!(event.scoring_rules, Some(ScoringRules::ShowdownAdjusted));
+    event.validate_oracle_settings().unwrap();
+
+    // 2 metrics stays regular Showdown and fails adjusted validation.
+    let mut two_metrics = event.clone();
+    two_metrics.scoring_fields = Some(vec!["temp_high".into(), "temp_low".into()]);
+    assert!(two_metrics.validate_oracle_settings().is_err());
+    two_metrics.scoring_rules = Some(ScoringRules::Showdown);
+    two_metrics.select_new_showdown_rules();
+    assert_eq!(two_metrics.scoring_rules, Some(ScoringRules::Showdown));
+}
+
+#[test]
 fn the_reference_event_has_one_winner_lines_and_room_for_the_largest_pool() {
     let request = request(OffsetDateTime::now_utc() + Duration::hours(6));
     let event = request.reference_event().unwrap();

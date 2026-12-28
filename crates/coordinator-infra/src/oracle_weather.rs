@@ -319,18 +319,29 @@ impl OracleWeather {
         stations: &[String],
         start: OffsetDateTime,
         end: OffsetDateTime,
+        now: OffsetDateTime,
     ) -> anyhow::Result<Vec<Reading>> {
         if stations.is_empty() || start >= end {
             return Ok(vec![]);
         }
+        let generated_end = start - time::Duration::NANOSECOND;
+        // The oracle serves live forecasts issued within the last 10 days only.
+        // Clamp `generated_start` inside that horizon and skip windows whose
+        // latest pre-start issue has already aged out so stale rounds do not
+        // produce repeating HTTP 400 warnings.
+        let earliest = now - ORACLE_FORECAST_RETENTION + ORACLE_RETENTION_MARGIN;
+        if generated_end < earliest {
+            return Ok(vec![]);
+        }
+        let generated_start = (start - BASELINE_LOOKBACK).max(earliest);
         let rows: Vec<DailyForecast> = self
             .get(&format!(
                 "/stations/forecasts?station_ids={}&start={}&end={}&generated_start={}&generated_end={}&temperature_unit=fahrenheit",
                 stations.join(","),
                 query_time(start)?,
                 query_time(end)?,
-                query_time(start - BASELINE_LOOKBACK)?,
-                query_time(start - time::Duration::NANOSECOND)?,
+                query_time(generated_start)?,
+                query_time(generated_end)?,
             ))
             .await
             .context("forecasts")?;
@@ -361,6 +372,10 @@ impl OracleWeather {
 
 /// NOAA publishes up to a week of forecast periods per issue.
 const BASELINE_LOOKBACK: time::Duration = time::Duration::days(7);
+/// Live forecast query horizon enforced by the oracle (`/stations/forecasts`).
+const ORACLE_FORECAST_RETENTION: time::Duration = time::Duration::days(10);
+/// Buffer inside [`ORACLE_FORECAST_RETENTION`] for clock skew and request transit.
+const ORACLE_RETENTION_MARGIN: time::Duration = time::Duration::minutes(5);
 
 /// One station's forecast for one UTC day.
 #[derive(Debug, Clone, Deserialize)]
@@ -763,7 +778,7 @@ mod tests {
         let stations = vec!["KDEN".to_owned(), "KSEA".to_owned()];
 
         let readings = oracle
-            .forecast_baselines(&stations, start, end)
+            .forecast_baselines(&stations, start, end, start + time::Duration::days(1))
             .await
             .unwrap();
         let kden: Vec<_> = readings
@@ -788,6 +803,62 @@ mod tests {
         assert_eq!(obs[0].precip_phase, Some(3.0));
         assert_eq!(obs[1].station_id, "KSEA");
         assert_eq!(obs[1].precip_phase, Some(1.0));
+
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn forecast_baselines_clamps_to_retention_and_skips_expired_windows() {
+        use axum::{extract::Query, routing::get, Router};
+        use std::{
+            collections::HashMap,
+            sync::{Arc, Mutex},
+        };
+
+        let seen: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+        let seen_clone = Arc::clone(&seen);
+        let app = Router::new().route(
+            "/stations/forecasts",
+            get(move |Query(params): Query<HashMap<String, String>>| {
+                let seen = Arc::clone(&seen_clone);
+                async move {
+                    seen.lock()
+                        .unwrap()
+                        .push(params.get("generated_start").cloned().unwrap_or_default());
+                    axum::Json(serde_json::json!([]))
+                }
+            }),
+        );
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let oracle =
+            OracleWeather::new(&format!("http://{}", listener.local_addr().unwrap())).unwrap();
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+
+        let stations = vec!["KDEN".to_owned()];
+        let now = OffsetDateTime::parse("2026-12-28T01:00:00Z", &Rfc3339).unwrap();
+
+        // Start 8 days ago: `start - 7d` (Dec 13) would breach 10d retention, so clamp to Dec 18 01:05Z.
+        let recent_start = OffsetDateTime::parse("2026-12-20T02:50:13Z", &Rfc3339).unwrap();
+        let recent_end = OffsetDateTime::parse("2026-12-21T02:50:13Z", &Rfc3339).unwrap();
+        let _ = oracle
+            .forecast_baselines(&stations, recent_start, recent_end, now)
+            .await
+            .unwrap();
+        assert_eq!(
+            seen.lock().unwrap().as_slice(),
+            &["2026-12-18T01:05:00Z".to_owned()]
+        );
+
+        // Start 11 days ago: `generated_end` is past 10d retention, so skip without calling the oracle.
+        let old_start = OffsetDateTime::parse("2026-12-17T00:00:00Z", &Rfc3339).unwrap();
+        let old_end = OffsetDateTime::parse("2026-12-18T00:00:00Z", &Rfc3339).unwrap();
+        let skipped = oracle
+            .forecast_baselines(&stations, old_start, old_end, now)
+            .await
+            .unwrap();
+        assert!(skipped.is_empty());
+        assert_eq!(seen.lock().unwrap().len(), 1);
 
         server.abort();
     }

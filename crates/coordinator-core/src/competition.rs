@@ -990,7 +990,7 @@ impl CreateEvent {
 
     fn supports_adjusted_showdown(&self) -> bool {
         self.locations.len() == 5
-            && self.metrics().len() == 3
+            && (3..=6).contains(&self.metrics().len())
             && self.number_of_values_per_entry == 9
     }
 
@@ -1009,7 +1009,7 @@ impl CreateEvent {
             && !self.supports_adjusted_showdown()
         {
             return Err(
-                "adjusted Showdown requires five stations, three metrics, and nine picks per entry",
+                "adjusted Showdown requires five stations, three to six metrics, and nine picks per entry",
             );
         }
         if self.id.get_version_num() != 7 {
